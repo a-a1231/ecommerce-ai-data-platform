@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+htmlcov/
+.coverage
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# AWS and infrastructure build output
+cdk.out/
+.aws-sam/
+.terraform/
+*.tfstate*
+
+# dbt
+target/
+dbt_packages/
+logs/
+
+# Generated data and scratch
+generated_data/
+generated_*/
+break_tests/
+Claude outputs/
+
+# Mac
+.DS_Store
