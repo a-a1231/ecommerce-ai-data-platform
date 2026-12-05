@@ -11,8 +11,8 @@ from datetime import date
 
 from generator.changes import ChangeSet
 from generator.config import DEFAULT_START, SCALES, BadSwitch, GeneratorConfig
-from generator.runner import run
-from generator.writers import ParquetWriter
+from generator.runner import run, run_day
+from generator.writers import DynamoDBWriter, MySQLWriter, ParquetWriter, PostgresWriter, Writer
 
 
 def format_counts(day_index: int, day: date, changesets: list[ChangeSet]) -> str:
@@ -28,7 +28,9 @@ def format_counts(day_index: int, day: date, changesets: list[ChangeSet]) -> str
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="generator", description="Synthetic e-commerce source data")
-    p.add_argument("--dry-run", action="store_true", help="write local Parquet only (required now)")
+    p.add_argument("--dry-run", action="store_true", help="write local Parquet files")
+    p.add_argument("--write", action="store_true", help="write one day to the beta sources")
+    p.add_argument("--day", type=int, help="0-based day to write (with --write)")
     p.add_argument("--days", type=int, default=45)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--scale", choices=sorted(SCALES), default="small")
@@ -47,15 +49,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
-    if not args.dry_run:
-        print(
-            "Only --dry-run exists so far; the database writers arrive in task 1.8.",
-            file=sys.stderr,
-        )
-        return 2
-    cfg = GeneratorConfig(
+def build_cloud_writers() -> list[Writer]:
+    """The three real writers (beta only). funnel_events has none: Kafka comes later."""
+    return [PostgresWriter(), MySQLWriter(), DynamoDBWriter()]
+
+
+def make_config(args: argparse.Namespace) -> GeneratorConfig:
+    return GeneratorConfig(
         seed=args.seed,
         days=args.days,
         scale=SCALES[args.scale],
@@ -64,6 +64,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         bad_day=args.bad_day,
         funnel_anomaly_day=args.funnel_anomaly_day,
     )
+
+
+def main_write(args: argparse.Namespace) -> int:
+    if args.day is None:
+        print("--write needs --day N", file=sys.stderr)
+        return 2
+    cfg = make_config(args)
+    if not 0 <= args.day < cfg.days:
+        print(f"--day must be between 0 and {cfg.days - 1}", file=sys.stderr)
+        return 2
+
+    def on_day(i: int, day: date, changesets: list[ChangeSet]) -> None:
+        print(format_counts(i, day, changesets))
+        print("  (funnel_events is not written: Kafka comes later)")
+
+    started = time.perf_counter()
+    run_day(cfg, args.day, build_cloud_writers(), on_day)
+    print(f"\nwrote day {args.day} to the beta sources in {time.perf_counter() - started:.1f}s")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.dry_run and args.write:
+        print("choose --dry-run or --write, not both", file=sys.stderr)
+        return 2
+    if args.write:
+        return main_write(args)
+    if not args.dry_run:
+        print("Use --dry-run (local Parquet) or --write --day N (beta sources).", file=sys.stderr)
+        return 2
+    cfg = make_config(args)
     totals: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
 
     def on_day(i: int, day: date, changesets: list[ChangeSet]) -> None:

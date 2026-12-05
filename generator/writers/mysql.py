@@ -1,15 +1,17 @@
-"""RDS MySQL writer: task 1.8. Tables: customers, returns_refunds."""
+"""RDS MySQL writer. Tables: customers (db accounts), returns_refunds (db returns)."""
 
 from __future__ import annotations
 
-from generator.changes import ChangeSet
-from generator.writers.base import Writer
+from typing import Any, ClassVar
+
+from generator import sources
+from generator.writers.sql import SqlWriter
 
 
-class MySQLWriter(Writer):
-    """TODO(1.8): apply inserts/updates/deletes (INSERT ... ON DUPLICATE KEY UPDATE)."""
+class MySQLWriter(SqlWriter):
+    sources: ClassVar[frozenset[str]] = frozenset({"mysql"})
+    engine: ClassVar[str] = "mysql"
 
-    sources = frozenset({"mysql"})
-
-    def write(self, changes: ChangeSet) -> None:
-        raise NotImplementedError("MySQLWriter is wired up in task 1.8")
+    @staticmethod
+    def default_connect(database: str) -> Any:
+        return sources.connect_mysql(database)

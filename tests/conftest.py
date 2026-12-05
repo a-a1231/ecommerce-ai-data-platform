@@ -37,3 +37,22 @@ def full_run() -> Run:
 @pytest.fixture(scope="session")
 def clean_short() -> Run:
     return collect(tiny(**SHORT))
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Tests are offline: any real AWS or database call fails loudly.
+
+    Tests that need a client or connection patch it themselves with a fake.
+    """
+    import psycopg
+    import pymysql
+
+    from generator import sources
+
+    def blocked(*args, **kwargs):
+        raise AssertionError("a test tried to reach AWS or a database; mock it")
+
+    monkeypatch.setattr(sources, "client", blocked)
+    monkeypatch.setattr(psycopg, "connect", blocked)
+    monkeypatch.setattr(pymysql, "connect", blocked)

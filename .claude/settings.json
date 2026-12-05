@@ -17,6 +17,15 @@
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/block_risky.sh"
           }
         ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/block_deploy_files.sh"
+          }
+        ]
       }
     ],
     "Stop": [

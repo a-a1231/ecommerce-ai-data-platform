@@ -12,13 +12,18 @@ Most code does not exist yet. Mark anything unbuilt as TODO and do not invent co
 
 ```bash
 .venv/bin/pip install -e ".[dev]"   # Python 3.11 venv in .venv
-.venv/bin/pytest -q                 # tests/ (generator tests; more as code is added)
+.venv/bin/pytest -q                 # tests/ (generator, sources, hooks; all offline)
 .venv/bin/ruff check .              # rules in pyproject.toml
 .venv/bin/python -m generator --dry-run                      # 45 days, small scale -> data/generated/
 .venv/bin/python -m generator --dry-run --scale tiny --days 3 --bad-data half_volume --bad-day 2
 
+# Beta sources (need AWS credentials; endpoints and secrets are looked up at run time):
+.venv/bin/python -m generator.setup_sources        # wait, create databases/tables, binlog retention, report
+.venv/bin/python -m generator --write --day N      # re-simulates days 0..N-1 in memory, writes only day N
+.venv/bin/python -m generator.count_sources        # row/item counts per table
+
 # TODO: CDK (Python): cdk synth / cdk deploy for beta only (no CDK app yet)
-# Data generator: generator/ (dry-run Parquet only; DB writers are task 1.8)
+# Data generator: generator/ (dry-run Parquet, plus writers for Aurora, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```
 

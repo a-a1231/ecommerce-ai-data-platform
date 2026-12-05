@@ -1,15 +1,17 @@
-"""Aurora PostgreSQL writer: task 1.8. Tables: orders, order_items, payments, products."""
+"""Aurora PostgreSQL writer. Tables: orders, order_items (db orders), payments, products."""
 
 from __future__ import annotations
 
-from generator.changes import ChangeSet
-from generator.writers.base import Writer
+from typing import Any, ClassVar
+
+from generator import sources
+from generator.writers.sql import SqlWriter
 
 
-class PostgresWriter(Writer):
-    """TODO(1.8): apply inserts/updates/deletes with psycopg (upsert on KEYS[table])."""
+class PostgresWriter(SqlWriter):
+    sources: ClassVar[frozenset[str]] = frozenset({"aurora_postgres"})
+    engine: ClassVar[str] = "postgres"
 
-    sources = frozenset({"aurora_postgres"})
-
-    def write(self, changes: ChangeSet) -> None:
-        raise NotImplementedError("PostgresWriter is wired up in task 1.8")
+    @staticmethod
+    def default_connect(database: str) -> Any:
+        return sources.connect_postgres(database)
