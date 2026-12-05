@@ -11,12 +11,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Most code does not exist yet. Mark anything unbuilt as TODO and do not invent commands.
 
 ```bash
-pytest -q                 # TODO: no tests yet; all tests once added
-ruff check .              # TODO: confirm paths and rules once code and pyproject.toml exist
-pip install -e ".[dev]"   # TODO: no pyproject.toml yet
+.venv/bin/pip install -e ".[dev]"   # Python 3.11 venv in .venv
+.venv/bin/pytest -q                 # tests/ (generator tests; more as code is added)
+.venv/bin/ruff check .              # rules in pyproject.toml
+.venv/bin/python -m generator --dry-run                      # 45 days, small scale -> data/generated/
+.venv/bin/python -m generator --dry-run --scale tiny --days 3 --bad-data half_volume --bad-day 2
 
 # TODO: CDK (Python): cdk synth / cdk deploy for beta only (no CDK app yet)
-# TODO: data generator: data_generator/ (not written yet)
+# Data generator: generator/ (dry-run Parquet only; DB writers are task 1.8)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```
 

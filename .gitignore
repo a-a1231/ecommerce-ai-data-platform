@@ -35,3 +35,6 @@ Claude outputs/
 
 # Mac
 .DS_Store
+
+# Generator dry-run output
+data/generated/
