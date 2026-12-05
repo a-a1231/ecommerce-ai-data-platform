@@ -15,7 +15,7 @@ CHANGE_TS = "_change_ts"  # change time of each row; the writers add `_op` thems
 _f = pa.field
 
 SCHEMAS: dict[str, pa.Schema] = {
-    # --- Aurora PostgreSQL ---
+    # --- RDS PostgreSQL ---
     "orders": pa.schema(
         [
             _f("order_id", pa.int64(), nullable=False),
@@ -164,10 +164,10 @@ SCHEMAS: dict[str, pa.Schema] = {
 TABLES: tuple[str, ...] = tuple(SCHEMAS)
 
 TABLE_SOURCE: dict[str, str] = {
-    "orders": "aurora_postgres",
-    "order_items": "aurora_postgres",
-    "payments": "aurora_postgres",
-    "products": "aurora_postgres",
+    "orders": "rds_postgres",
+    "order_items": "rds_postgres",
+    "payments": "rds_postgres",
+    "products": "rds_postgres",
     "customers": "mysql",
     "returns_refunds": "mysql",
     "carts": "dynamodb",

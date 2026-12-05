@@ -47,7 +47,7 @@ def count_all(
             key = (tg.engine, tg.database)
             if key not in conns:
                 conns[key] = (pg_connect if tg.engine == "postgres" else my_connect)(tg.database)
-            label = "Aurora" if tg.engine == "postgres" else "MySQL"
+            label = "RDS PostgreSQL" if tg.engine == "postgres" else "MySQL"
             out.append(
                 (label, f"{tg.database}.{tg.name}", sql_count(conns[key], tg.engine, tg.name))
             )

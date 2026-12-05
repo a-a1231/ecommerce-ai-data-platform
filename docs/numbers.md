@@ -13,10 +13,10 @@ Each count is the day's inserts minus its deletes, and it matches the dry run ex
 
 | Source | Table | Rows |
 |---|---|---|
-| Aurora PostgreSQL | `orders.orders` | 2,069 |
-| Aurora PostgreSQL | `orders.order_items` | 4,919 |
-| Aurora PostgreSQL | `payments.payments` | 2,141 |
-| Aurora PostgreSQL | `catalog.products` | 2,000 |
+| RDS PostgreSQL | `orders.orders` | 2,069 |
+| RDS PostgreSQL | `orders.order_items` | 4,919 |
+| RDS PostgreSQL | `payments.payments` | 2,141 |
+| RDS PostgreSQL | `catalog.products` | 2,000 |
 | RDS MySQL | `accounts.customers` | 8,000 |
 | RDS MySQL | `returns.returns_refunds` | 0 |
 | DynamoDB | `edp-beta-carts` | 1,242 |
@@ -29,7 +29,7 @@ Each count is the day's inserts minus its deletes, and it matches the dry run ex
 
 | Check | Result |
 |---|---|
-| Aurora `rds.logical_replication` | on |
+| RDS PostgreSQL `rds.logical_replication` | on |
 | MySQL `binlog_format` | ROW |
 | MySQL `binlog_row_image` | FULL |
 | MySQL binlog retention | 24 hours (set by `setup_sources`) |

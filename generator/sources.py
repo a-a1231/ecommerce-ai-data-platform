@@ -1,7 +1,7 @@
 """Where each table lives, and how to reach it. Beta only.
 
-Endpoints are looked up with boto3 at run time. Secrets (the MySQL password and the
-Aurora IAM token) stay in local variables: never printed, logged or stored, and
+Endpoints are looked up with boto3 at run time. Secrets (the Postgres and MySQL
+passwords, read from SSM) stay in local variables: never printed, logged or stored, and
 scrubbed out of any error text.
 """
 
@@ -21,13 +21,16 @@ STAGE = "beta"
 PREFIX = f"edp-{STAGE}-"
 REGION = "us-east-1"
 
-AURORA_CLUSTER = f"{PREFIX}aurora"
+POSTGRES_INSTANCE = f"{PREFIX}postgres"
 MYSQL_INSTANCE = f"{PREFIX}mysql"
-AURORA_USER = "postgres"
+POSTGRES_USER = "postgres"
 MYSQL_USER = "admin"
+DMS_USER = "dms_user"
+POSTGRES_PASSWORD_PARAM = f"/edp/{STAGE}/postgres/admin-password"
+DMS_PASSWORD_PARAM = f"/edp/{STAGE}/postgres/dms-password"
 MYSQL_PASSWORD_PARAM = f"/edp/{STAGE}/mysql/admin-password"
 RDS_CA_BUNDLE_ENV = "EDP_RDS_CA_BUNDLE"  # optional: path to the RDS CA bundle (verifies TLS)
-CONNECT_ATTEMPTS = 3  # Aurora may need a moment to resume from 0 ACU
+CONNECT_ATTEMPTS = 3  # a database that just became available may refuse the first try
 
 
 @dataclass(frozen=True)
@@ -82,11 +85,11 @@ def _scrub(text: str, *secrets: str) -> str:
     return text
 
 
-def aurora_status(rds: Any = None) -> str:
+def postgres_status(rds: Any = None) -> str:
     rds = rds or client("rds")
-    return rds.describe_db_clusters(DBClusterIdentifier=require_beta(AURORA_CLUSTER))["DBClusters"][
-        0
-    ]["Status"]
+    return rds.describe_db_instances(DBInstanceIdentifier=require_beta(POSTGRES_INSTANCE))[
+        "DBInstances"
+    ][0]["DBInstanceStatus"]
 
 
 def mysql_status(rds: Any = None) -> str:
@@ -96,10 +99,12 @@ def mysql_status(rds: Any = None) -> str:
     ][0]["DBInstanceStatus"]
 
 
-def aurora_endpoint(rds: Any = None) -> tuple[str, int]:
+def postgres_endpoint(rds: Any = None) -> tuple[str, int]:
     rds = rds or client("rds")
-    c = rds.describe_db_clusters(DBClusterIdentifier=require_beta(AURORA_CLUSTER))["DBClusters"][0]
-    return c["Endpoint"], int(c["Port"])
+    i = rds.describe_db_instances(DBInstanceIdentifier=require_beta(POSTGRES_INSTANCE))[
+        "DBInstances"
+    ][0]
+    return i["Endpoint"]["Address"], int(i["Endpoint"]["Port"])
 
 
 def mysql_endpoint(rds: Any = None) -> tuple[str, int]:
@@ -125,34 +130,39 @@ def _retry(label: str, attempt: Callable[[], Any], secret_for_scrub: Callable[[]
     ) from None
 
 
+def _ssm_secret(name: str) -> str:
+    return client("ssm").get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+
+
+def postgres_password() -> str:
+    return _ssm_secret(POSTGRES_PASSWORD_PARAM)
+
+
+def mysql_password() -> str:
+    return _ssm_secret(MYSQL_PASSWORD_PARAM)
+
+
 def connect_postgres(database: str = "postgres", autocommit: bool = False) -> Any:
-    """Aurora PostgreSQL with an IAM auth token (user postgres, sslmode=require)."""
+    """RDS PostgreSQL as postgres, with the password read from SSM at run time (sslmode=require)."""
     import psycopg
 
     rds = client("rds")
-    host, port = aurora_endpoint(rds)
-    token = rds.generate_db_auth_token(
-        DBHostname=host, Port=port, DBUsername=AURORA_USER, Region=REGION
-    )
+    host, port = postgres_endpoint(rds)
+    password = postgres_password()
 
     def attempt() -> Any:
         return psycopg.connect(
             host=host,
             port=port,
             dbname=database,
-            user=AURORA_USER,
-            password=token,
+            user=POSTGRES_USER,
+            password=password,
             sslmode="require",
             connect_timeout=30,
             autocommit=autocommit,
         )
 
-    return _retry(f"Aurora database {database!r}", attempt, lambda: token)
-
-
-def mysql_password() -> str:
-    ssm = client("ssm")
-    return ssm.get_parameter(Name=MYSQL_PASSWORD_PARAM, WithDecryption=True)["Parameter"]["Value"]
+    return _retry(f"RDS PostgreSQL database {database!r}", attempt, lambda: password)
 
 
 def _mysql_ssl_context() -> ssl.SSLContext:

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`ecommerce-ai-data-platform` (short name `edp`): an AI-ready data platform for an e-commerce business on AWS. Changes from Aurora PostgreSQL, RDS MySQL and DynamoDB are captured into an Apache Iceberg medallion lakehouse (Bronze, Silver, Gold), checked at every layer, and served to analytics, ML features, a real-time funnel and LLM apps (RAG metadata search, Text-to-SQL). Data is synthetic. One AWS account (Free plan), region `us-east-1`. See `docs/design.md` and `docs/decisions/`.
+`ecommerce-ai-data-platform` (short name `edp`): an AI-ready data platform for an e-commerce business on AWS. Changes from RDS PostgreSQL, RDS MySQL and DynamoDB are captured into an Apache Iceberg medallion lakehouse (Bronze, Silver, Gold), checked at every layer, and served to analytics, ML features, a real-time funnel and LLM apps (RAG metadata search, Text-to-SQL). Data is synthetic. One AWS account (Free plan), region `us-east-1`. See `docs/design.md` and `docs/decisions/`.
 
 ## Commands
 
@@ -23,13 +23,13 @@ Most code does not exist yet. Mark anything unbuilt as TODO and do not invent co
 .venv/bin/python -m generator.count_sources        # row/item counts per table
 
 # TODO: CDK (Python): cdk synth / cdk deploy for beta only (no CDK app yet)
-# Data generator: generator/ (dry-run Parquet, plus writers for Aurora, MySQL and DynamoDB)
+# Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```
 
 ## Architecture
 
-Sources (Aurora PostgreSQL via DMS full load + CDC; RDS MySQL via DMS; DynamoDB via Streams + Lambda) → S3 landing → config-driven Glue PySpark job (one per source config) → Bronze (Iceberg) → Glue Spark MERGE → Silver (Iceberg) → dbt on Athena + Glue → Gold (Iceberg) → Athena. Airflow (Docker) runs daily at 05:00; Step Functions, CloudWatch/EventBridge and SNS handle failures. AI layer: Nova enrichment, Titan embeddings into OpenSearch, SageMaker Feature Store, Kafka + Flink funnel, Text-to-SQL through Lake Formation masked views.
+Sources (RDS PostgreSQL via DMS full load + CDC; RDS MySQL via DMS; DynamoDB via Streams + Lambda) → S3 landing → config-driven Glue PySpark job (one per source config) → Bronze (Iceberg) → Glue Spark MERGE → Silver (Iceberg) → dbt on Athena + Glue → Gold (Iceberg) → Athena. Airflow (Docker) runs daily at 05:00; Step Functions, CloudWatch/EventBridge and SNS handle failures. AI layer: Nova enrichment, Titan embeddings into OpenSearch, SageMaker Feature Store, Kafka + Flink funnel, Text-to-SQL through Lake Formation masked views.
 
 Naming (`<stage>` is `beta`, `gamma` or `prod`):
 - Every AWS resource: `edp-<stage>-<component>` (hyphens), e.g. `edp-beta-ingest`.

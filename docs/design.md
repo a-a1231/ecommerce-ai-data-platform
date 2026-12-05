@@ -20,7 +20,7 @@ Other requirements: closed accounts lose name, email, phone and address in every
 
 | Source | Engine here | CDC |
 |---|---|---|
-| orders, payments, products | Aurora PostgreSQL (Express, serverless 0–1 ACU, logical replication on) | DMS full load + CDC |
+| orders, payments, products | RDS PostgreSQL (`edp-beta-postgres`, password login, logical replication on). Chosen over Express Aurora because Express Aurora is IAM-only and Postgres replication can't use IAM, so CDC needs a password login | DMS full load + CDC |
 | customers, returns (+ refunds) | RDS MySQL Free tier (db.t4g.micro, binlog on) | DMS full load + CDC |
 | carts, order_status, sessions | DynamoDB on-demand | Streams → Lambda; one-time Export to S3 |
 | funnel events (Project 5) | Kafka in Docker | Flink job; raw events also land in S3 |
@@ -76,7 +76,7 @@ Credits are spent where they make the build more real: longer CDC runs, a bigger
 
 | Phase | Main cost | Estimate |
 |---|---|---|
-| Sources (1.8) | Aurora ACUs while active, RDS MySQL hours | $5 |
+| Sources (1.8) | RDS PostgreSQL and RDS MySQL hours | $5 |
 | Project 1 | DMS running through the CDC days, Glue runs | $15 |
 | Platform 1 | CI only, tiny CDK resources in 3 stages | $3 |
 | Project 2 + Platforms 2–3 | Glue Spark runs, Athena scans | $12 |
@@ -87,13 +87,13 @@ Credits are spent where they make the build more real: longer CDC runs, a bigger
 | Projects 5–6 | Lambda, DynamoDB, Nova tokens, Athena, evaluation runs | $6 |
 | **Total** | | **about $70 (working budget $120)** |
 
-Stop rules: Aurora pauses at 0 ACU; RDS MySQL stopped between sessions; DMS stopped or deleted when CDC is not being worked on; online feature store deleted when Project 4 ends; never a Bedrock third-party model (Marketplace).
+Stop rules: RDS PostgreSQL and RDS MySQL stopped between sessions; DMS stopped or deleted when CDC is not being worked on; online feature store deleted when Project 4 ends; never a Bedrock third-party model (Marketplace).
 
 ## 10. Risks and fallbacks
 
 | Risk | Fallback |
 |---|---|
-| DMS can't reach or sign in to the Express Aurora (no VPC, IAM-only) | RDS PostgreSQL Free tier in the default VPC with password sign-in; then Debezium |
+| DMS can't sign in to the Postgres source | Done: moved from Express Aurora (IAM-only) to RDS PostgreSQL with password sign-in (`dms_user`); fallback Debezium |
 | Managed OpenSearch not allowed on the Free plan | OpenSearch in Docker, same API |
 | Glue costs more than estimated | Smaller workers, Flex, fewer reruns |
 | Airflow in Docker only runs while the laptop is on | Trigger the daily run by hand; schedule documented as if on MWAA |

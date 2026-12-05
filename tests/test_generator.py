@@ -267,7 +267,7 @@ def test_mobile_checkout_to_order_drops_below_40_percent_in_the_anomaly_window()
 def test_writer_routing():
     pg, my, ddb = PostgresWriter(), MySQLWriter(), DynamoDBWriter()
     for table, source in TABLE_SOURCE.items():
-        assert pg.accepts(table) == (source == "aurora_postgres")
+        assert pg.accepts(table) == (source == "rds_postgres")
         assert my.accepts(table) == (source == "mysql")
         assert ddb.accepts(table) == (source == "dynamodb")
         assert ParquetWriter().accepts(table)

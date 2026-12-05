@@ -1,4 +1,4 @@
-"""Aurora PostgreSQL writer. Tables: orders, order_items (db orders), payments, products."""
+"""RDS PostgreSQL writer. Tables: orders, order_items (db orders), payments, products."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from generator.writers.sql import SqlWriter
 
 
 class PostgresWriter(SqlWriter):
-    sources: ClassVar[frozenset[str]] = frozenset({"aurora_postgres"})
+    sources: ClassVar[frozenset[str]] = frozenset({"rds_postgres"})
     engine: ClassVar[str] = "postgres"
 
     @staticmethod

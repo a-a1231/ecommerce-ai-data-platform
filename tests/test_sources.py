@@ -26,7 +26,8 @@ from tests.conftest import collect, tiny
 
 SQL_TABLES = [t for t, tg in TARGETS.items() if tg.engine != "dynamodb"]
 SECRET = "s3cret-pw-123"
-TOKEN = "iam-token-abc"
+PG_SECRET = "pg-s3cret-456"
+DMS_SECRET = "dms-s3cret-789"
 
 
 # ---------- fakes ----------
@@ -101,9 +102,11 @@ def test_targets_cover_every_table_except_kafka():
 
 
 def test_everything_is_named_for_beta():
-    assert sources.AURORA_CLUSTER == "edp-beta-aurora"
+    assert sources.POSTGRES_INSTANCE == "edp-beta-postgres"
     assert sources.MYSQL_INSTANCE == "edp-beta-mysql"
     assert sources.MYSQL_PASSWORD_PARAM == "/edp/beta/mysql/admin-password"
+    assert sources.POSTGRES_PASSWORD_PARAM == "/edp/beta/postgres/admin-password"
+    assert sources.DMS_PASSWORD_PARAM == "/edp/beta/postgres/dms-password"
     for tg in TARGETS.values():
         if tg.engine == "dynamodb":
             sources.require_beta(tg.name)
@@ -111,7 +114,7 @@ def test_everything_is_named_for_beta():
 
 def test_require_beta_refuses_other_stages():
     assert sources.require_beta("edp-beta-carts") == "edp-beta-carts"
-    for bad in ("edp-gamma-carts", "edp-prod-aurora", "carts", "beta-carts"):
+    for bad in ("edp-gamma-carts", "edp-prod-postgres", "carts", "beta-carts"):
         with pytest.raises(ValueError, match="refusing"):
             sources.require_beta(bad)
 
@@ -348,18 +351,41 @@ def test_string_key_tables_get_numeric_keys_as_strings():
 
 
 # ---------- endpoints and secrets ----------
-def fake_rds(aurora="available", mysql="available"):
+def fake_rds(postgres="available", mysql="available"):
+    hosts = {
+        "edp-beta-postgres": ("postgres.example", 5432, postgres),
+        "edp-beta-mysql": ("mysql.example", 3306, mysql),
+    }
+
+    def describe(DBInstanceIdentifier):
+        host, port, status = hosts[DBInstanceIdentifier]
+        return {
+            "DBInstances": [
+                {"Endpoint": {"Address": host, "Port": port}, "DBInstanceStatus": status}
+            ]
+        }
+
     rds = MagicMock()
-    rds.describe_db_clusters.return_value = {
-        "DBClusters": [{"Endpoint": "aurora.example", "Port": 5432, "Status": aurora}]
-    }
-    rds.describe_db_instances.return_value = {
-        "DBInstances": [
-            {"Endpoint": {"Address": "mysql.example", "Port": 3306}, "DBInstanceStatus": mysql}
-        ]
-    }
-    rds.generate_db_auth_token.return_value = TOKEN
+    rds.describe_db_instances.side_effect = describe
     return rds
+
+
+def fake_ssm(**values):
+    """SSM mock: get_parameter answers by Name; unknown names raise ParameterNotFound."""
+
+    class ParameterNotFound(Exception):
+        pass
+
+    ssm = MagicMock()
+    ssm.exceptions.ParameterNotFound = ParameterNotFound
+
+    def get_parameter(Name, WithDecryption):
+        if Name not in values:
+            raise ParameterNotFound(Name)
+        return {"Parameter": {"Value": values[Name]}}
+
+    ssm.get_parameter.side_effect = get_parameter
+    return ssm
 
 
 def patch_clients(monkeypatch, rds, ssm=None):
@@ -370,24 +396,27 @@ def patch_clients(monkeypatch, rds, ssm=None):
 
 def test_endpoints_come_from_describe_calls():
     rds = fake_rds()
-    assert sources.aurora_endpoint(rds) == ("aurora.example", 5432)
+    assert sources.postgres_endpoint(rds) == ("postgres.example", 5432)
     assert sources.mysql_endpoint(rds) == ("mysql.example", 3306)
-    rds.describe_db_clusters.assert_called_with(DBClusterIdentifier="edp-beta-aurora")
+    rds.describe_db_instances.assert_any_call(DBInstanceIdentifier="edp-beta-postgres")
     rds.describe_db_instances.assert_called_with(DBInstanceIdentifier="edp-beta-mysql")
+    assert sources.postgres_status(rds) == sources.mysql_status(rds) == "available"
 
 
-def test_aurora_uses_an_iam_token_with_ssl_and_no_stored_password(monkeypatch):
+def test_postgres_password_is_read_from_ssm_with_ssl(monkeypatch):
     import psycopg
 
-    rds = fake_rds()
-    patch_clients(monkeypatch, rds)
+    ssm = fake_ssm(**{sources.POSTGRES_PASSWORD_PARAM: PG_SECRET})
+    patch_clients(monkeypatch, fake_rds(), ssm)
     connect = MagicMock(return_value="conn")
     monkeypatch.setattr(psycopg, "connect", connect)
     assert sources.connect_postgres("catalog") == "conn"
+    ssm.get_parameter.assert_called_once_with(
+        Name="/edp/beta/postgres/admin-password", WithDecryption=True
+    )
     kw = connect.call_args.kwargs
-    assert (kw["host"], kw["dbname"], kw["user"]) == ("aurora.example", "catalog", "postgres")
-    assert kw["password"] == TOKEN and kw["sslmode"] == "require"
-    assert rds.generate_db_auth_token.call_args.kwargs["DBUsername"] == "postgres"
+    assert (kw["host"], kw["dbname"], kw["user"]) == ("postgres.example", "catalog", "postgres")
+    assert kw["password"] == PG_SECRET and kw["sslmode"] == "require"
 
 
 def test_mysql_password_is_read_from_ssm_with_decryption(monkeypatch):
@@ -412,17 +441,21 @@ def test_secrets_never_leak_into_errors_or_output(monkeypatch, capsys):
     import psycopg
     import pymysql
 
-    ssm = MagicMock()
-    ssm.get_parameter.return_value = {"Parameter": {"Value": SECRET}}
+    ssm = fake_ssm(
+        **{
+            sources.POSTGRES_PASSWORD_PARAM: PG_SECRET,
+            sources.MYSQL_PASSWORD_PARAM: SECRET,
+        }
+    )
     patch_clients(monkeypatch, fake_rds(), ssm)
     monkeypatch.setattr(sources.time, "sleep", lambda s: None)
-    pg_boom = MagicMock(side_effect=OSError(f"login failed for {TOKEN}"))
+    pg_boom = MagicMock(side_effect=OSError(f"login failed for {PG_SECRET}"))
     my_boom = MagicMock(side_effect=OSError(f"login failed for {SECRET}"))
     monkeypatch.setattr(psycopg, "connect", pg_boom)
     monkeypatch.setattr(pymysql, "connect", my_boom)
 
     cases = [
-        (lambda: sources.connect_postgres("orders"), TOKEN),
+        (lambda: sources.connect_postgres("orders"), PG_SECRET),
         (lambda: sources.connect_mysql("accounts"), SECRET),
     ]
     for connect, secret in cases:
@@ -433,7 +466,7 @@ def test_secrets_never_leak_into_errors_or_output(monkeypatch, capsys):
         assert err.value.__cause__ is None
     assert pg_boom.call_count == my_boom.call_count == sources.CONNECT_ATTEMPTS
     seen = capsys.readouterr()
-    assert SECRET not in seen.out + seen.err and TOKEN not in seen.out + seen.err
+    assert SECRET not in seen.out + seen.err and PG_SECRET not in seen.out + seen.err
 
 
 def test_mysql_tls_context_is_on_by_default(monkeypatch):
@@ -535,6 +568,73 @@ def test_setup_main_stops_when_mysql_is_stopped(monkeypatch, capsys):
     assert "stopped" in err and "start it yourself" in err
 
 
+def dms_connect(admin, per_db):
+    def connect(db, autocommit=False):
+        return admin if db == "postgres" else per_db.setdefault(db, FakeConn())
+
+    return connect
+
+
+def test_dms_user_is_created_with_a_new_secure_string_and_grants(capsys):
+    ssm = fake_ssm()
+    admin, per_db = FakeConn([None]), {}
+    setup_sources.ensure_dms_user(dms_connect(admin, per_db), ssm)
+    kw = ssm.put_parameter.call_args.kwargs
+    assert kw["Name"] == "/edp/beta/postgres/dms-password" and kw["Type"] == "SecureString"
+    assert {t["Key"]: t["Value"] for t in kw["Tags"]} == {
+        "project": "edp",
+        "stage": "beta",
+        "component": "postgres",
+    }
+    sent = [e[1] for e in admin.log]
+    assert sent[1] == f"CREATE ROLE \"dms_user\" LOGIN PASSWORD '{kw['Value']}'"
+    assert 'GRANT rds_replication TO "dms_user"' in sent
+    for db in ("orders", "payments", "catalog"):
+        assert f'GRANT CONNECT ON DATABASE "{db}" TO "dms_user"' in sent
+        per = [e[1] for e in per_db[db].log]
+        assert per == [
+            'GRANT USAGE ON SCHEMA public TO "dms_user"',
+            'GRANT SELECT ON ALL TABLES IN SCHEMA public TO "dms_user"',
+            'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO "dms_user"',
+        ]
+    seen = capsys.readouterr()
+    assert kw["Value"] not in seen.out + seen.err
+    assert admin.closed and all(c.closed for c in per_db.values())
+
+
+def test_dms_user_reuses_the_ssm_password_and_alters_an_existing_role(capsys):
+    ssm = fake_ssm(**{sources.DMS_PASSWORD_PARAM: DMS_SECRET})
+    admin = FakeConn([(1,)])
+    setup_sources.ensure_dms_user(dms_connect(admin, {}), ssm)
+    ssm.put_parameter.assert_not_called()
+    sent = [e[1] for e in admin.log]
+    assert sent[1] == f"ALTER ROLE \"dms_user\" LOGIN PASSWORD '{DMS_SECRET}'"
+    seen = capsys.readouterr()
+    assert DMS_SECRET not in seen.out + seen.err
+
+
+def test_dms_user_escapes_quotes_and_scrubs_errors():
+    ssm = fake_ssm(**{sources.DMS_PASSWORD_PARAM: "it's-secret"})
+    admin = FakeConn([None])
+    setup_sources.ensure_dms_user(dms_connect(admin, {}), ssm)
+    assert "PASSWORD 'it''s-secret'" in admin.log[1][1]
+
+    def boom(db, autocommit=False):
+        raise OSError("bad login it's-secret")
+
+    with pytest.raises(setup_sources.SetupError) as err:
+        setup_sources.ensure_dms_user(boom, ssm)
+    text = "".join(traceback.format_exception(err.value))
+    assert "it's-secret" not in text and "***" in text
+
+
+def test_setup_main_stops_when_postgres_is_stopped(monkeypatch, capsys):
+    patch_clients(monkeypatch, fake_rds(postgres="stopped"))
+    assert setup_sources.main() == 1
+    err = capsys.readouterr().err
+    assert "RDS PostgreSQL" in err and "start it yourself" in err
+
+
 # ---------- count_sources ----------
 def test_count_all_covers_every_table_and_pages_through_dynamodb():
     ddb = MagicMock()
@@ -547,7 +647,7 @@ def test_count_all_covers_every_table_and_pages_through_dynamodb():
     conn = FakeConn([(11,)])
     rows = count_sources.count_all(lambda db: conn, lambda db: conn, ddb)
     assert len(rows) == len(TARGETS)
-    assert {r[0] for r in rows} == {"Aurora", "MySQL", "DynamoDB"}
+    assert {r[0] for r in rows} == {"RDS PostgreSQL", "MySQL", "DynamoDB"}
     counts = {name: n for _, name, n in rows}
     assert counts["edp-beta-carts"] == 9  # 5 + 4 over two pages
     assert counts["edp-beta-sessions"] == 1
