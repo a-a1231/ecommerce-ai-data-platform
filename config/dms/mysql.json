@@ -1,0 +1,6 @@
+{"rules": [
+  {"rule-type": "selection", "rule-id": "1", "rule-name": "accounts",
+   "object-locator": {"schema-name": "accounts", "table-name": "%"}, "rule-action": "include"},
+  {"rule-type": "selection", "rule-id": "2", "rule-name": "returns",
+   "object-locator": {"schema-name": "returns", "table-name": "%"}, "rule-action": "include"}
+]}

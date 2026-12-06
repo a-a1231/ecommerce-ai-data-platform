@@ -1,0 +1,6 @@
+{"rules": [
+  {"rule-type": "selection", "rule-id": "1", "rule-name": "include-all",
+   "object-locator": {"schema-name": "public", "table-name": "%"}, "rule-action": "include"},
+  {"rule-type": "transformation", "rule-id": "2", "rule-name": "schema-to-db", "rule-target": "schema",
+   "object-locator": {"schema-name": "public"}, "rule-action": "rename", "value": "orders"}
+]}
