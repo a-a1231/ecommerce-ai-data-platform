@@ -1,0 +1,21 @@
+{
+  "source": "payments",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "payments",
+      "keys": [
+        "payment_id"
+      ],
+      "inputs": [
+        {
+          "system": "dms.payments",
+          "format": "parquet",
+          "path": "dms/payments/payments/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts"
+        }
+      ]
+    }
+  ]
+}

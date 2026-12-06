@@ -1,0 +1,21 @@
+{
+  "source": "returns",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "returns_refunds",
+      "keys": [
+        "return_id"
+      ],
+      "inputs": [
+        {
+          "system": "dms.returns",
+          "format": "parquet",
+          "path": "dms/returns/returns_refunds/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts"
+        }
+      ]
+    }
+  ]
+}

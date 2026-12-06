@@ -1,0 +1,21 @@
+{
+  "source": "accounts",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "customers",
+      "keys": [
+        "customer_id"
+      ],
+      "inputs": [
+        {
+          "system": "dms.accounts",
+          "format": "parquet",
+          "path": "dms/accounts/customers/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts"
+        }
+      ]
+    }
+  ]
+}

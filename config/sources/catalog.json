@@ -1,0 +1,21 @@
+{
+  "source": "catalog",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "products",
+      "keys": [
+        "product_id"
+      ],
+      "inputs": [
+        {
+          "system": "dms.catalog",
+          "format": "parquet",
+          "path": "dms/catalog/products/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts"
+        }
+      ]
+    }
+  ]
+}
