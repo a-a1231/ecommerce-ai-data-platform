@@ -1,0 +1,40 @@
+"""One Airflow DAG per source, generated from config/sources/*.json."""
+import json
+import os
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from airflow import DAG
+from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
+
+CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
+SCHEDULES = {"nightly": "0 2 * * *", "every_15_min": "*/15 * * * *"}
+
+
+def alert(context):
+    ti = context["task_instance"]
+    print(f"ALERT: {ti.dag_id} failed (run {context['run_id']}, try {ti.try_number}). Log: {ti.log_url}")
+
+
+for path in sorted(CONFIG_DIR.glob("*.json")):
+    config = json.loads(path.read_text())
+    source = config["source"]
+
+    with DAG(
+        dag_id=f"bronze_{source}",
+        schedule=SCHEDULES[config["schedule"]],
+        start_date=datetime(2026, 12, 1),
+        catchup=False,
+        max_active_runs=1,
+        default_args={"retries": 1, "retry_delay": timedelta(minutes=5), "on_failure_callback": alert},
+        tags=["bronze", source],
+    ) as dag:
+        GlueJobOperator(
+            task_id="load_to_bronze",
+            job_name="edp-beta-bronze-load",
+            script_args={"--source": source},
+            wait_for_completion=True,
+            pool="glue_bronze",
+        )
+
+    globals()[dag.dag_id] = dag

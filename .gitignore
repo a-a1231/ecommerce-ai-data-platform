@@ -38,3 +38,4 @@ Claude outputs/
 
 # Generator dry-run output
 data/generated/
+airflow/.env

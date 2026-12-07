@@ -1,0 +1,14 @@
+services:
+  airflow:
+    image: apache/airflow:2.10.5-python3.11
+    command: standalone
+    ports: ["8080:8080"]
+    env_file: .env
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+      EDP_CONFIG_DIR: /opt/airflow/edp_config
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ../config/sources:/opt/airflow/edp_config:ro
+      - ~/.aws:/home/airflow/.aws:ro
