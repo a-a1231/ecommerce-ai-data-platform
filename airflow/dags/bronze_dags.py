@@ -35,6 +35,7 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
             script_args={"--source": source},
             wait_for_completion=True,
             pool="glue_bronze",
+            execution_timeout=timedelta(minutes=40),
         )
 
     globals()[dag.dag_id] = dag
