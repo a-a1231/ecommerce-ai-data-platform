@@ -104,6 +104,12 @@ def add_standard_columns(df, inp, files, batch_id, now):
     else:
         df = df.withColumn("_change_ts", F.lit(export_time(files[0])).cast("timestamp"))
 
+    seq = inp.get("seq_column")
+    if seq:
+        df = df.withColumn("_seq", F.col(seq).cast("string") if seq in df.columns else F.lit(None).cast("string"))
+        if seq in df.columns:
+            df = df.drop(seq)
+
     return (df.withColumn("_source_system", F.lit(inp["system"]))
               .withColumn("_ingested_at", F.lit(now))
               .withColumn("_batch_id", F.lit(batch_id)))

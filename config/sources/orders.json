@@ -13,7 +13,8 @@
           "format": "parquet",
           "path": "dms/orders/orders/",
           "op_column": "Op",
-          "change_ts_column": "_dms_change_ts"
+          "change_ts_column": "_dms_change_ts",
+          "seq_column": "_dms_change_seq"
         }
       ]
     },
@@ -28,7 +29,8 @@
           "format": "parquet",
           "path": "dms/orders/order_items/",
           "op_column": "Op",
-          "change_ts_column": "_dms_change_ts"
+          "change_ts_column": "_dms_change_ts",
+          "seq_column": "_dms_change_seq"
         }
       ]
     }

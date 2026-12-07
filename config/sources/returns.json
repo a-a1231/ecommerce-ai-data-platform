@@ -13,7 +13,8 @@
           "format": "parquet",
           "path": "dms/returns/returns_refunds/",
           "op_column": "Op",
-          "change_ts_column": "_dms_change_ts"
+          "change_ts_column": "_dms_change_ts",
+          "seq_column": "_dms_change_seq"
         }
       ]
     }
