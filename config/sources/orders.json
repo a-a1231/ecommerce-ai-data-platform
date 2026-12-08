@@ -15,6 +15,14 @@
           "op_column": "Op",
           "change_ts_column": "_dms_change_ts",
           "seq_column": "_dms_change_seq"
+        },
+        {
+          "system": "dms_rebase.orders",
+          "format": "parquet",
+          "path": "dms/_rebase/orders/orders/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts",
+          "seq_column": "_dms_change_seq"
         }
       ]
     },
@@ -28,6 +36,14 @@
           "system": "dms.orders",
           "format": "parquet",
           "path": "dms/orders/order_items/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts",
+          "seq_column": "_dms_change_seq"
+        },
+        {
+          "system": "dms_rebase.orders",
+          "format": "parquet",
+          "path": "dms/_rebase/orders/order_items/",
           "op_column": "Op",
           "change_ts_column": "_dms_change_ts",
           "seq_column": "_dms_change_seq"

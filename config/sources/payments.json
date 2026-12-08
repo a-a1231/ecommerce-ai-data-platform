@@ -15,6 +15,14 @@
           "op_column": "Op",
           "change_ts_column": "_dms_change_ts",
           "seq_column": "_dms_change_seq"
+        },
+        {
+          "system": "dms_rebase.payments",
+          "format": "parquet",
+          "path": "dms/_rebase/payments/payments/",
+          "op_column": "Op",
+          "change_ts_column": "_dms_change_ts",
+          "seq_column": "_dms_change_seq"
         }
       ]
     }
