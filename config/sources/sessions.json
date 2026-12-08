@@ -1,0 +1,29 @@
+{
+  "source": "sessions",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "sessions",
+      "keys": [
+        "session_id"
+      ],
+      "inputs": [
+        {
+          "system": "ddb_stream.sessions",
+          "format": "jsonl",
+          "path": "ddb/edp-beta-sessions/",
+          "op_column": "Op",
+          "change_ts_column": "_change_ts"
+        },
+        {
+          "system": "ddb_export.sessions",
+          "format": "ddb_export",
+          "path": "ddb_export/edp-beta-sessions/",
+          "op_value": "I",
+          "change_ts_value": "export_time"
+        }
+      ]
+    }
+  ],
+  "sla_minutes": 120
+}

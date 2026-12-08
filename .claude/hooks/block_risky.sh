@@ -11,11 +11,37 @@ if [ -z "$cmd" ]; then
 fi
 
 # 1. Environments: only beta is deployed from a laptop. Gamma and prod deploy only through CI/CD.
-ENV_PATTERN='(-t|--target)[ =](gamma|prod)|--profile[ =](gamma|prod)|env=(gamma|prod)|[-_](gamma|prod)([-_[:space:]]|$)'
-if printf '%s' "$cmd" | grep -Eiq -- "$ENV_PATTERN"; then
-  echo "BLOCKED: this command targets gamma or prod. Use beta; gamma and prod deploy only through CI/CD." >&2
-  exit 2
+#    Only real targets are blocked, not text that merely mentions gamma or prod (a test file
+#    written with a heredoc, a table called "products"). So: join backslash-continued lines,
+#    drop heredoc bodies (the line that opens the heredoc stays, it is part of the command),
+#    then match whole tokens:
+#      - cdk deploy|destroy with a stack name containing -gamma- or -prod-, or ending -gamma/-prod
+#      - --profile gamma|prod, -t/--target gamma|prod, stage=gamma|prod, env=gamma|prod
+scan="$(printf '%s' "$cmd" | perl -0pe '
+  s/\\\n/ /g;
+  s/(?<!<)(<<-?[ \t]*([\x27"]?)(\w+)\2[^\n]*)\n(?:.*?\n)?[ \t]*\3[ \t]*(?=\n|\z)/$1/gs;
+' 2>/dev/null)"
+if [ -z "$scan" ]; then
+  scan="$cmd"  # perl missing or failed: scan the whole text (stricter, never looser)
 fi
+
+QUOTE=$'[\'"]?'
+BEFORE=$'(^|[[:space:];&|(\'"])'
+AFTER=$'($|[[:space:];&|)\'"])'
+STAGE='(gamma|prod)'
+CDK_TOKEN=$'[^[:space:]\'";&|]*-(gamma|prod)(-[^[:space:]\'";&|]*)?'
+ENV_PATTERNS=(
+  "(^|[[:space:];&|(])cdk[[:space:]]+(deploy|destroy)([[:space:]][^;&|]*)?[[:space:]'\"]${CDK_TOKEN}${AFTER}"
+  "${BEFORE}--profile([[:space:]]+|=)${QUOTE}${STAGE}${AFTER}"
+  "${BEFORE}(-t|--target)([[:space:]]+|=)${QUOTE}${STAGE}${AFTER}"
+  "${BEFORE}(stage|env)=${QUOTE}${STAGE}${AFTER}"
+)
+for pattern in "${ENV_PATTERNS[@]}"; do
+  if printf '%s\n' "$scan" | grep -Eiq -- "$pattern"; then
+    echo "BLOCKED: this command targets gamma or prod. Use beta; gamma and prod deploy only through CI/CD." >&2
+    exit 2
+  fi
+done
 
 # 2. Free plan: these upgrade the account to the Paid plan or buy something.
 if printf '%s' "$cmd" | grep -Eiq 'aws[[:space:]]+(organizations|controltower|marketplace)'; then

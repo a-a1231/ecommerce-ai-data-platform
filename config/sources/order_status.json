@@ -1,0 +1,29 @@
+{
+  "source": "order_status",
+  "schedule": "every_15_min",
+  "tables": [
+    {
+      "table": "order_status",
+      "keys": [
+        "order_id"
+      ],
+      "inputs": [
+        {
+          "system": "ddb_stream.order_status",
+          "format": "jsonl",
+          "path": "ddb/edp-beta-order-status/",
+          "op_column": "Op",
+          "change_ts_column": "_change_ts"
+        },
+        {
+          "system": "ddb_export.order_status",
+          "format": "ddb_export",
+          "path": "ddb_export/edp-beta-order-status/",
+          "op_value": "I",
+          "change_ts_value": "export_time"
+        }
+      ]
+    }
+  ],
+  "sla_minutes": 15
+}

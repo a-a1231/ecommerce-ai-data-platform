@@ -1,0 +1,8 @@
+{"Rules": [{
+  "ID": "expire-landing-after-30-days",
+  "Status": "Enabled",
+  "Filter": {"Prefix": ""},
+  "Expiration": {"Days": 30},
+  "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
+  "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}
+}]}

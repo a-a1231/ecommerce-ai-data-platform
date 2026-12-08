@@ -1,0 +1,29 @@
+{
+  "source": "carts",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "carts",
+      "keys": [
+        "cart_id"
+      ],
+      "inputs": [
+        {
+          "system": "ddb_stream.carts",
+          "format": "jsonl",
+          "path": "ddb/edp-beta-carts/",
+          "op_column": "Op",
+          "change_ts_column": "_change_ts"
+        },
+        {
+          "system": "ddb_export.carts",
+          "format": "ddb_export",
+          "path": "ddb_export/edp-beta-carts/",
+          "op_value": "I",
+          "change_ts_value": "export_time"
+        }
+      ]
+    }
+  ],
+  "sla_minutes": 120
+}

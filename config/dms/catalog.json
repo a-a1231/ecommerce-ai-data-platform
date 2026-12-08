@@ -1,0 +1,42 @@
+{
+  "rules": [
+    {
+      "rule-type": "selection",
+      "rule-id": "1",
+      "rule-name": "include-all",
+      "object-locator": {
+        "schema-name": "public",
+        "table-name": "%"
+      },
+      "rule-action": "include"
+    },
+    {
+      "rule-type": "transformation",
+      "rule-id": "2",
+      "rule-name": "schema-to-db",
+      "rule-target": "schema",
+      "object-locator": {
+        "schema-name": "public"
+      },
+      "rule-action": "rename",
+      "value": "catalog"
+    },
+    {
+      "rule-type": "transformation",
+      "rule-id": "90",
+      "rule-name": "add-change-seq",
+      "rule-target": "column",
+      "object-locator": {
+        "schema-name": "%",
+        "table-name": "%"
+      },
+      "rule-action": "add-column",
+      "value": "_dms_change_seq",
+      "expression": "$AR_H_CHANGE_SEQ",
+      "data-type": {
+        "type": "string",
+        "length": 50
+      }
+    }
+  ]
+}

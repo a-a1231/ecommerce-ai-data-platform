@@ -14,7 +14,7 @@ This is a one-person rebuild of a production data platform, built the way the te
 
 | # | Component | What it does | Status |
 |---|---|---|---|
-| 1 | Config-driven ELT framework | Captures changes from Aurora (CDC) and DynamoDB into Bronze Iceberg tables, one config file per source | Planned |
+| 1 | Config-driven ELT framework | Captures changes from RDS PostgreSQL (CDC) and DynamoDB into Bronze Iceberg tables, one config file per source | Planned |
 | 2 | CI/CD and infrastructure as code | AWS CDK stacks for beta, gamma and prod; GitHub Actions deploys with OIDC, no stored keys | Planned |
 | 3 | Silver transformation layer | Cleans, deduplicates and conforms Bronze data with Spark and dbt | Planned |
 | 4 | Data quality checks | Rules at each layer (Glue Data Quality, Deequ, dbt tests) that stop bad data moving forward | Planned |

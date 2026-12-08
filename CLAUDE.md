@@ -1,0 +1,69 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+`ecommerce-ai-data-platform` (short name `edp`): an AI-ready data platform for an e-commerce business on AWS. Changes from RDS PostgreSQL, RDS MySQL and DynamoDB are captured into an Apache Iceberg medallion lakehouse (Bronze, Silver, Gold), checked at every layer, and served to analytics, ML features, a real-time funnel and LLM apps (RAG metadata search, Text-to-SQL). Data is synthetic. One AWS account (Free plan), region `us-east-1`. See `docs/design.md` and `docs/decisions/`.
+
+## Commands
+
+Most code does not exist yet. Mark anything unbuilt as TODO and do not invent commands.
+
+```bash
+.venv/bin/pip install -e ".[dev]"   # Python 3.11 venv in .venv
+.venv/bin/pytest -q                 # tests/ (generator, sources, hooks; all offline)
+.venv/bin/ruff check .              # rules in pyproject.toml
+.venv/bin/python -m generator --dry-run                      # 45 days, small scale -> data/generated/
+.venv/bin/python -m generator --dry-run --scale tiny --days 3 --bad-data half_volume --bad-day 2
+
+# Beta sources (need AWS credentials; endpoints and secrets are looked up at run time):
+.venv/bin/python -m generator.setup_sources        # wait, create databases/tables, binlog retention, report
+.venv/bin/python -m generator --write --day N      # re-simulates days 0..N-1 in memory, writes only day N
+.venv/bin/python -m generator.count_sources        # row/item counts per table
+
+# TODO: CDK (Python): cdk synth / cdk deploy for beta only (no CDK app yet)
+# Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
+# TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
+```
+
+## Architecture
+
+Sources (RDS PostgreSQL via DMS full load + CDC; RDS MySQL via DMS; DynamoDB via Streams + Lambda) → S3 landing → config-driven Glue PySpark job (one per source config) → Bronze (Iceberg) → Glue Spark MERGE → Silver (Iceberg) → dbt on Athena + Glue → Gold (Iceberg) → Athena. Airflow (Docker) runs daily at 05:00; Step Functions, CloudWatch/EventBridge and SNS handle failures. AI layer: Nova enrichment, Titan embeddings into OpenSearch, SageMaker Feature Store, Kafka + Flink funnel, Text-to-SQL through Lake Formation masked views.
+
+Naming (`<stage>` is `beta`, `gamma` or `prod`):
+- Every AWS resource: `edp-<stage>-<component>` (hyphens), e.g. `edp-beta-ingest`.
+- Buckets: `edp-<stage>-landing|bronze|silver|gold`.
+- Glue databases (no hyphens): `edp_<stage>_bronze`, `edp_<stage>_silver`, `edp_<stage>_gold`, `edp_<stage>_audit`.
+- Tags on every resource: `project=edp`, `stage=<stage>`, `component=<name>`.
+- Gold tables: `fact_`, `dim_`, `agg_`.
+
+Behaviors that are easy to get wrong:
+- **Bronze** appends only files not yet loaded; each batch ID is recorded in `edp_<stage>_audit.batches`, so reruns load nothing twice.
+- **Silver** takes the latest version per key by change time, then MERGE (insert, update, delete); the last 30 days are reprocessed.
+- **Gold** overwrites only affected date partitions (last 30 days); facts must stay one row per grain (`fact_orders` per order, `fact_returns` per returned item, `fact_payments` per payment).
+- PII (name, email, phone, address) exists only in Silver `customers` and Gold `dim_customer`; Text-to-SQL sees masked views only.
+- Business metric definitions are fixed in `docs/design.md` section 1; use them exactly.
+
+## Stages
+
+- **beta:** deployed and run from the laptop only.
+- **gamma and prod:** only through the GitHub Actions pipeline (OIDC role, no stored keys), prod after approval.
+- Stages share one account, so there is no account boundary; the naming prefix and tags are the only separation.
+
+## Rules
+
+- Never deploy or run anything against gamma or prod (no stage context set to them, no resources named `edp-gamma-*` or `edp-prod-*`). Use beta only.
+- Never commit to `main`. Work on `dev` and merge by PR.
+- Never print or commit secrets, access keys, tokens or anything under `~/.aws`.
+- Never call a non-Amazon Bedrock model (Amazon Nova and Titan only) and never subscribe to anything in AWS Marketplace.
+- Never create AWS Organizations or Control Tower (it ends the Free plan).
+- Tag every resource `project`, `stage`, `component`, and name it `edp-<stage>-<component>`.
+- Stop or delete hourly-billed resources (DMS, RDS) after use; say so in the final message if one is left running.
+- Run `pytest -q` and `ruff check` before saying a task is done.
+- SQL uses the stage database variable (e.g. `{database}`), never a hard-coded database name like `edp_beta_silver`.
+- If a hook or permission blocks an action, stop and tell me why. Never retry it with a different tool to get around the block.
+
+## Docs
+
+`docs/design.md` (one-page design), `docs/decisions/` (ADRs; template in `0000-template.md`), `README.md` (scope and components).
