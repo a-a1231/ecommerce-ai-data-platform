@@ -1,0 +1,161 @@
+"""Tests for the standard-column helpers in glue/bronze_load.py.
+
+The Glue script reads its job arguments, builds an Iceberg Spark session and makes an S3 client
+when it is imported. The fixture below imports it with those three things replaced, so nothing
+real is touched. The Spark tests run only when pyspark is installed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import types
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "glue" / "bronze_load.py"
+# decided now, before any stub below goes into sys.modules
+HAVE_PYSPARK = importlib.util.find_spec("pyspark") is not None
+
+JOB_ARGS = {"source": "demo", "landing_bucket": "landing-test", "bronze_bucket": "bronze-test"}
+
+
+@pytest.fixture(scope="module")
+def bronze():
+    """glue/bronze_load.py, imported without Glue, Spark or AWS."""
+    patch = pytest.MonkeyPatch()
+    try:
+        glue_utils = types.ModuleType("awsglue.utils")
+        glue_utils.getResolvedOptions = lambda argv, names: {n: JOB_ARGS[n] for n in names}
+        awsglue = types.ModuleType("awsglue")
+        awsglue.utils = glue_utils
+        patch.setitem(sys.modules, "awsglue", awsglue)
+        patch.setitem(sys.modules, "awsglue.utils", glue_utils)
+
+        if HAVE_PYSPARK:
+            import pyspark.sql
+
+            patch.setattr(pyspark.sql, "SparkSession", MagicMock())  # no Iceberg session at import
+        else:
+            patch.setitem(sys.modules, "pyspark", MagicMock())
+            patch.setitem(sys.modules, "pyspark.sql", MagicMock())
+
+        import boto3
+
+        patch.setattr(boto3, "client", MagicMock())
+
+        spec = importlib.util.spec_from_file_location("bronze_load_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)  # not __main__, so main() does not run
+    finally:
+        patch.undo()
+    return module
+
+
+# ---------- no Spark needed ----------
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Decimal("12"), 12),
+        (Decimal("12.0"), 12),
+        (Decimal("12.50"), 12.5),
+        ({"a"}, "{'a'}"),
+        (b"x", "b'x'"),
+    ],
+)
+def test_plain(bronze, value, expected):
+    out = bronze._plain(value)
+    assert out == expected
+    assert type(out) is type(expected)
+
+
+def test_export_line_to_json(bronze):
+    item = {
+        "cart_id": {"S": "C1"},
+        "qty": {"N": "3"},
+        "price": {"N": "9.99"},
+        "gift": {"BOOL": True},
+        "tags": {"L": [{"S": "a"}, {"N": "2"}]},
+        "ship": {"M": {"city": {"S": "NYC"}, "zip": {"N": "10001"}}},
+    }
+    line = json.dumps({"Item": item})
+    row = json.loads(bronze.export_line_to_json(line, "s3://b/x/data/1.json.gz"))
+    assert row == {
+        "cart_id": "C1",
+        "qty": 3,
+        "price": 9.99,
+        "gift": True,
+        "tags": ["a", 2],
+        "ship": {"city": "NYC", "zip": 10001},
+        "_file": "s3://b/x/data/1.json.gz",
+    }
+
+
+# ---------- need a local Spark ----------
+NOW = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
+
+
+@pytest.fixture(scope="module")
+def spark():
+    pyspark_sql = pytest.importorskip("pyspark.sql")
+    session = (
+        pyspark_sql.SparkSession.builder.master("local[1]")
+        .appName("bronze-tests")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.ui.enabled", "false")
+        .getOrCreate()
+    )
+    yield session
+    session.stop()
+
+
+def add(bronze, df, inp, files=("s3://landing-test/dms/x/1.parquet",)):
+    return bronze.add_standard_columns(df, inp, list(files), "demo-batch", NOW)
+
+
+def test_op_column_becomes_op(bronze, spark, monkeypatch):
+    monkeypatch.setattr(bronze, "export_time", lambda _f: "2026-10-01T00:00:00Z")
+    df = spark.createDataFrame([("a", "I"), ("b", "D")], "id string, Op string")
+    inp = {"system": "dms.x", "op_column": "Op", "change_ts_value": "export_time"}
+    out = add(bronze, df, inp)
+    assert "Op" not in out.columns
+    assert {(r.id, r._op) for r in out.collect()} == {("a", "I"), ("b", "D")}
+
+
+def test_export_input_gets_op_i(bronze, spark, monkeypatch):
+    monkeypatch.setattr(bronze, "export_time", lambda _f: "2026-10-01T12:30:00Z")
+    df = spark.createDataFrame([("a",)], "id string")
+    inp = {"system": "ddb_export.x", "op_value": "I", "change_ts_value": "export_time"}
+    row = add(bronze, df, inp).collect()[0]
+    assert row._op == "I"
+    assert row._change_ts == datetime(2026, 10, 1, 12, 30, tzinfo=UTC)
+    assert row._source_system == "ddb_export.x"
+    assert row._batch_id == "demo-batch"
+
+
+def test_change_ts_is_cast_to_timestamp(bronze, spark):
+    rows = [("a", "I", "2026-10-01 08:15:00")]
+    df = spark.createDataFrame(rows, "id string, Op string, ts string")
+    inp = {"system": "dms.x", "op_column": "Op", "change_ts_column": "ts"}
+    out = add(bronze, df, inp)
+    assert dict(out.dtypes)["_change_ts"] == "timestamp"
+    assert "ts" not in out.columns
+    assert out.collect()[0]._change_ts == datetime(2026, 10, 1, 8, 15, tzinfo=UTC)
+
+
+def test_seq_column_becomes_seq(bronze, spark):
+    inp = {"system": "dms.x", "op_value": "I", "change_ts_column": "ts", "seq_column": "seq"}
+    df = spark.createDataFrame([("a", "2026-10-01 00:00:00", 42)], "id string, ts string, seq long")
+    out = add(bronze, df, inp)
+    assert dict(out.dtypes)["_seq"] == "string"
+    assert out.collect()[0]._seq == "42"
+    assert "seq" not in out.columns
+
+    # a file without the column gets a null, not a failure
+    df = spark.createDataFrame([("a", "2026-10-01 00:00:00")], "id string, ts string")
+    assert add(bronze, df, inp).collect()[0]._seq is None

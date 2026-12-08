@@ -184,4 +184,5 @@ def record_run(config, batch_id, started, files_total, rows_total):
     print(f"SLA {config['source']}: finished {finished:%H:%M:%S}, deadline {deadline:%H:%M:%S} UTC -> {'ON TIME' if on_time else 'LATE'}")
 
 
-main()
+if __name__ == "__main__":
+    main()
