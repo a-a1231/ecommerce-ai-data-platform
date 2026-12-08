@@ -4,11 +4,19 @@
   "tables": [
     {
       "table": "wishlists",
-      "keys": ["wishlist_id"],
+      "keys": [
+        "wishlist_id"
+      ],
       "inputs": [
-        {"system": "ddb_stream.wishlists", "format": "jsonl", "path": "ddb/edp-beta-wishlists/",
-         "op_column": "Op", "change_ts_column": "_change_ts"}
+        {
+          "system": "ddb_stream.wishlists",
+          "format": "jsonl",
+          "path": "ddb/edp-beta-wishlists/",
+          "op_column": "Op",
+          "change_ts_column": "_change_ts"
+        }
       ]
     }
-  ]
+  ],
+  "sla_minutes": 120
 }

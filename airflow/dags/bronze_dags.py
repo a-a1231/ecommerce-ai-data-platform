@@ -8,7 +8,7 @@ from airflow import DAG
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 
 CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
-SCHEDULES = {"nightly": "0 2 * * *", "every_15_min": "*/15 * * * *"}
+SCHEDULES = {"nightly": "0 5 * * *", "every_15_min": "*/15 * * * *"}
 
 
 def alert(context):
@@ -32,7 +32,8 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
         GlueJobOperator(
             task_id="load_to_bronze",
             job_name="edp-beta-bronze-load",
-            script_args={"--source": source},
+            script_args={"--source": source, "--scheduled_at": "{{ data_interval_end }}"},
+            priority_weight=10 if config["schedule"] == "every_15_min" else 1,
             wait_for_completion=True,
             pool="glue_bronze",
             execution_timeout=timedelta(minutes=40),

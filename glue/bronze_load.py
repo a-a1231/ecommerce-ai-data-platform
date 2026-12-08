@@ -1,7 +1,7 @@
 """Landing -> Bronze: one generic Glue job, driven by one config per source."""
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import boto3
@@ -11,6 +11,7 @@ from pyspark.sql import SparkSession, functions as F
 
 # --- piece 1: setup -------------------------------------------------------
 args = getResolvedOptions(sys.argv, ["source", "landing_bucket", "bronze_bucket"])
+SCHEDULED_AT = getResolvedOptions(sys.argv, ["scheduled_at"])["scheduled_at"] if "--scheduled_at" in sys.argv else None
 
 spark = (SparkSession.builder
     .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
@@ -33,6 +34,7 @@ def load_config(source):
 
 # --- piece 3: find the new files ------------------------------------------
 HISTORY = f"{DB}._load_history"
+RUNS = f"{DB}._load_runs"
 WANTED = {"parquet": ".parquet", "jsonl": ".jsonl", "ddb_export": ".json.gz"}
 
 
@@ -40,6 +42,9 @@ def ensure_history():
     spark.sql(f"""CREATE TABLE IF NOT EXISTS {HISTORY} (
         source string, table_name string, input_system string, file_path string,
         batch_id string, row_count bigint, loaded_at timestamp) USING iceberg""")
+    spark.sql(f"""CREATE TABLE IF NOT EXISTS {RUNS} (
+        source string, batch_id string, scheduled_at timestamp, started_at timestamp, finished_at timestamp,
+        files_loaded bigint, rows_loaded bigint, sla_minutes int, on_time boolean) USING iceberg""")
 
 
 def list_files(inp):
@@ -150,6 +155,7 @@ def main():
     ensure_history()
     now = datetime.now(timezone.utc)
     batch_id = f"{config['source']}-{now:%Y%m%dT%H%M%SZ}"
+    files_total = rows_total = 0
     for t in config["tables"]:
         for inp in t["inputs"]:
             files = new_files(inp)
@@ -159,8 +165,23 @@ def main():
             df = add_standard_columns(read_files(inp, files), inp, files, batch_id, now).cache()
             append_to_bronze(df, t["table"])
             record_history(df, config["source"], t["table"], inp, batch_id, now)
-            print(f"{t['table']} / {inp['system']}: {len(files)} files, {df.count()} rows loaded")
+            n = df.count(); files_total += len(files); rows_total += n
+            print(f"{t['table']} / {inp['system']}: {len(files)} files, {n} rows loaded")
             df.unpersist()
+    record_run(config, batch_id, now, files_total, rows_total)
+
+
+def record_run(config, batch_id, started, files_total, rows_total):
+    finished = datetime.now(timezone.utc)
+    scheduled = datetime.fromisoformat(SCHEDULED_AT) if SCHEDULED_AT else started
+    scheduled = scheduled if scheduled.tzinfo else scheduled.replace(tzinfo=timezone.utc)
+    sla = int(config.get("sla_minutes", 120))
+    deadline = scheduled + timedelta(minutes=sla)
+    on_time = finished <= deadline
+    spark.createDataFrame([(config["source"], batch_id, scheduled, started, finished, files_total, rows_total, sla, on_time)],
+        "source string, batch_id string, scheduled_at timestamp, started_at timestamp, finished_at timestamp, "
+        "files_loaded long, rows_loaded long, sla_minutes int, on_time boolean").writeTo(RUNS).append()
+    print(f"SLA {config['source']}: finished {finished:%H:%M:%S}, deadline {deadline:%H:%M:%S} UTC -> {'ON TIME' if on_time else 'LATE'}")
 
 
 main()
