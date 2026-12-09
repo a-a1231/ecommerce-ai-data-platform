@@ -45,7 +45,7 @@ jobs:
         env:
           REQUESTED: ${{ inputs.ref || github.sha }}
         run: |
-          git fetch --no-tags origin main:refs/remotes/origin/main
+          # fetch-depth: 0 already fetched every branch, so origin/main is here (no credentials needed)
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "FAIL: $REQUESTED ($(git rev-parse HEAD)) is not on main"
             exit 1
@@ -142,12 +142,13 @@ jobs:
           cdk deploy edp-gamma-ingestion edp-gamma-lakehouse edp-gamma-orchestration
           --app cdk.out --require-approval never --no-notices
       # Gamma has no sources of its own: give it a copy of beta's orders files, under the same keys
-      # (the prefixes come from the orders config). sync copies only what is missing.
+      # (the prefixes come from the orders config). sync copies only what is missing. --copy-props none:
+      # no tag/metadata calls, so the role needs only Get/List on beta and Put/List on gamma.
       - name: Copy beta landing files for orders into gamma
         run: |
           for prefix in $(jq -r '[.. | objects | .path? // empty] | unique[]' config/sources/orders.json); do
             echo "copying $prefix"
-            aws s3 sync "s3://edp-beta-landing-${ACCOUNT}/${prefix}" "s3://edp-gamma-landing-${ACCOUNT}/${prefix}" --only-show-errors
+            aws s3 sync "s3://edp-beta-landing-${ACCOUNT}/${prefix}" "s3://edp-gamma-landing-${ACCOUNT}/${prefix}" --only-show-errors --copy-props none
           done
       - name: Stage check (gamma)
         run: python scripts/stage_check.py --stage gamma
