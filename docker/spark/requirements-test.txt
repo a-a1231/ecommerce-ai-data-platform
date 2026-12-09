@@ -1,0 +1,6 @@
+# Extra packages for the "test" target (tests/conftest.py imports the generator and its drivers).
+pytest==9.2.0
+numpy==2.4.6
+pyarrow==26.0.1
+psycopg[binary]==3.3.9
+pymysql==1.2.4
