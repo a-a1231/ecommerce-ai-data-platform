@@ -14,6 +14,8 @@ One page for the whole platform. Decisions behind it are in `docs/decisions/`.
 | Orders last 30 days | Placed, non-cancelled orders in the 30 days before the prediction date | Count per customer | Prediction date | Nightly |
 | Customer return rate 90d | Return-rate rule over the 90 days before the prediction date | % per customer | Prediction date | Nightly |
 
+Column-level rules and the audit behind them: docs/metric-audit.md (9 Dec).
+
 Other requirements: closed accounts lose name, email, phone and address in every layer within 30 days (orders stay under an anonymous ID); plain-English questions use exactly these definitions.
 
 ## 2. Sources (8, plus funnel events)
