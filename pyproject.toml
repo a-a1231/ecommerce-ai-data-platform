@@ -17,17 +17,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+infra = ["aws-cdk-lib>=2.278,<3", "constructs>=10,<11"]  # the CDK app in infra/
 
 [tool.setuptools.packages.find]
 include = ["generator*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "infra"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+src = [".", "infra"]  # so ruff sorts `stages` and `stacks` as our own modules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

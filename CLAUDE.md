@@ -25,7 +25,10 @@ docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-
 .venv/bin/python -m generator --write --day N      # re-simulates days 0..N-1 in memory, writes only day N
 .venv/bin/python -m generator.count_sources        # row/item counts per table
 
-# TODO: CDK (Python): cdk synth / cdk deploy for beta only (no CDK app yet)
+.venv/bin/pip install -e ".[infra]"                                         # CDK libs (also needs Node and the cdk CLI)
+(cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk ls --no-notices)               # the 9 stacks (edp-<stage>-ingestion|lakehouse|orchestration)
+(cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk synth --quiet --no-notices)    # local only, needs no AWS credentials
+# cdk bootstrap / import / deploy: beta only, not run yet. The order is in infra/README.md
 # Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```

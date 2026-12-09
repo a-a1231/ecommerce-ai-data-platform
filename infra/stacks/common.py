@@ -1,0 +1,54 @@
+"""Helpers shared by the stacks."""
+
+from __future__ import annotations
+
+from aws_cdk import RemovalPolicy, Tags
+from aws_cdk import aws_iam as iam
+from aws_cdk import aws_s3 as s3
+from constructs import Construct
+
+
+def tag_component(construct: Construct, component: str) -> None:
+    """project and stage come from the stack; every resource gets its own component tag."""
+    Tags.of(construct).add("component", component)
+
+
+def retain(*resources) -> None:
+    """Keep the real resource if it ever leaves the stack. CloudFormation import also needs a
+    deletion policy on everything it imports."""
+    for resource in resources:
+        resource.apply_removal_policy(RemovalPolicy.RETAIN)
+
+
+def aws_managed(name: str) -> iam.IManagedPolicy:
+    return iam.ManagedPolicy.from_aws_managed_policy_name(name)
+
+
+def plain_bucket(
+    scope: Construct,
+    id: str,
+    *,
+    name: str,
+    component: str,
+    lifecycle_rules: list[s3.LifecycleRule] | None = None,
+) -> s3.Bucket:
+    """A bucket exactly like the beta ones: SSE-S3, no public access, owner-enforced, no
+    versioning, no bucket policy, kept when the stack is deleted, never emptied by CDK."""
+    bucket = s3.Bucket(
+        scope,
+        id,
+        bucket_name=name,
+        encryption=s3.BucketEncryption.S3_MANAGED,
+        block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+        object_ownership=s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+        enforce_ssl=False,  # True would add a bucket policy that beta does not have
+        versioned=False,
+        removal_policy=RemovalPolicy.RETAIN,
+        auto_delete_objects=False,
+        lifecycle_rules=lifecycle_rules,
+        transition_default_minimum_object_size=(
+            s3.TransitionDefaultMinimumObjectSize.ALL_STORAGE_CLASSES_128_K
+        ),
+    )
+    tag_component(bucket, component)
+    return bucket

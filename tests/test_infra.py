@@ -1,0 +1,501 @@
+"""Tests for the CDK app in infra/. They only synthesize templates: no AWS access.
+
+The "beta matches" tests hold the values read from the live beta resources (2026-12-08), because
+the next step imports those resources into these stacks. If a value here changes, the real
+resource has to change with it, or the import will not match.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+
+from stages import ACCOUNT, BETA, GAMMA, PROD, REPO_ROOT, STAGES
+
+pytest.importorskip("aws_cdk")
+pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="CDK needs node (jsii)")
+
+LANDING_LIFECYCLE = json.loads((REPO_ROOT / "config/s3/landing-lifecycle.json").read_text())
+COMPONENTS = ("ingestion", "lakehouse", "orchestration")
+
+# Every IAM statement we write or generate is checked for "*". These are the only wildcard
+# resources allowed, each with its reason. Empty on purpose: nothing needs one.
+ALLOWED_WILDCARD_RESOURCES: dict[str, str] = {}
+
+TAGGABLE = {
+    "AWS::S3::Bucket",
+    "AWS::IAM::Role",
+    "AWS::Lambda::Function",
+    "AWS::Lambda::EventSourceMapping",
+    "AWS::Glue::Job",  # AWS::Glue::Database has no Tags property in CloudFormation
+    "AWS::SNS::Topic",
+    "AWS::Events::Rule",
+}
+# Resources CDK adds for BucketDeployment: its helper function and role, no choice of ours.
+HELPER_PREFIX = "CustomCDKBucketDeployment"
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory) -> dict[str, dict]:
+    from aws_cdk.assertions import Template
+
+    from app import build_app
+
+    app = build_app(outdir=str(tmp_path_factory.mktemp("cdk-out")))
+    return {
+        stack.stack_name: Template.from_stack(stack).to_json()
+        for stack in app.node.children
+        if hasattr(stack, "stack_name")
+    }
+
+
+def resources(templates, stack, type_) -> dict[str, dict]:
+    return {k: v for k, v in templates[stack]["Resources"].items() if v["Type"] == type_}
+
+
+def one(templates, stack, type_) -> dict:
+    found = resources(templates, stack, type_)
+    assert len(found) == 1, f"{stack}: expected one {type_}, found {len(found)}"
+    return next(iter(found.values()))
+
+
+def as_dict(tags) -> dict[str, str]:
+    if isinstance(tags, dict):
+        return tags
+    return {t["Key"]: t["Value"] for t in tags or []}
+
+
+def statements(template: dict) -> list[tuple[str, dict]]:
+    """Every IAM/resource-policy statement in a template, with where it lives."""
+    out = []
+    for name, res in template["Resources"].items():
+        props = res.get("Properties", {})
+        if res["Type"] == "AWS::IAM::Role":
+            for policy in props.get("Policies", []):
+                out += [(name, s) for s in policy["PolicyDocument"]["Statement"]]
+        elif res["Type"] in ("AWS::IAM::Policy", "AWS::SNS::TopicPolicy", "AWS::S3::BucketPolicy"):
+            out += [(name, s) for s in props["PolicyDocument"]["Statement"]]
+    return out
+
+
+def as_list(value) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+# ---------- shape of the app ----------
+def test_nine_stage_stacks_plus_the_account_stack(templates):
+    expected = {f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS} | {"edp-account"}
+    assert set(templates) == expected
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_names_carry_the_stage(templates, stage):
+    n = stage.name
+    ing, lake, orch = (f"edp-{n}-{c}" for c in COMPONENTS)
+    buckets = {
+        r["Properties"]["BucketName"]
+        for stack in (ing, lake)
+        for r in resources(templates, stack, "AWS::S3::Bucket").values()
+    }
+    assert buckets == {f"edp-{n}-landing-{ACCOUNT}", f"edp-{n}-bronze-{ACCOUNT}"}
+
+    db = one(templates, lake, "AWS::Glue::Database")["Properties"]["DatabaseInput"]["Name"]
+    assert db == f"edp_{n}_bronze"
+    assert one(templates, lake, "AWS::Glue::Job")["Properties"]["Name"] == f"edp-{n}-bronze-load"
+    fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
+    assert fn == f"edp-{n}-ddb-stream-to-landing"
+    role_names = {
+        r["Properties"]["RoleName"]
+        for stack in (ing, lake)
+        for r in resources(templates, stack, "AWS::IAM::Role").values()
+        if "RoleName" in r["Properties"]
+    }
+    assert role_names == {f"edp-{n}-ddb-stream-lambda-role", f"edp-{n}-glue-role"}
+    assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
+    rule = one(templates, orch, "AWS::Events::Rule")["Properties"]["Name"]
+    assert rule == f"edp-{n}-bronze-load-failed"
+
+
+# ---------- nothing stateful can be deleted by CDK ----------
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_buckets_and_database_are_retained_and_never_emptied(templates, stage):
+    for component in ("ingestion", "lakehouse"):
+        stack = f"edp-{stage.name}-{component}"
+        for type_ in ("AWS::S3::Bucket", "AWS::Glue::Database"):
+            for name, res in resources(templates, stack, type_).items():
+                assert res["DeletionPolicy"] == "Retain", f"{stack}/{name}"
+                assert res["UpdateReplacePolicy"] == "Retain", f"{stack}/{name}"
+    for stack, template in templates.items():
+        types = {r["Type"] for r in template["Resources"].values()}
+        assert "Custom::S3AutoDeleteObjects" not in types, stack
+
+
+def test_the_bronze_bucket_is_retained_in_beta(templates):
+    bronze = [
+        r
+        for r in resources(templates, "edp-beta-lakehouse", "AWS::S3::Bucket").values()
+        if r["Properties"]["BucketName"] == BETA.bronze_bucket
+    ]
+    assert len(bronze) == 1
+    assert bronze[0]["DeletionPolicy"] == "Retain"
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_everything_that_will_be_imported_is_retained(templates, stage):
+    ing, lake = f"edp-{stage.name}-ingestion", f"edp-{stage.name}-lakehouse"
+    for stack, type_ in [
+        (ing, "AWS::IAM::Role"),
+        (ing, "AWS::Lambda::Function"),
+        (ing, "AWS::Lambda::EventSourceMapping"),
+        (lake, "AWS::Glue::Job"),
+    ]:
+        for res in resources(templates, stack, type_).values():
+            assert res["DeletionPolicy"] == "Retain", f"{stack} {type_}"
+    glue_role = [
+        r
+        for r in resources(templates, lake, "AWS::IAM::Role").values()
+        if r["Properties"].get("RoleName") == f"edp-{stage.name}-glue-role"
+    ]
+    assert glue_role and glue_role[0]["DeletionPolicy"] == "Retain"
+
+
+# ---------- IAM ----------
+@pytest.mark.parametrize("stack", [f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS])
+def test_no_wildcard_action_and_no_unexplained_wildcard_resource(templates, stack):
+    for where, statement in statements(templates[stack]):
+        assert "*" not in as_list(statement["Action"]), f"{stack}/{where}: Action *"
+        for resource in as_list(statement.get("Resource", [])):
+            if resource == "*":
+                assert where in ALLOWED_WILDCARD_RESOURCES, f"{stack}/{where}: Resource * (why?)"
+
+
+def test_wildcard_allow_list_has_no_stale_entries():
+    assert ALLOWED_WILDCARD_RESOURCES == {}
+
+
+def test_managed_policies_are_exactly_the_ones_beta_has_today(templates):
+    """Both are broader than ideal (Resource * inside AWS's own policy). They are attached by
+    ARN, so they are not statements in our templates. Tightening them is a follow-up after the
+    import; until then a change here would stop matching beta."""
+
+    def managed(stack, role_name):
+        for res in resources(templates, stack, "AWS::IAM::Role").values():
+            if res["Properties"].get("RoleName") == role_name:
+                return [a["Fn::Join"][1][-1] for a in res["Properties"]["ManagedPolicyArns"]]
+        raise AssertionError(role_name)
+
+    assert managed("edp-beta-ingestion", "edp-beta-ddb-stream-lambda-role") == [
+        ":iam::aws:policy/service-role/AWSLambdaDynamoDBExecutionRole"
+    ]
+    assert managed("edp-beta-lakehouse", "edp-beta-glue-role") == [
+        ":iam::aws:policy/service-role/AWSGlueServiceRole"
+    ]
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, stage):
+    ing, lake = f"edp-{stage.name}-ingestion", f"edp-{stage.name}-lakehouse"
+    assert not resources(templates, ing, "AWS::IAM::Policy")
+
+    ours = {
+        name: res
+        for name, res in resources(templates, lake, "AWS::IAM::Role").items()
+        if "RoleName" in res["Properties"]
+    }
+    assert len(ours) == 1 and "Policies" in next(iter(ours.values()))["Properties"]
+    for policy in resources(templates, lake, "AWS::IAM::Policy").values():
+        attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
+        assert not attached & set(ours), "a separate AWS::IAM::Policy is attached to our role"
+        assert all(a.startswith(HELPER_PREFIX) for a in attached)
+
+    lambda_role = next(iter(resources(templates, ing, "AWS::IAM::Role").values()))
+    assert [p["PolicyName"] for p in lambda_role["Properties"]["Policies"]] == ["landing-ddb-write"]
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_no_bucket_policy_because_beta_has_none(templates, stage):
+    for component in COMPONENTS:
+        assert not resources(templates, f"edp-{stage.name}-{component}", "AWS::S3::BucketPolicy")
+
+
+# ---------- tags ----------
+@pytest.mark.parametrize("stack", [f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS])
+def test_every_taggable_resource_has_project_stage_component(templates, stack):
+    stage = stack.split("-")[1]
+    for name, res in templates[stack]["Resources"].items():
+        if res["Type"] not in TAGGABLE:
+            continue
+        tags = as_dict(res["Properties"].get("Tags"))
+        assert tags.get("project") == "edp", f"{stack}/{name}"
+        assert tags.get("stage") == stage, f"{stack}/{name}"
+        assert tags.get("component"), f"{stack}/{name}"
+
+
+# ---------- landing lifecycle comes from the JSON file ----------
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_landing_lifecycle_matches_the_config_file(templates, stage):
+    expected = LANDING_LIFECYCLE["Rules"][0]
+    bucket = one(templates, f"edp-{stage.name}-ingestion", "AWS::S3::Bucket")
+    (rule,) = bucket["Properties"]["LifecycleConfiguration"]["Rules"]
+    assert rule["Id"] == expected["ID"]
+    assert rule["Status"] == expected["Status"]
+    assert rule["ExpirationInDays"] == expected["Expiration"]["Days"] == 30
+    assert rule["NoncurrentVersionExpiration"] == expected["NoncurrentVersionExpiration"]
+    assert rule["AbortIncompleteMultipartUpload"] == expected["AbortIncompleteMultipartUpload"]
+
+
+# ---------- beta matches what exists today ----------
+def test_beta_buckets_match_the_live_settings(templates):
+    for stack in ("edp-beta-ingestion", "edp-beta-lakehouse"):
+        (bucket,) = resources(templates, stack, "AWS::S3::Bucket").values()
+        props = bucket["Properties"]
+        assert props["BucketEncryption"]["ServerSideEncryptionConfiguration"] == [
+            {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}
+        ]
+        assert props["PublicAccessBlockConfiguration"] == {
+            "BlockPublicAcls": True,
+            "BlockPublicPolicy": True,
+            "IgnorePublicAcls": True,
+            "RestrictPublicBuckets": True,
+        }
+        assert props["OwnershipControls"] == {"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}
+        assert "VersioningConfiguration" not in props
+
+
+def test_beta_glue_job_matches_the_live_job(templates):
+    props = one(templates, "edp-beta-lakehouse", "AWS::Glue::Job")["Properties"]
+    assert props["Command"] == {
+        "Name": "glueetl",
+        "PythonVersion": "3",
+        "ScriptLocation": "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_load.py",
+    }
+    assert props["GlueVersion"] == "5.0"
+    assert (props["WorkerType"], props["NumberOfWorkers"]) == ("G.1X", 2)
+    assert (props["Timeout"], props["MaxRetries"]) == (30, 0)
+    assert props["ExecutionProperty"] == {"MaxConcurrentRuns": 1}
+    assert props["DefaultArguments"] == {
+        "--datalake-formats": "iceberg",
+        "--landing_bucket": "edp-beta-landing-496744632397",
+        "--bronze_bucket": "edp-beta-bronze-496744632397",
+        "--source": "orders",
+        "--enable-continuous-cloudwatch-log": "true",
+    }
+
+
+def test_beta_glue_database_and_role_match(templates):
+    db = one(templates, "edp-beta-lakehouse", "AWS::Glue::Database")["Properties"]
+    assert db["DatabaseInput"]["Description"] == "Bronze layer: raw changes from the 8 sources"
+    assert db["DatabaseInput"]["CreateTableDefaultPermissions"] == [
+        {
+            "Principal": {"DataLakePrincipalIdentifier": "IAM_ALLOWED_PRINCIPALS"},
+            "Permissions": ["ALL"],
+        }
+    ]
+    (glue_role,) = [
+        r
+        for r in resources(templates, "edp-beta-lakehouse", "AWS::IAM::Role").values()
+        if r["Properties"].get("RoleName") == "edp-beta-glue-role"
+    ]
+    (inline,) = glue_role["Properties"]["Policies"]
+    assert inline["PolicyName"] == "edp-beta-glue-s3"
+    landing, bronze = inline["PolicyDocument"]["Statement"]
+    assert landing["Action"] == ["s3:GetObject", "s3:ListBucket"]
+    assert landing["Resource"] == [
+        "arn:aws:s3:::edp-beta-landing-496744632397",
+        "arn:aws:s3:::edp-beta-landing-496744632397/*",
+    ]
+    assert bronze["Action"] == ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"]
+    assert bronze["Resource"] == [
+        "arn:aws:s3:::edp-beta-bronze-496744632397",
+        "arn:aws:s3:::edp-beta-bronze-496744632397/*",
+    ]
+
+
+def test_beta_lambda_and_its_role_match_the_live_ones(templates):
+    fn = one(templates, "edp-beta-ingestion", "AWS::Lambda::Function")["Properties"]
+    assert fn["Runtime"] == "python3.12"
+    assert fn["Handler"] == "ddb_stream_to_landing.handler"
+    assert (fn["MemorySize"], fn["Timeout"]) == (256, 60)
+    assert fn["Architectures"] == ["x86_64"]
+    assert fn["Environment"]["Variables"] == {"LANDING_BUCKET": "edp-beta-landing-496744632397"}
+
+    role = one(templates, "edp-beta-ingestion", "AWS::IAM::Role")["Properties"]
+    assert role["RoleName"] == "edp-beta-ddb-stream-lambda-role"
+    (inline,) = role["Policies"]
+    assert inline["PolicyName"] == "landing-ddb-write"
+    assert inline["PolicyDocument"]["Statement"] == [
+        {
+            "Action": "s3:PutObject",
+            "Effect": "Allow",
+            "Resource": "arn:aws:s3:::edp-beta-landing-496744632397/ddb/*",
+        }
+    ]
+
+
+def test_beta_has_the_four_live_event_source_mappings(templates):
+    mappings = resources(templates, "edp-beta-ingestion", "AWS::Lambda::EventSourceMapping")
+    assert sorted(m["Properties"]["EventSourceArn"] for m in mappings.values()) == [
+        "arn:aws:dynamodb:us-east-1:496744632397:table/edp-beta-carts/stream/2026-12-05T19:10:14.330",
+        "arn:aws:dynamodb:us-east-1:496744632397:table/edp-beta-order-status/stream/2026-12-05T19:10:14.931",
+        "arn:aws:dynamodb:us-east-1:496744632397:table/edp-beta-sessions/stream/2026-12-05T19:10:15.629",
+        "arn:aws:dynamodb:us-east-1:496744632397:table/edp-beta-wishlists/stream/2026-12-07T03:54:39.681",
+    ]
+    for mapping in mappings.values():
+        props = mapping["Properties"]
+        assert props["BatchSize"] == 500
+        assert props["MaximumBatchingWindowInSeconds"] == 60
+        assert props["StartingPosition"] == "LATEST"
+        assert props["MaximumRetryAttempts"] == -1
+        assert props["MaximumRecordAgeInSeconds"] == -1
+        assert props["BisectBatchOnFunctionError"] is False
+        assert props["ParallelizationFactor"] == 1
+
+
+@pytest.mark.parametrize("stage", [GAMMA, PROD], ids=lambda s: s.name)
+def test_gamma_and_prod_have_no_event_source_mappings_yet(templates, stage):
+    assert not resources(
+        templates, f"edp-{stage.name}-ingestion", "AWS::Lambda::EventSourceMapping"
+    )
+
+
+# ---------- the job's files, and the alert ----------
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
+    deployments = resources(
+        templates, f"edp-{stage.name}-lakehouse", "Custom::CDKBucketDeployment"
+    ).values()
+    by_prefix = {
+        d["Properties"]["DestinationBucketKeyPrefix"]: d["Properties"] for d in deployments
+    }
+    assert set(by_prefix) == {"_jobs/config/sources/", "_jobs/glue/"}
+    for props in by_prefix.values():
+        assert props["Prune"] is False
+        assert props["RetainOnDelete"] is True
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates, stage):
+    stack = f"edp-{stage.name}-orchestration"
+    rule = one(templates, stack, "AWS::Events::Rule")["Properties"]
+    assert rule["EventPattern"] == {
+        "source": ["aws.glue"],
+        "detail-type": ["Glue Job State Change"],
+        "detail": {"jobName": [f"edp-{stage.name}-bronze-load"], "state": ["FAILED", "TIMEOUT"]},
+    }
+    (target,) = rule["Targets"]
+    assert "Alerts" in target["Arn"]["Ref"]
+    (policy,) = [s for _, s in statements(templates[stack])]
+    assert policy["Action"] == "sns:Publish"
+    assert policy["Principal"] == {"Service": "events.amazonaws.com"}
+
+
+# ---------- account stack (edp-account): GitHub OIDC role and the deny policy ----------
+ACCOUNT_STACK = "edp-account"
+OIDC_HOST = "token.actions.githubusercontent.com"
+REPO = "a-a1231/ecommerce-ai-data-platform"
+
+
+def deploy_role(templates) -> dict:
+    return one(templates, ACCOUNT_STACK, "AWS::IAM::Role")["Properties"]
+
+
+def test_account_stack_holds_only_the_oidc_provider_the_role_and_the_deny_policy(templates):
+    types = sorted(r["Type"] for r in templates[ACCOUNT_STACK]["Resources"].values())
+    assert types == ["AWS::IAM::ManagedPolicy", "AWS::IAM::OIDCProvider", "AWS::IAM::Role"]
+    for res in templates[ACCOUNT_STACK]["Resources"].values():
+        assert res["DeletionPolicy"] == "Retain", "deleting the stack must not remove a guardrail"
+
+
+def test_oidc_provider_is_github_with_the_sts_audience(templates):
+    props = one(templates, ACCOUNT_STACK, "AWS::IAM::OIDCProvider")["Properties"]
+    assert props["Url"] == f"https://{OIDC_HOST}"
+    assert props["ClientIdList"] == ["sts.amazonaws.com"]
+
+
+def test_deploy_role_trusts_only_this_repo_main_and_the_three_environments(templates):
+    role = deploy_role(templates)
+    assert role["RoleName"] == "edp-github-deploy"
+    assert role["MaxSessionDuration"] == 3600
+    (trust,) = role["AssumeRolePolicyDocument"]["Statement"]
+    assert trust["Effect"] == "Allow"
+    assert trust["Action"] == "sts:AssumeRoleWithWebIdentity"
+    assert trust["Principal"] == {"Federated": {"Fn::GetAtt": ["GitHubOidc", "Arn"]}}
+    assert trust["Condition"] == {
+        "StringEquals": {
+            f"{OIDC_HOST}:aud": "sts.amazonaws.com",
+            f"{OIDC_HOST}:sub": [
+                f"repo:{REPO}:ref:refs/heads/main",
+                f"repo:{REPO}:environment:beta",
+                f"repo:{REPO}:environment:gamma",
+                f"repo:{REPO}:environment:prod",
+            ],
+        }
+    }, "exact StringEquals on aud and sub: no StringLike, no wildcard, pull requests excluded"
+
+
+def test_deploy_role_can_only_assume_the_bootstrap_roles_and_use_edp_spark_ecr(templates):
+    role = deploy_role(templates)
+    (policy,) = role["Policies"]
+    by_sid = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
+    assert set(by_sid) == {"AssumeCdkBootstrapRoles", "PushPullEdpSparkImages", "EcrLogin"}
+    assert by_sid["AssumeCdkBootstrapRoles"]["Action"] == "sts:AssumeRole"
+    assert by_sid["AssumeCdkBootstrapRoles"]["Resource"] == (
+        f"arn:aws:iam::{ACCOUNT}:role/cdk-hnb659fds-*-role-{ACCOUNT}-us-east-1"
+    )
+    ecr = by_sid["PushPullEdpSparkImages"]
+    assert ecr["Resource"] == f"arn:aws:ecr:us-east-1:{ACCOUNT}:repository/edp-spark"
+    assert all(a.startswith("ecr:") for a in ecr["Action"])
+    assert "ecr:DeleteRepository" not in ecr["Action"]
+    # The one wildcard: ecr:GetAuthorizationToken does not support resource-level permissions.
+    login = by_sid["EcrLogin"]
+    assert login["Action"] == "ecr:GetAuthorizationToken"
+    assert login["Resource"] == "*"
+    for statement in policy["PolicyDocument"]["Statement"]:
+        assert "*" not in as_list(statement["Action"])
+
+
+def test_deploy_role_has_no_managed_policies_and_no_separate_policy_resource(templates):
+    assert (
+        "ManagedPolicyArns" not in deploy_role(templates)
+        or not deploy_role(templates)["ManagedPolicyArns"]
+    )
+    assert not resources(templates, ACCOUNT_STACK, "AWS::IAM::Policy")
+
+
+def test_deny_policy_denies_marketplace_subscribe_and_non_amazon_models(templates):
+    props = one(templates, ACCOUNT_STACK, "AWS::IAM::ManagedPolicy")["Properties"]
+    assert props["ManagedPolicyName"] == "deny-third-party-models-and-marketplace"
+    by_sid = {s["Sid"]: s for s in props["PolicyDocument"]["Statement"]}
+    assert set(by_sid) == {"DenyNewMarketplaceSubscriptions", "DenyNonAmazonBedrockModels"}
+    for statement in by_sid.values():
+        assert statement["Effect"] == "Deny"
+    assert by_sid["DenyNewMarketplaceSubscriptions"]["Action"] == "aws-marketplace:Subscribe"
+    models = by_sid["DenyNonAmazonBedrockModels"]
+    assert models["Action"] == ["bedrock:InvokeModel*", "bedrock:Converse*"]
+    assert "Resource" not in models, "NotResource: deny everything except Amazon models"
+    assert models["NotResource"] == [
+        "arn:aws:bedrock:*::foundation-model/amazon.*",
+        "arn:aws:bedrock:*:*:inference-profile/*amazon.*",
+    ]
+
+
+def test_deny_policy_is_attached_to_the_admins_group_and_the_deploy_role(templates):
+    props = one(templates, ACCOUNT_STACK, "AWS::IAM::ManagedPolicy")["Properties"]
+    assert props["Groups"] == ["admins"]
+    assert len(props["Roles"]) == 1
+    role_ref = props["Roles"][0]
+    role_id = next(
+        k for k, v in templates[ACCOUNT_STACK]["Resources"].items() if v["Type"] == "AWS::IAM::Role"
+    )
+    assert role_ref == {"Ref": role_id}
+    # The admins group itself is not created or changed here (its old inline policy stays).
+    assert not resources(templates, ACCOUNT_STACK, "AWS::IAM::Group")
+
+
+def test_account_role_is_tagged(templates):
+    tags = as_dict(deploy_role(templates)["Tags"])
+    assert tags["project"] == "edp"
+    assert tags["stage"] == "account"
+    assert tags["component"] == "github-oidc"

@@ -44,7 +44,14 @@ for pattern in "${ENV_PATTERNS[@]}"; do
 done
 
 # 2. Free plan: these upgrade the account to the Paid plan or buy something.
-if printf '%s' "$cmd" | grep -Eiq 'aws[[:space:]]+(organizations|controltower|marketplace)'; then
+#    Same idea as section 1: look only at the command itself (heredoc bodies already dropped in
+#    $scan), and only where `aws` is the command being run: at the start of a line or after
+#    ; & | ( ` or a quote, optionally behind sudo/time/exec/command/nohup/env. Prose such as a
+#    description saying "AWS Marketplace" or a policy file naming aws-marketplace:Subscribe is fine.
+#    The Marketplace CLI services are marketplace-catalog, marketplace-entitlement, marketplace-agreement,
+#    marketplacecommerceanalytics, meteringmarketplace ...: a bare "AWS Marketplace" is only text.
+AWS_CMD=$'(^|[;&|(`\'"])[[:space:]]*((sudo|time|exec|command|nohup|env)[[:space:]]+)?aws[[:space:]]+'
+if printf '%s\n' "$scan" | grep -Eiq -- "${AWS_CMD}(organizations|controltower|marketplace[a-z-]+|meteringmarketplace)"; then
   echo "BLOCKED: AWS Organizations, Control Tower and Marketplace are on the never-do list." >&2
   exit 2
 fi

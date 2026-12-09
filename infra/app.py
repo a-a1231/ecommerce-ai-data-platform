@@ -1,0 +1,54 @@
+"""The CDK app: three stacks per stage (beta, gamma, prod), plus one account-level stack.
+
+    cd infra && cdk ls            # the 10 stacks
+    cd infra && cdk synth         # local only, needs no AWS credentials
+
+Deploys: beta from the laptop, gamma and prod only through the GitHub Actions pipeline.
+"""
+
+from __future__ import annotations
+
+import aws_cdk as cdk
+
+from stacks.account import AccountStack
+from stacks.ingestion import IngestionStack
+from stacks.lakehouse import LakehouseStack
+from stacks.orchestration import OrchestrationStack
+from stages import ACCOUNT, REGION, STAGES
+
+STACKS = (
+    ("ingestion", IngestionStack),
+    ("lakehouse", LakehouseStack),
+    ("orchestration", OrchestrationStack),
+)
+
+
+def build_app(outdir: str | None = None) -> cdk.App:
+    app = cdk.App(outdir=outdir)
+    for stage in STAGES:
+        env = cdk.Environment(account=stage.account, region=stage.region)
+        for name, stack_class in STACKS:
+            stack = stack_class(
+                app,
+                stage.resource(name),  # edp-<stage>-<name>: the stage is visible in the stack name
+                stage=stage,
+                env=env,
+                description=f"edp {stage.name} {name}",
+            )
+            cdk.Tags.of(stack).add("project", "edp")
+            cdk.Tags.of(stack).add("stage", stage.name)
+    # Account level: deployed once, not per stage (GitHub OIDC role + deny policy).
+    account = AccountStack(
+        app,
+        "edp-account",
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+        description="edp account level: GitHub OIDC deploy role and the deny policy",
+        termination_protection=True,
+    )
+    cdk.Tags.of(account).add("project", "edp")
+    cdk.Tags.of(account).add("stage", "account")
+    return app
+
+
+if __name__ == "__main__":
+    build_app().synth()
