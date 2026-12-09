@@ -174,3 +174,43 @@ def test_seq_column_becomes_seq(bronze, spark):
     # a file without the column gets a null, not a failure
     df = spark.createDataFrame([("a", "2026-10-01 00:00:00")], "id string, ts string")
     assert add(bronze, df, inp).collect()[0]._seq is None
+
+
+# ---------- stage ----------
+def test_stage_defaults_to_beta_so_todays_runs_keep_working(bronze):
+    assert bronze.STAGE == "beta"
+    assert bronze.DB == "glue.edp_beta_bronze"
+
+
+@pytest.mark.parametrize("stage", ["beta", "gamma", "prod"])
+def test_stage_argument_picks_the_bronze_database(stage):
+    """Re-run the module with --stage <stage> and read the database it would use."""
+    patch = pytest.MonkeyPatch()
+    try:
+        patch.setattr(sys, "argv", ["bronze_load.py", "--stage", stage])
+        glue_utils = types.ModuleType("awsglue.utils")
+        glue_utils.getResolvedOptions = lambda argv, names: {
+            n: (argv[argv.index(f"--{n}") + 1] if f"--{n}" in argv else JOB_ARGS[n]) for n in names
+        }
+        awsglue = types.ModuleType("awsglue")
+        awsglue.utils = glue_utils
+        patch.setitem(sys.modules, "awsglue", awsglue)
+        patch.setitem(sys.modules, "awsglue.utils", glue_utils)
+        if HAVE_PYSPARK:
+            import pyspark.sql
+
+            patch.setattr(pyspark.sql, "SparkSession", MagicMock())
+        else:
+            patch.setitem(sys.modules, "pyspark", MagicMock())
+            patch.setitem(sys.modules, "pyspark.sql", MagicMock())
+        import boto3
+
+        patch.setattr(boto3, "client", MagicMock())
+        spec = importlib.util.spec_from_file_location("bronze_load_stage", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        patch.undo()
+    assert module.STAGE == stage
+    assert module.DB == f"glue.edp_{stage}_bronze"
+    assert module.HISTORY == f"glue.edp_{stage}_bronze._load_history"

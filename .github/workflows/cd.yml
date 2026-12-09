@@ -1,0 +1,184 @@
+name: cd
+
+# Gated promotion: beta -> gamma -> prod. Runs on every push to main, or by hand for a rollback.
+# Gamma and prod are deployed only from here (OIDC role, no stored keys). Each environment is
+# restricted to the main branch in GitHub, and prod runs only from a manual run (workflow_dispatch).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to deploy (rollback). Must already be on main."
+        required: true
+        default: main
+
+# Never cancel a deploy half way: later runs wait in line.
+concurrency:
+  group: cd
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  DEPLOY_ROLE: arn:aws:iam::496744632397:role/edp-github-deploy
+  ACCOUNT: "496744632397"
+
+jobs:
+  # Synthesizes once. The deploy jobs deploy this exact cdk.out, so all three stages get the same assembly.
+  synth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Only commits that are already on main can be deployed (also blocks a rollback to a branch).
+      - name: Check the commit is on main and pin it
+        id: pin
+        env:
+          REQUESTED: ${{ inputs.ref || github.sha }}
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "FAIL: $REQUESTED ($(git rev-parse HEAD)) is not on main"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Deploying $(git rev-parse HEAD) (requested: $REQUESTED)"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install -g aws-cdk
+      - run: pip install -e ".[infra]"
+      - name: cdk synth
+        working-directory: infra
+        run: cdk synth --quiet --no-notices
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cdk-out
+          path: infra/cdk.out
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy-beta:
+    needs: synth
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: beta
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.synth.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install -g aws-cdk
+      - run: pip install boto3
+      - uses: actions/download-artifact@v8
+        with:
+          name: cdk-out
+          path: cdk.out
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: cdk deploy (beta)
+        run: >
+          cdk deploy edp-beta-ingestion edp-beta-lakehouse edp-beta-orchestration
+          --app cdk.out --require-approval never --no-notices
+      - name: Stage check (beta)
+        run: python scripts/stage_check.py --stage beta
+
+  deploy-gamma:
+    needs: [synth, deploy-beta]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: gamma
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.synth.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install -g aws-cdk
+      - run: pip install boto3
+      - uses: actions/download-artifact@v8
+        with:
+          name: cdk-out
+          path: cdk.out
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: cdk deploy (gamma)
+        run: >
+          cdk deploy edp-gamma-ingestion edp-gamma-lakehouse edp-gamma-orchestration
+          --app cdk.out --require-approval never --no-notices
+      # Gamma has no sources of its own: give it a copy of beta's orders files, under the same keys
+      # (the prefixes come from the orders config). sync copies only what is missing.
+      - name: Copy beta landing files for orders into gamma
+        run: |
+          for prefix in $(jq -r '[.. | objects | .path? // empty] | unique[]' config/sources/orders.json); do
+            echo "copying $prefix"
+            aws s3 sync "s3://edp-beta-landing-${ACCOUNT}/${prefix}" "s3://edp-gamma-landing-${ACCOUNT}/${prefix}" --only-show-errors
+          done
+      - name: Stage check (gamma)
+        run: python scripts/stage_check.py --stage gamma
+
+  # Prod: the stacks only. No data copy and no job run.
+  # GitHub does not offer required reviewers on this private repo's plan, so the gate is that prod
+  # deploys only from a manual run (Actions > cd > Run workflow). A push to main stops at gamma.
+  # When reviewers become available: add them to the prod environment and drop the `if`.
+  deploy-prod:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [synth, deploy-gamma]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: prod
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install -g aws-cdk
+      - uses: actions/download-artifact@v8
+        with:
+          name: cdk-out
+          path: cdk.out
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: cdk deploy (prod)
+        run: >
+          cdk deploy edp-prod-ingestion edp-prod-lakehouse edp-prod-orchestration
+          --app cdk.out --require-approval never --no-notices
