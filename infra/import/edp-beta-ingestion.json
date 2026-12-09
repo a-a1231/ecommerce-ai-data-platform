@@ -1,0 +1,9 @@
+{
+  "LandingF95672E9": { "BucketName": "edp-beta-landing-496744632397" },
+  "StreamLambdaRoleAFA59FD1": { "RoleName": "edp-beta-ddb-stream-lambda-role" },
+  "StreamToLanding70EDEEBC": { "FunctionName": "edp-beta-ddb-stream-to-landing" },
+  "Streamcarts": { "Id": "2c7da49a-6d27-499f-9600-8de3bb10aae9" },
+  "Streamorderstatus": { "Id": "988e252e-900c-42ef-9067-f65ac1ec12f6" },
+  "Streamsessions": { "Id": "1e8c8b6e-3632-49f5-a4b3-b9ebe645f6b5" },
+  "Streamwishlists": { "Id": "6743d0be-4a12-4b3c-b6cc-c9dc799f8318" }
+}

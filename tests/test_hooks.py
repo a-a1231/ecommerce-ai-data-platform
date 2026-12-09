@@ -66,6 +66,14 @@ BLOCKED = [
     "aws organizations list-accounts",
     "aws controltower list-landing-zones",
     "aws marketplace-catalog list-entities",
+    "cd infra && aws marketplace-entitlement get-entitlements",
+    "aws marketplacecommerceanalytics generate-data-set --data-set-type x",
+    "aws meteringmarketplace register-usage --product-code x",
+    "sudo aws organizations list-accounts",
+    'bash -c "aws controltower list-landing-zones"',
+    "echo start; aws MARKETPLACE-catalog list-entities",
+    # a real Marketplace command after a heredoc is still blocked
+    "cat > f.txt <<'EOF'\nharmless\nEOF\naws marketplace-catalog list-entities",
     # a heredoc is stripped only up to its terminator; what follows is still checked
     "cat > f.txt <<'EOF'\nharmless text\nEOF\ncdk deploy edp-prod-x",
     # the line that opens the heredoc is part of the command
@@ -87,7 +95,18 @@ TEST_FILE_BODY = (
     "        assert refuses(bad)\n"
     "    run('cdk deploy edp-prod-ingest --profile prod -t prod stage=prod')\n"
 )
+POLICY_FILE_BODY = (
+    'DENY = ["aws-marketplace:Subscribe"]\n'
+    'DESCRIPTION = "Amazon models only; no AWS Marketplace subscriptions"\n'
+    "# never run: aws marketplace-catalog list-entities, aws organizations list-accounts\n"
+)
 ALLOWED = [
+    # text that merely names Marketplace, in a heredoc or a search, is not a Marketplace command
+    f"cat > infra/stacks/account.py <<'EOF'\n{POLICY_FILE_BODY}EOF",
+    f"cat > infra/stacks/account.py <<EOF\n{POLICY_FILE_BODY}EOF\nls infra",
+    'grep -rn "AWS Marketplace" docs/ CLAUDE.md',
+    "git log --oneline -- docs/marketplace-notes.md",
+    'echo "we never use aws marketplace or aws organizations"',
     f"cat > tests/test_x.py <<'EOF'\n{TEST_FILE_BODY}EOF",
     f"cat > tests/test_x.py <<EOF\n{TEST_FILE_BODY}EOF\nls tests",
     f"cat <<-'END' > t.py\n\t{TEST_FILE_BODY}\tEND",

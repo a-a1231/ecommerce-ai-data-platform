@@ -12,6 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT = "496744632397"
 REGION = "us-east-1"
+GITHUB_REPO = "a-a1231/ecommerce-ai-data-platform"
 
 
 @dataclass(frozen=True)

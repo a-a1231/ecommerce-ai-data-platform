@@ -120,4 +120,39 @@ jobs:
             exit 1
           fi
 
-  # TODO (task 4): add the "cdk-synth" job here (cdk synth for beta only; no deploy, no AWS credentials).
+  # Synthesizes all CDK stacks and runs the infra and hook tests. Nothing is deployed and there are
+  # no AWS credentials: synth is local. The job fails if any of those tests is skipped.
+  cdk-synth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install -g aws-cdk
+      - run: pip install -e ".[dev,infra]"
+      - name: cdk synth
+        working-directory: infra
+        run: cdk synth --quiet --no-notices
+      # test_infra.py skips without aws_cdk or node, test_hooks.py without jq or perl. Here a
+      # skip would hide a missing tool, so the step fails on any skipped test.
+      - name: Infra and hook tests (no skips allowed)
+        shell: bash
+        run: |
+          pytest -q -rs tests/test_infra.py tests/test_hooks.py | tee pytest-output.txt
+          if ! grep -Eq '[1-9][0-9]* passed' pytest-output.txt; then
+            echo "FAIL: pytest reported no passed tests"
+            exit 1
+          fi
+          if grep -Eqi 'skipped' pytest-output.txt; then
+            echo "FAIL: pytest skipped tests"
+            exit 1
+          fi

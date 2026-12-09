@@ -1,6 +1,6 @@
-"""The CDK app: three stacks per stage (beta, gamma, prod).
+"""The CDK app: three stacks per stage (beta, gamma, prod), plus one account-level stack.
 
-    cd infra && cdk ls            # the 9 stacks
+    cd infra && cdk ls            # the 10 stacks
     cd infra && cdk synth         # local only, needs no AWS credentials
 
 Deploys: beta from the laptop, gamma and prod only through the GitHub Actions pipeline.
@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import aws_cdk as cdk
 
+from stacks.account import AccountStack
 from stacks.ingestion import IngestionStack
 from stacks.lakehouse import LakehouseStack
 from stacks.orchestration import OrchestrationStack
-from stages import STAGES
+from stages import ACCOUNT, REGION, STAGES
 
 STACKS = (
     ("ingestion", IngestionStack),
@@ -36,7 +37,16 @@ def build_app(outdir: str | None = None) -> cdk.App:
             )
             cdk.Tags.of(stack).add("project", "edp")
             cdk.Tags.of(stack).add("stage", stage.name)
-    # TODO: account-level stack (GitHub OIDC role + deny policy). Later step, not stage-specific.
+    # Account level: deployed once, not per stage (GitHub OIDC role + deny policy).
+    account = AccountStack(
+        app,
+        "edp-account",
+        env=cdk.Environment(account=ACCOUNT, region=REGION),
+        description="edp account level: GitHub OIDC deploy role and the deny policy",
+        termination_protection=True,
+    )
+    cdk.Tags.of(account).add("project", "edp")
+    cdk.Tags.of(account).add("stage", "account")
     return app
 
 

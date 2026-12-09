@@ -85,8 +85,8 @@ def as_list(value) -> list:
 
 
 # ---------- shape of the app ----------
-def test_nine_stacks_and_the_stage_is_in_each_name(templates):
-    expected = {f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS}
+def test_nine_stage_stacks_plus_the_account_stack(templates):
+    expected = {f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS} | {"edp-account"}
     assert set(templates) == expected
 
 
@@ -389,3 +389,113 @@ def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates
     (policy,) = [s for _, s in statements(templates[stack])]
     assert policy["Action"] == "sns:Publish"
     assert policy["Principal"] == {"Service": "events.amazonaws.com"}
+
+
+# ---------- account stack (edp-account): GitHub OIDC role and the deny policy ----------
+ACCOUNT_STACK = "edp-account"
+OIDC_HOST = "token.actions.githubusercontent.com"
+REPO = "a-a1231/ecommerce-ai-data-platform"
+
+
+def deploy_role(templates) -> dict:
+    return one(templates, ACCOUNT_STACK, "AWS::IAM::Role")["Properties"]
+
+
+def test_account_stack_holds_only_the_oidc_provider_the_role_and_the_deny_policy(templates):
+    types = sorted(r["Type"] for r in templates[ACCOUNT_STACK]["Resources"].values())
+    assert types == ["AWS::IAM::ManagedPolicy", "AWS::IAM::OIDCProvider", "AWS::IAM::Role"]
+    for res in templates[ACCOUNT_STACK]["Resources"].values():
+        assert res["DeletionPolicy"] == "Retain", "deleting the stack must not remove a guardrail"
+
+
+def test_oidc_provider_is_github_with_the_sts_audience(templates):
+    props = one(templates, ACCOUNT_STACK, "AWS::IAM::OIDCProvider")["Properties"]
+    assert props["Url"] == f"https://{OIDC_HOST}"
+    assert props["ClientIdList"] == ["sts.amazonaws.com"]
+
+
+def test_deploy_role_trusts_only_this_repo_main_and_the_three_environments(templates):
+    role = deploy_role(templates)
+    assert role["RoleName"] == "edp-github-deploy"
+    assert role["MaxSessionDuration"] == 3600
+    (trust,) = role["AssumeRolePolicyDocument"]["Statement"]
+    assert trust["Effect"] == "Allow"
+    assert trust["Action"] == "sts:AssumeRoleWithWebIdentity"
+    assert trust["Principal"] == {"Federated": {"Fn::GetAtt": ["GitHubOidc", "Arn"]}}
+    assert trust["Condition"] == {
+        "StringEquals": {
+            f"{OIDC_HOST}:aud": "sts.amazonaws.com",
+            f"{OIDC_HOST}:sub": [
+                f"repo:{REPO}:ref:refs/heads/main",
+                f"repo:{REPO}:environment:beta",
+                f"repo:{REPO}:environment:gamma",
+                f"repo:{REPO}:environment:prod",
+            ],
+        }
+    }, "exact StringEquals on aud and sub: no StringLike, no wildcard, pull requests excluded"
+
+
+def test_deploy_role_can_only_assume_the_bootstrap_roles_and_use_edp_spark_ecr(templates):
+    role = deploy_role(templates)
+    (policy,) = role["Policies"]
+    by_sid = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
+    assert set(by_sid) == {"AssumeCdkBootstrapRoles", "PushPullEdpSparkImages", "EcrLogin"}
+    assert by_sid["AssumeCdkBootstrapRoles"]["Action"] == "sts:AssumeRole"
+    assert by_sid["AssumeCdkBootstrapRoles"]["Resource"] == (
+        f"arn:aws:iam::{ACCOUNT}:role/cdk-hnb659fds-*-role-{ACCOUNT}-us-east-1"
+    )
+    ecr = by_sid["PushPullEdpSparkImages"]
+    assert ecr["Resource"] == f"arn:aws:ecr:us-east-1:{ACCOUNT}:repository/edp-spark"
+    assert all(a.startswith("ecr:") for a in ecr["Action"])
+    assert "ecr:DeleteRepository" not in ecr["Action"]
+    # The one wildcard: ecr:GetAuthorizationToken does not support resource-level permissions.
+    login = by_sid["EcrLogin"]
+    assert login["Action"] == "ecr:GetAuthorizationToken"
+    assert login["Resource"] == "*"
+    for statement in policy["PolicyDocument"]["Statement"]:
+        assert "*" not in as_list(statement["Action"])
+
+
+def test_deploy_role_has_no_managed_policies_and_no_separate_policy_resource(templates):
+    assert (
+        "ManagedPolicyArns" not in deploy_role(templates)
+        or not deploy_role(templates)["ManagedPolicyArns"]
+    )
+    assert not resources(templates, ACCOUNT_STACK, "AWS::IAM::Policy")
+
+
+def test_deny_policy_denies_marketplace_subscribe_and_non_amazon_models(templates):
+    props = one(templates, ACCOUNT_STACK, "AWS::IAM::ManagedPolicy")["Properties"]
+    assert props["ManagedPolicyName"] == "deny-third-party-models-and-marketplace"
+    by_sid = {s["Sid"]: s for s in props["PolicyDocument"]["Statement"]}
+    assert set(by_sid) == {"DenyNewMarketplaceSubscriptions", "DenyNonAmazonBedrockModels"}
+    for statement in by_sid.values():
+        assert statement["Effect"] == "Deny"
+    assert by_sid["DenyNewMarketplaceSubscriptions"]["Action"] == "aws-marketplace:Subscribe"
+    models = by_sid["DenyNonAmazonBedrockModels"]
+    assert models["Action"] == ["bedrock:InvokeModel*", "bedrock:Converse*"]
+    assert "Resource" not in models, "NotResource: deny everything except Amazon models"
+    assert models["NotResource"] == [
+        "arn:aws:bedrock:*::foundation-model/amazon.*",
+        "arn:aws:bedrock:*:*:inference-profile/*amazon.*",
+    ]
+
+
+def test_deny_policy_is_attached_to_the_admins_group_and_the_deploy_role(templates):
+    props = one(templates, ACCOUNT_STACK, "AWS::IAM::ManagedPolicy")["Properties"]
+    assert props["Groups"] == ["admins"]
+    assert len(props["Roles"]) == 1
+    role_ref = props["Roles"][0]
+    role_id = next(
+        k for k, v in templates[ACCOUNT_STACK]["Resources"].items() if v["Type"] == "AWS::IAM::Role"
+    )
+    assert role_ref == {"Ref": role_id}
+    # The admins group itself is not created or changed here (its old inline policy stays).
+    assert not resources(templates, ACCOUNT_STACK, "AWS::IAM::Group")
+
+
+def test_account_role_is_tagged(templates):
+    tags = as_dict(deploy_role(templates)["Tags"])
+    assert tags["project"] == "edp"
+    assert tags["stage"] == "account"
+    assert tags["component"] == "github-oidc"

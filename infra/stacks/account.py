@@ -1,0 +1,128 @@
+"""AccountStack (edp-account): deployed once for the whole account, not per stage.
+
+- GitHub OIDC: the identity provider, and the role the pipeline assumes (edp-github-deploy).
+- The deny policy as code, attached to the admins group and to the deploy role.
+
+Everything here is RETAIN: deleting this stack must never remove a guardrail.
+"""
+
+from __future__ import annotations
+
+from aws_cdk import Duration, Stack
+from aws_cdk import aws_iam as iam
+from constructs import Construct
+
+from stacks.common import retain, tag_component
+from stages import ACCOUNT, GITHUB_REPO, REGION, STAGES
+
+OIDC_HOST = "token.actions.githubusercontent.com"
+BOOTSTRAP_QUALIFIER = "hnb659fds"  # the default CDK bootstrap qualifier
+ECR_REPOSITORY = "edp-spark"
+DENY_POLICY_NAME = "deny-third-party-models-and-marketplace"
+ADMINS_GROUP = "admins"  # exists already, outside CDK; we only attach the policy to it
+
+
+def github_subjects() -> list[str]:
+    """The only workflow identities that may assume the role: main, and the 3 environments.
+    Pull-request runs are not in this list, so they can never assume it."""
+    prefix = f"repo:{GITHUB_REPO}"
+    return [f"{prefix}:ref:refs/heads/main"] + [
+        f"{prefix}:environment:{stage.name}" for stage in STAGES
+    ]
+
+
+class AccountStack(Stack):
+    def __init__(self, scope: Construct, id: str, **kwargs) -> None:
+        super().__init__(scope, id, **kwargs)
+        tag_component(self, "account")
+
+        # L1, so no helper Lambda: IAM checks GitHub's certificate itself (no thumbprint).
+        provider = iam.CfnOIDCProvider(
+            self,
+            "GitHubOidc",
+            url=f"https://{OIDC_HOST}",
+            client_id_list=["sts.amazonaws.com"],
+        )
+
+        bootstrap_roles = (
+            f"arn:aws:iam::{ACCOUNT}:role/cdk-{BOOTSTRAP_QUALIFIER}-*-role-{ACCOUNT}-{REGION}"
+        )
+        repository = f"arn:aws:ecr:{REGION}:{ACCOUNT}:repository/{ECR_REPOSITORY}"
+        role = iam.Role(
+            self,
+            "GitHubDeployRole",
+            role_name="edp-github-deploy",
+            max_session_duration=Duration.hours(1),
+            assumed_by=iam.FederatedPrincipal(
+                provider.attr_arn,
+                {
+                    "StringEquals": {
+                        f"{OIDC_HOST}:aud": "sts.amazonaws.com",
+                        f"{OIDC_HOST}:sub": github_subjects(),
+                    }
+                },
+                "sts:AssumeRoleWithWebIdentity",
+            ),
+            # Inside the Role (no separate policy resource). Nothing else is attached.
+            inline_policies={
+                "edp-github-deploy-permissions": iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(
+                            sid="AssumeCdkBootstrapRoles",
+                            actions=["sts:AssumeRole"],
+                            resources=[bootstrap_roles],
+                        ),
+                        iam.PolicyStatement(
+                            sid="PushPullEdpSparkImages",
+                            actions=[
+                                "ecr:BatchCheckLayerAvailability",
+                                "ecr:CompleteLayerUpload",
+                                "ecr:InitiateLayerUpload",
+                                "ecr:PutImage",
+                                "ecr:UploadLayerPart",
+                                "ecr:BatchGetImage",
+                                "ecr:GetDownloadUrlForLayer",
+                            ],
+                            resources=[repository],
+                        ),
+                        iam.PolicyStatement(
+                            # ecr:GetAuthorizationToken cannot be limited to a repository.
+                            sid="EcrLogin",
+                            actions=["ecr:GetAuthorizationToken"],
+                            resources=["*"],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "github-oidc")
+
+        # Same two rules as the inline policy already on the admins group (which stays as it is),
+        # but as a customer-managed policy in code, also attached to the pipeline role.
+        deny = iam.ManagedPolicy(
+            self,
+            "DenyThirdPartyModelsAndMarketplace",
+            managed_policy_name=DENY_POLICY_NAME,
+            description="Amazon Bedrock models only; no AWS Marketplace subscriptions",
+            statements=[
+                iam.PolicyStatement(
+                    sid="DenyNewMarketplaceSubscriptions",
+                    effect=iam.Effect.DENY,
+                    actions=["aws-marketplace:Subscribe"],
+                    resources=["*"],  # Marketplace actions have no resource-level permissions
+                ),
+                iam.PolicyStatement(
+                    sid="DenyNonAmazonBedrockModels",
+                    effect=iam.Effect.DENY,
+                    actions=["bedrock:InvokeModel*", "bedrock:Converse*"],
+                    not_resources=[
+                        "arn:aws:bedrock:*::foundation-model/amazon.*",
+                        "arn:aws:bedrock:*:*:inference-profile/*amazon.*",
+                    ],
+                ),
+            ],
+            groups=[iam.Group.from_group_name(self, "Admins", ADMINS_GROUP)],
+            roles=[role],
+        )
+
+        retain(provider, role, deny)

@@ -1,0 +1,6 @@
+{
+  "Bronze2BD6FD35": { "BucketName": "edp-beta-bronze-496744632397" },
+  "BronzeDatabase": { "DatabaseName": "edp_beta_bronze" },
+  "GlueRoleDEDFFD2C": { "RoleName": "edp-beta-glue-role" },
+  "BronzeLoad": { "Name": "edp-beta-bronze-load" }
+}
