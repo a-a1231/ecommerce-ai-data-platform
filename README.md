@@ -28,7 +28,7 @@ This is a one-person rebuild of a production data platform, built the way the te
 
 ## How we work
 
-- **Branches:** all work happens on `dev` and reaches `main` only through a reviewed pull request. Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
+- **Branches:** GitHub flow. One short-lived branch per task, cut from `main`, and a pull request back into `main`. `main` is protected (no direct pushes), and branches are deleted after merge. Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
 - **Stages:** beta is deployed from a laptop; gamma and prod are deployed only by the CI/CD pipeline.
 - **Pull requests:** every PR fills in the template: what, why, how tested, data impact, cost and rollback.
 

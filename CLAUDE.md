@@ -13,6 +13,7 @@ Most code does not exist yet. Mark anything unbuilt as TODO and do not invent co
 ```bash
 .venv/bin/pip install -e ".[dev]"   # Python 3.11 venv in .venv
 .venv/bin/pytest -q                 # tests/ (generator, sources, hooks; all offline)
+.venv/bin/pip install pyspark==3.5.4   # Glue 5.0's Spark; the Spark tests skip without it, CI fails on that skip
 .venv/bin/ruff check .              # rules in pyproject.toml
 .venv/bin/python -m generator --dry-run                      # 45 days, small scale -> data/generated/
 .venv/bin/python -m generator --dry-run --scale tiny --days 3 --bad-data half_volume --bad-day 2
@@ -51,10 +52,16 @@ Behaviors that are easy to get wrong:
 - **gamma and prod:** only through the GitHub Actions pipeline (OIDC role, no stored keys), prod after approval.
 - Stages share one account, so there is no account boundary; the naming prefix and tags are the only separation.
 
+## Git workflow (GitHub flow)
+
+- One short-lived branch per task, cut from `main` (for example `p1-ci-checks`). The `dev` branch is retired.
+- Open a PR into `main`. CI (`tests`, `dag-check`) must pass. After merge the branch is deleted automatically.
+- `main` is protected: no direct pushes and no commits on it.
+
 ## Rules
 
 - Never deploy or run anything against gamma or prod (no stage context set to them, no resources named `edp-gamma-*` or `edp-prod-*`). Use beta only.
-- Never commit to `main`. Work on `dev` and merge by PR.
+- Never commit or push to `main`. Work on a task branch and merge by PR (see Git workflow).
 - Never print or commit secrets, access keys, tokens or anything under `~/.aws`.
 - Never call a non-Amazon Bedrock model (Amazon Nova and Titan only) and never subscribe to anything in AWS Marketplace.
 - Never create AWS Organizations or Control Tower (it ends the Free plan).
