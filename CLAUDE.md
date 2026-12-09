@@ -29,6 +29,7 @@ docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-
 (cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk ls --no-notices)               # the 9 stacks (edp-<stage>-ingestion|lakehouse|orchestration)
 (cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk synth --quiet --no-notices)    # local only, needs no AWS credentials
 # cdk bootstrap / import / deploy: beta only, not run yet. The order is in infra/README.md
+.venv/bin/python scripts/stage_check.py --stage beta     # runs the Bronze job, then count(*) > 0 via Athena (AWS; CI uses it in cd.yml)
 # Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```

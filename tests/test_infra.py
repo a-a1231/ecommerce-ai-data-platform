@@ -280,6 +280,7 @@ def test_beta_glue_job_matches_the_live_job(templates):
         "--landing_bucket": "edp-beta-landing-496744632397",
         "--bronze_bucket": "edp-beta-bronze-496744632397",
         "--source": "orders",
+        "--stage": "beta",  # new: the live job gets it at the first deploy
         "--enable-continuous-cloudwatch-log": "true",
     }
 
@@ -439,7 +440,16 @@ def test_deploy_role_can_only_assume_the_bootstrap_roles_and_use_edp_spark_ecr(t
     role = deploy_role(templates)
     (policy,) = role["Policies"]
     by_sid = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
-    assert set(by_sid) == {"AssumeCdkBootstrapRoles", "PushPullEdpSparkImages", "EcrLogin"}
+    assert set(by_sid) == {
+        "AssumeCdkBootstrapRoles",
+        "PushPullEdpSparkImages",
+        "EcrLogin",
+        "RunBronzeLoadJobs",
+        "AthenaPrimaryWorkgroup",
+        "ReadBronzeCatalog",
+        "ReadBronzeAndBetaLanding",
+        "WriteGammaLanding",
+    }
     assert by_sid["AssumeCdkBootstrapRoles"]["Action"] == "sts:AssumeRole"
     assert by_sid["AssumeCdkBootstrapRoles"]["Resource"] == (
         f"arn:aws:iam::{ACCOUNT}:role/cdk-hnb659fds-*-role-{ACCOUNT}-us-east-1"
@@ -499,3 +509,69 @@ def test_account_role_is_tagged(templates):
     assert tags["project"] == "edp"
     assert tags["stage"] == "account"
     assert tags["component"] == "github-oidc"
+
+
+def test_deploy_role_stage_check_permissions_are_exactly_what_the_pipeline_needs(templates):
+    (policy,) = deploy_role(templates)["Policies"]
+    by_sid = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
+    p = f"us-east-1:{ACCOUNT}"
+
+    def check(sid, actions, resources):
+        statement = by_sid[sid]
+        assert statement["Effect"] == "Allow"
+        assert sorted(as_list(statement["Action"])) == sorted(actions), sid
+        assert sorted(as_list(statement["Resource"])) == sorted(resources), sid
+
+    check(
+        "RunBronzeLoadJobs",
+        ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns"],
+        [f"arn:aws:glue:{p}:job/edp-*-bronze-load"],
+    )
+    check(
+        "AthenaPrimaryWorkgroup",
+        ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults"],
+        [f"arn:aws:athena:{p}:workgroup/primary"],
+    )
+    check(
+        "ReadBronzeCatalog",
+        ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
+        [
+            f"arn:aws:glue:{p}:catalog",
+            f"arn:aws:glue:{p}:database/edp_*_bronze",
+            f"arn:aws:glue:{p}:table/edp_*_bronze/*",
+        ],
+    )
+    check(
+        "ReadBronzeAndBetaLanding",
+        ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
+        [
+            "arn:aws:s3:::edp-*-bronze-*",
+            "arn:aws:s3:::edp-*-bronze-*/*",
+            "arn:aws:s3:::edp-beta-landing-*",
+            "arn:aws:s3:::edp-beta-landing-*/*",
+        ],
+    )
+    check(
+        "WriteGammaLanding",
+        ["s3:PutObject", "s3:ListBucket"],
+        ["arn:aws:s3:::edp-gamma-landing-*", "arn:aws:s3:::edp-gamma-landing-*/*"],
+    )
+
+
+def test_deploy_role_writes_only_to_gamma_landing_and_deletes_nothing(templates):
+    (policy,) = deploy_role(templates)["Policies"]
+    statements_ = policy["PolicyDocument"]["Statement"]
+    writers = [
+        s
+        for s in statements_
+        if any(a.startswith("s3:Put") or a.startswith("s3:Delete") for a in as_list(s["Action"]))
+    ]
+    assert [w["Sid"] for w in writers] == ["WriteGammaLanding"]
+    every_action = {a for s in statements_ for a in as_list(s["Action"])}
+    assert not {
+        a for a in every_action if a.startswith(("s3:Delete", "glue:Delete", "glue:Create"))
+    }
+    assert not {a for a in every_action if a.startswith(("iam:", "cloudformation:"))}
+    # beta landing is readable but not writable, and only the one wildcard resource remains
+    stars = [s["Sid"] for s in statements_ if "*" in as_list(s["Resource"])]
+    assert stars == ["EcrLogin"]

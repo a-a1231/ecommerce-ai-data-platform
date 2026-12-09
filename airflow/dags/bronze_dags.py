@@ -11,6 +11,8 @@ from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 log = logging.getLogger(__name__)
 CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
 SCHEDULES = {"nightly": "0 5 * * *", "every_15_min": "*/15 * * * *"}
+STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
+JOB_NAME = f"edp-{STAGE}-bronze-load"
 
 
 def alert(context):
@@ -34,8 +36,12 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
         ) as dag:
             GlueJobOperator(
                 task_id="load_to_bronze",
-                job_name="edp-beta-bronze-load",
-                script_args={"--source": source, "--scheduled_at": "{{ data_interval_end }}"},
+                job_name=JOB_NAME,
+                script_args={
+                    "--source": source,
+                    "--stage": STAGE,
+                    "--scheduled_at": "{{ data_interval_end }}",
+                },
                 priority_weight=10 if config["schedule"] == "every_15_min" else 1,
                 wait_for_completion=True,
                 pool="glue_bronze",

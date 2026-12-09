@@ -8,6 +8,7 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
       EDP_CONFIG_DIR: /opt/airflow/edp_config
+      EDP_STAGE: ${EDP_STAGE:-beta}
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ../config/sources:/opt/airflow/edp_config:ro

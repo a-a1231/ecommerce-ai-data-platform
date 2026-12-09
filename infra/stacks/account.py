@@ -85,6 +85,49 @@ class AccountStack(Stack):
                             ],
                             resources=[repository],
                         ),
+                        # --- stage_check.py (scripts/stage_check.py) and the gamma landing copy ---
+                        iam.PolicyStatement(
+                            sid="RunBronzeLoadJobs",
+                            actions=["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns"],
+                            resources=[f"arn:aws:glue:{REGION}:{ACCOUNT}:job/edp-*-bronze-load"],
+                        ),
+                        iam.PolicyStatement(
+                            sid="AthenaPrimaryWorkgroup",
+                            actions=[
+                                "athena:StartQueryExecution",
+                                "athena:GetQueryExecution",
+                                "athena:GetQueryResults",
+                            ],
+                            resources=[f"arn:aws:athena:{REGION}:{ACCOUNT}:workgroup/primary"],
+                        ),
+                        iam.PolicyStatement(
+                            sid="ReadBronzeCatalog",
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
+                            resources=[
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:catalog",
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:database/edp_*_bronze",
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:table/edp_*_bronze/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(
+                            sid="ReadBronzeAndBetaLanding",
+                            actions=["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
+                            resources=[
+                                "arn:aws:s3:::edp-*-bronze-*",
+                                "arn:aws:s3:::edp-*-bronze-*/*",
+                                "arn:aws:s3:::edp-beta-landing-*",
+                                "arn:aws:s3:::edp-beta-landing-*/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(
+                            # ListBucket: `aws s3 sync` lists the destination before copying.
+                            sid="WriteGammaLanding",
+                            actions=["s3:PutObject", "s3:ListBucket"],
+                            resources=[
+                                "arn:aws:s3:::edp-gamma-landing-*",
+                                "arn:aws:s3:::edp-gamma-landing-*/*",
+                            ],
+                        ),
                         iam.PolicyStatement(
                             # ecr:GetAuthorizationToken cannot be limited to a repository.
                             sid="EcrLogin",

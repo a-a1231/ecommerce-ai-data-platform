@@ -12,6 +12,8 @@ from pyspark.sql import SparkSession, functions as F
 # --- piece 1: setup -------------------------------------------------------
 args = getResolvedOptions(sys.argv, ["source", "landing_bucket", "bronze_bucket"])
 SCHEDULED_AT = getResolvedOptions(sys.argv, ["scheduled_at"])["scheduled_at"] if "--scheduled_at" in sys.argv else None
+# beta | gamma | prod. Optional, so runs that do not pass it (today's beta runs) keep working.
+STAGE = getResolvedOptions(sys.argv, ["stage"])["stage"] if "--stage" in sys.argv else "beta"
 
 spark = (SparkSession.builder
     .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
@@ -22,7 +24,7 @@ spark = (SparkSession.builder
     .getOrCreate())
 
 S3 = boto3.client("s3")
-DB = "glue.edp_beta_bronze"
+DB = f"glue.edp_{STAGE}_bronze"
 
 
 # --- piece 2: read the config ---------------------------------------------

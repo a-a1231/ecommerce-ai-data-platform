@@ -29,6 +29,14 @@ for dag_id in sorted(set(expected) - set(bag.dag_ids)):
 for dag_id in sorted(set(bag.dag_ids) - set(expected)):
     problems.append(f"DAG {dag_id} has no config file")
 
+stage = os.environ.get("EDP_STAGE", "beta")
+for dag_id in sorted(set(bag.dag_ids) & set(expected)):
+    for task in bag.get_dag(dag_id).tasks:
+        if getattr(task, "job_name", None) != f"edp-{stage}-bronze-load":
+            problems.append(f"{dag_id}/{task.task_id}: job_name is {task.job_name!r}")
+        if (task.script_args or {}).get("--stage") != stage:
+            problems.append(f"{dag_id}/{task.task_id}: --stage is not {stage!r}")
+
 if problems:
     print("\n".join(f"FAIL: {p}" for p in problems))
     sys.exit(1)

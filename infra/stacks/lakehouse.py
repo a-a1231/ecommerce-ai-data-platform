@@ -98,6 +98,7 @@ class LakehouseStack(Stack):
                 "--landing_bucket": stage.landing_bucket,
                 "--bronze_bucket": stage.bronze_bucket,
                 "--source": "orders",
+                "--stage": stage.name,
                 "--enable-continuous-cloudwatch-log": "true",
             },
         )
