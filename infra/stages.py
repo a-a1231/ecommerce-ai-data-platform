@@ -1,0 +1,65 @@
+"""The stages (beta, gamma, prod) and everything that differs between them.
+
+One account (ADR 0001), one region. The stage name is the only separation, so every name built
+here starts with ``edp-<stage>`` and the stack names carry it too (the deploy hook looks for it).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ACCOUNT = "496744632397"
+REGION = "us-east-1"
+
+
+@dataclass(frozen=True)
+class Stage:
+    name: str
+    account: str = ACCOUNT
+    region: str = REGION
+    # DynamoDB tables stay outside CDK, so their stream ARNs are written here: (table, stream ARN).
+    # A stream ARN changes if the stream is turned off and on again; update it then.
+    ddb_streams: tuple[tuple[str, str], ...] = ()
+
+    def resource(self, component: str) -> str:
+        """edp-<stage>-<component>"""
+        return f"edp-{self.name}-{component}"
+
+    @property
+    def landing_bucket(self) -> str:
+        # bucket names are global, so the account id is part of the name
+        return f"edp-{self.name}-landing-{self.account}"
+
+    @property
+    def bronze_bucket(self) -> str:
+        return f"edp-{self.name}-bronze-{self.account}"
+
+    @property
+    def bronze_database(self) -> str:
+        return f"edp_{self.name}_bronze"  # Glue names use underscores
+
+    @property
+    def glue_job(self) -> str:
+        return self.resource("bronze-load")
+
+
+def _stream(table: str, label: str) -> tuple[str, str]:
+    return table, f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/edp-beta-{table}/stream/{label}"
+
+
+BETA = Stage(
+    "beta",
+    ddb_streams=(
+        _stream("carts", "2026-12-05T19:10:14.330"),
+        _stream("order-status", "2026-12-05T19:10:14.931"),
+        _stream("sessions", "2026-12-05T19:10:15.629"),
+        _stream("wishlists", "2026-12-07T03:54:39.681"),
+    ),
+)
+# gamma and prod have no source tables yet, so no event source mappings.
+GAMMA = Stage("gamma")
+PROD = Stage("prod")
+
+STAGES = (BETA, GAMMA, PROD)
