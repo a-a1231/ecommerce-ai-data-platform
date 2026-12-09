@@ -109,20 +109,24 @@ def spark():
     old_tz = os.environ.get("TZ")
     os.environ["TZ"] = "UTC"
     time.tzset()
-    session = (
-        pyspark_sql.SparkSession.builder.master("local[1]")
-        .appName("bronze-tests")
-        .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    yield session
-    session.stop()
-    if old_tz is None:
-        os.environ.pop("TZ", None)
-    else:
-        os.environ["TZ"] = old_tz
-    time.tzset()
+    session = None
+    try:
+        session = (
+            pyspark_sql.SparkSession.builder.master("local[1]")
+            .appName("bronze-tests")
+            .config("spark.sql.session.timeZone", "UTC")
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+        yield session
+    finally:
+        if session is not None:
+            session.stop()
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
 
 
 def add(bronze, df, inp, files=("s3://landing-test/dms/x/1.parquet",)):
