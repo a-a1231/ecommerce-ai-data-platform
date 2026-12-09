@@ -395,7 +395,9 @@ def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates
 # ---------- account stack (edp-account): GitHub OIDC role and the deny policy ----------
 ACCOUNT_STACK = "edp-account"
 OIDC_HOST = "token.actions.githubusercontent.com"
-REPO = "a-a1231/ecommerce-ai-data-platform"
+# The sub GitHub really sends for this repo (immutable form: owner and repo ids). Seen in CloudTrail
+# on the first CD run: repo:a-a1231@211587116/ecommerce-ai-data-platform@1482820522:environment:beta
+REPO = "a-a1231@211587116/ecommerce-ai-data-platform@1482820522"
 
 
 def deploy_role(templates) -> dict:
