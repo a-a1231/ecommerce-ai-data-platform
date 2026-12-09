@@ -12,7 +12,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT = "496744632397"
 REGION = "us-east-1"
-GITHUB_REPO = "a-a1231/ecommerce-ai-data-platform"
+# This repo uses GitHub's immutable subject (Settings > Actions > OIDC; see
+# `gh api repos/<repo>/actions/oidc/customization/sub`): owner and repo carry their numeric ids,
+# so a renamed or re-created repo with the same name cannot assume the role.
+GITHUB_SUBJECT_PREFIX = "repo:a-a1231@211587116/ecommerce-ai-data-platform@1482820522"
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,7 @@ from aws_cdk import aws_iam as iam
 from constructs import Construct
 
 from stacks.common import retain, tag_component
-from stages import ACCOUNT, GITHUB_REPO, REGION, STAGES
+from stages import ACCOUNT, GITHUB_SUBJECT_PREFIX, REGION, STAGES
 
 OIDC_HOST = "token.actions.githubusercontent.com"
 BOOTSTRAP_QUALIFIER = "hnb659fds"  # the default CDK bootstrap qualifier
@@ -25,7 +25,7 @@ ADMINS_GROUP = "admins"  # exists already, outside CDK; we only attach the polic
 def github_subjects() -> list[str]:
     """The only workflow identities that may assume the role: main, and the 3 environments.
     Pull-request runs are not in this list, so they can never assume it."""
-    prefix = f"repo:{GITHUB_REPO}"
+    prefix = GITHUB_SUBJECT_PREFIX
     return [f"{prefix}:ref:refs/heads/main"] + [
         f"{prefix}:environment:{stage.name}" for stage in STAGES
     ]
