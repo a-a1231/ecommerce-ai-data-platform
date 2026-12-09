@@ -53,7 +53,7 @@ fi
 if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])git[[:space:]]+(commit|push)([[:space:]]|$)'; then
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   if [ "$branch" = "main" ]; then
-    echo "BLOCKED: git commit/push while on main. Work on dev and merge by PR." >&2
+    echo "BLOCKED: git commit/push while on main. Work on a task branch and merge by PR." >&2
     exit 2
   fi
 fi

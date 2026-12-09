@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from generator.changes import ChangeSet
@@ -56,3 +58,14 @@ def no_network(monkeypatch):
     monkeypatch.setattr(sources, "client", blocked)
     monkeypatch.setattr(psycopg, "connect", blocked)
     monkeypatch.setattr(pymysql, "connect", blocked)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """In CI, a test skipped because PySpark is missing is a failure, not a quiet skip."""
+    outcome = yield
+    report = outcome.get_result()
+    in_ci = os.environ.get("CI") == "true"
+    if in_ci and report.skipped and "pyspark" in str(report.longrepr).lower():
+        report.outcome = "failed"
+        report.longrepr = f"PySpark is missing in CI, so this test did not run: {report.longrepr}"

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import time
 import types
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -103,15 +105,28 @@ NOW = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
 @pytest.fixture(scope="module")
 def spark():
     pyspark_sql = pytest.importorskip("pyspark.sql")
-    session = (
-        pyspark_sql.SparkSession.builder.master("local[1]")
-        .appName("bronze-tests")
-        .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.ui.enabled", "false")
-        .getOrCreate()
-    )
-    yield session
-    session.stop()
+    # collect() gives naive datetimes in the machine's local time zone: make that UTC
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    session = None
+    try:
+        session = (
+            pyspark_sql.SparkSession.builder.master("local[1]")
+            .appName("bronze-tests")
+            .config("spark.sql.session.timeZone", "UTC")
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+        yield session
+    finally:
+        if session is not None:
+            session.stop()
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
 
 
 def add(bronze, df, inp, files=("s3://landing-test/dms/x/1.parquet",)):
@@ -133,7 +148,7 @@ def test_export_input_gets_op_i(bronze, spark, monkeypatch):
     inp = {"system": "ddb_export.x", "op_value": "I", "change_ts_value": "export_time"}
     row = add(bronze, df, inp).collect()[0]
     assert row._op == "I"
-    assert row._change_ts == datetime(2026, 10, 1, 12, 30, tzinfo=UTC)
+    assert row._change_ts == datetime(2026, 10, 1, 12, 30)
     assert row._source_system == "ddb_export.x"
     assert row._batch_id == "demo-batch"
 
@@ -145,7 +160,7 @@ def test_change_ts_is_cast_to_timestamp(bronze, spark):
     out = add(bronze, df, inp)
     assert dict(out.dtypes)["_change_ts"] == "timestamp"
     assert "ts" not in out.columns
-    assert out.collect()[0]._change_ts == datetime(2026, 10, 1, 8, 15, tzinfo=UTC)
+    assert out.collect()[0]._change_ts == datetime(2026, 10, 1, 8, 15)
 
 
 def test_seq_column_becomes_seq(bronze, spark):
