@@ -42,7 +42,6 @@ jobs:
     env:
       EDP_CONFIG_DIR: ${{ github.workspace }}/config/sources
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      AIRFLOW_HOME: ${{ runner.temp }}/airflow
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,6 +55,8 @@ jobs:
           pip install -r ci/requirements-dag.txt
           -c https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.11.txt
       - run: python ci/check_dags.py
+        env:
+          AIRFLOW_HOME: ${{ runner.temp }}/airflow
 
   # TODO (task 3): add the "docker-build" job here (build the Airflow image; do not push it).
   # TODO (task 4): add the "cdk-synth" job here (cdk synth for beta only; no deploy, no AWS credentials).
