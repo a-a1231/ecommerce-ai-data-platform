@@ -31,7 +31,7 @@ for dag_id in sorted(set(bag.dag_ids) - set(expected)):
 
 stage = os.environ.get("EDP_STAGE", "beta")
 for dag_id in sorted(set(bag.dag_ids) & set(expected)):
-    for task in bag.get_dag(dag_id).tasks:
+    for task in bag.dags[dag_id].tasks:  # not get_dag(): that queries the (absent) metadata DB
         if getattr(task, "job_name", None) != f"edp-{stage}-bronze-load":
             problems.append(f"{dag_id}/{task.task_id}: job_name is {task.job_name!r}")
         if (task.script_args or {}).get("--stage") != stage:
