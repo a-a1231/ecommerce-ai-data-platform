@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
 SCHEDULES = {"nightly": "0 5 * * *", "every_15_min": "*/15 * * * *"}
 STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
-JOB_NAME = f"edp-{STAGE}-bronze-load"
+JOB_NAME = f"edp-{STAGE}-bronze-loader"
 
 
 def alert(context):
