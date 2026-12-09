@@ -20,15 +20,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -43,10 +43,10 @@ jobs:
       EDP_CONFIG_DIR: ${{ github.workspace }}/config/sources
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -58,5 +58,66 @@ jobs:
         env:
           AIRFLOW_HOME: ${{ runner.temp }}/airflow
 
-  # TODO (task 3): add the "docker-build" job here (build the Airflow image; do not push it).
+  # Builds the Spark image (docker/spark/Dockerfile) for linux/amd64 and runs the Spark tests inside it.
+  # Nothing is pushed: no registry login, push is off.
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Build runtime image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/spark/Dockerfile
+          target: runtime
+          platforms: linux/amd64
+          tags: edp-spark:ci
+          push: false
+          load: true
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=edp-spark
+      - name: Smoke-test the runtime image
+        run: |
+          docker run --rm edp-spark:ci python -c "import pyspark, boto3; print(pyspark.__version__)"
+          user="$(docker run --rm edp-spark:ci id -un)"
+          uid="$(docker run --rm edp-spark:ci id -u)"
+          echo "runtime image runs as: $user (uid $uid)"
+          if [ "$uid" = "0" ]; then
+            echo "FAIL: the runtime image runs as root"
+            exit 1
+          fi
+      - name: Build test image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/spark/Dockerfile
+          target: test
+          platforms: linux/amd64
+          tags: edp-spark:ci-test
+          push: false
+          load: true
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=edp-spark
+          cache-to: type=gha,mode=max,scope=edp-spark
+      # CI=true: a skipped Spark test counts as a failure (tests/conftest.py). This step also fails
+      # unless pytest reports at least one "passed" and no "skipped" (any reason).
+      - name: Run the Spark tests in the test image
+        shell: bash
+        run: |
+          docker run --rm -e CI=true edp-spark:ci-test | tee pytest-output.txt
+          if ! grep -Eq '[1-9][0-9]* passed' pytest-output.txt; then
+            echo "FAIL: pytest reported no passed tests"
+            exit 1
+          fi
+          if grep -Eqi 'skipped' pytest-output.txt; then
+            echo "FAIL: pytest skipped tests"
+            exit 1
+          fi
+
   # TODO (task 4): add the "cdk-synth" job here (cdk synth for beta only; no deploy, no AWS credentials).

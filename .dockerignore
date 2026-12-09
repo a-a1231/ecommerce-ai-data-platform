@@ -1,0 +1,25 @@
+# Allow-list: nothing enters the build context unless it is listed here.
+*
+!pyproject.toml
+!glue
+!config
+!generator
+!tests
+!docker/spark/requirements.txt
+!docker/spark/requirements-test.txt
+
+# Never in an image, even inside the folders allowed above.
+.git
+.venv
+.claude
+data
+airflow/.env
+**/.env
+**/.env.*
+cdk.out
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+*.egg-info
+**/.DS_Store

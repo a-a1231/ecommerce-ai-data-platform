@@ -15,6 +15,8 @@ Most code does not exist yet. Mark anything unbuilt as TODO and do not invent co
 .venv/bin/pytest -q                 # tests/ (generator, sources, hooks; all offline)
 .venv/bin/pip install pyspark==3.5.4   # Glue 5.0's Spark; the Spark tests skip without it, CI fails on that skip
 .venv/bin/ruff check .              # rules in pyproject.toml
+docker buildx build --platform linux/amd64 --target runtime -t edp-spark:$(git rev-parse --short HEAD) --load -f docker/spark/Dockerfile .   # local Spark image (Glue 5.0 versions)
+docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-parse --short HEAD)-test --load -f docker/spark/Dockerfile . && docker run --rm -e CI=true edp-spark:$(git rev-parse --short HEAD)-test   # Spark tests in the image
 .venv/bin/python -m generator --dry-run                      # 45 days, small scale -> data/generated/
 .venv/bin/python -m generator --dry-run --scale tiny --days 3 --bad-data half_volume --bad-day 2
 
