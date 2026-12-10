@@ -6,9 +6,9 @@ Audit of the three dashboard queries that existed before the platform, compared 
 
 | Dashboard | Team | Shows | File |
 |---|---|---|---|
-| Daily revenue | Finance | Money collected per day | `legacy/dashboards/finance_daily_revenue.sql` |
-| Completed orders | Operations | Orders completed per day | `legacy/dashboards/ops_completed_orders.sql` |
-| Campaign scorecard | Marketing | Revenue, orders and average order value per day | `legacy/dashboards/marketing_scorecard.sql` |
+| Daily revenue | Finance | Money collected per day | `dashboards/finance_daily_revenue.sql` (reads Gold; the old Bronze query is in git history) |
+| Completed orders | Operations | Orders completed per day | `dashboards/ops_completed_orders.sql` (reads Gold; the old Bronze query is in git history) |
+| Campaign scorecard | Marketing | Revenue, orders and average order value per day | `dashboards/marketing_scorecard.sql` (reads Gold; the old Bronze query is in git history) |
 
 Numbers for 2026-10-03:
 

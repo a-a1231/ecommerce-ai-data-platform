@@ -381,3 +381,24 @@ def test_read_window_new_rows_plus_last_30_days(silver, spark):
     kept = silver.read_window(bronze, last, date(2026, 12, 9))
     assert sorted(r["order_id"] for r in kept.collect()) == [2, 3]
     assert silver.read_window(bronze, None, date(2026, 12, 9)).count() == 4  # first run: all
+
+
+def test_dedupe_keeps_the_latest_record(silver, spark):
+    """One order changes three times and the changes arrive out of order, plus a retry copy:
+    only the latest change survives, however late an older one is ingested."""
+    cfg = config(silver, "orders")
+    t3 = datetime(2026, 12, 3, 10)
+    rows = [
+        {"order_id": 7, "_op": "U", "_seq": "30", "_change_ts": t3, "_ingested_at": I1,
+         "ord_sts_cd": "C"},  # newest change, arrives first
+        {"order_id": 7, "_op": "U", "_seq": "30", "_change_ts": t3, "_ingested_at": I2,
+         "ord_sts_cd": "C"},  # retry copy of it
+        {"order_id": 7, "_op": "U", "_seq": "20", "_change_ts": T2, "_ingested_at": I2},
+        {"order_id": 7, "_op": "I", "_seq": "10", "_change_ts": T1, "_ingested_at": I3},  # oldest, arrives last
+    ]
+    deduped, latest, _ = pipeline(silver, bronze_orders(spark, rows), cfg)
+    assert deduped.count() == 3  # only the retry copy dropped
+    got = latest.collect()
+    assert len(got) == 1
+    assert got[0]["_seq"] == "30" and got[0]["_ingested_at"] == I1
+    assert by_key(silver.clean(latest, cfg))[7]["status"] == "complete"
