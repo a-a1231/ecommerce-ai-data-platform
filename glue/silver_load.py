@@ -74,6 +74,21 @@ def _run_sql(df, template):
     return df.sparkSession.sql(template.format(v=VIEW))
 
 
+# --- step 0: read only what Silver needs ----------------------------------
+# Bronze also has _file, _source_system ...; Iceberg reserves _file as a metadata column, so a
+# frame that carries it cannot be cached or written. Select the columns by name instead.
+BRONZE_STANDARD = ("_op", "_change_ts", "_seq", "_ingested_at", "_batch_id")
+
+
+def bronze_columns(cfg):
+    return [c["name"] for c in cfg["columns"]] + list(BRONZE_STANDARD)
+
+
+def select_bronze(bronze, cfg):
+    """Only the config columns plus the standard columns the steps below use."""
+    return bronze.select(*bronze_columns(cfg))
+
+
 # --- step 1: the read window ----------------------------------------------
 def read_window(bronze, last_run_ts, as_of):
     """New since the last successful run, plus every change in the 30 days before as_of.
@@ -322,7 +337,7 @@ def main(argv=None):
         first_run = not table_exists(spark, db, cfg["table"])
         ensure_tables(spark, cfg, db, args.silver_bucket)
         last = None if first_run else last_success(spark, db, cfg["table"])
-        raw = read_window(spark.table(bronze), last, args.as_of).cache()
+        raw = read_window(select_bronze(spark.table(bronze), cfg), last, args.as_of).cache()
         counts["rows_read"] = raw.count()
         good, rejects = split_rejects(raw, cfg, run_time)
         counts["rejects"] = rejects.count()

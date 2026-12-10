@@ -253,6 +253,27 @@ def test_null_seq_is_never_a_retry_duplicate(silver, spark):
     ]
 
 
+def test_bronze_file_column_is_never_read(silver, spark):
+    from pyspark.sql import functions as F
+
+    cfg = config(silver, "orders")
+    bronze = (
+        bronze_orders(spark, [{"order_id": 1001}, {"order_id": None}])
+        .withColumn("_file", F.lit("s3://x/1.parquet"))
+        .withColumn("_source_system", F.lit("dms.orders"))
+    )
+    read = silver.select_bronze(bronze, cfg)
+    assert "_file" in bronze.columns
+    assert "_file" not in read.columns and "_source_system" not in read.columns
+    assert set(read.columns) == set(silver.bronze_columns(cfg))
+    windowed = silver.read_window(read, None, date(2026, 12, 9))
+    _, latest, rejects = pipeline(silver, windowed, cfg)
+    assert [r["order_id"] for r in latest.collect()] == [1001]
+    (rej,) = rejects.collect()
+    assert "_file" not in rej["raw_row"]
+    assert "_file" not in silver.clean(latest, cfg).columns
+
+
 def test_null_key_goes_to_rejects(silver, spark):
     cfg = config(silver, "orders")
     bronze = bronze_orders(spark, [{"order_id": 1001}, {"order_id": None, "customer_id": "zz"}])
