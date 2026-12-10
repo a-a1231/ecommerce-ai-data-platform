@@ -1,4 +1,5 @@
-"""CI check: the Airflow DAGs load, and there is exactly one bronze_<source> DAG per config file.
+"""CI check: the Airflow DAGs load, there is exactly one bronze_<source> DAG per config file, and
+the silver_gold DAG (the one DAG without a config file) has the agreed shape.
 
 Run from the repo root with EDP_CONFIG_DIR pointing at config/sources.
 """
@@ -26,7 +27,8 @@ for dag_id in sorted({d for d in expected if expected.count(d) > 1}):
     problems.append(f"two config files produce the DAG {dag_id}")
 for dag_id in sorted(set(expected) - set(bag.dag_ids)):
     problems.append(f"no DAG {dag_id} (its config was skipped or failed to load)")
-for dag_id in sorted(set(bag.dag_ids) - set(expected)):
+SILVER_GOLD = "silver_gold"  # not built from a config file
+for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD}):
     problems.append(f"DAG {dag_id} has no config file")
 
 stage = os.environ.get("EDP_STAGE", "beta")
@@ -37,7 +39,84 @@ for dag_id in sorted(set(bag.dag_ids) & set(expected)):
         if (task.script_args or {}).get("--stage") != stage:
             problems.append(f"{dag_id}/{task.task_id}: --stage is not {stage!r}")
 
+
+def check_silver_gold(stage):
+    """silver_gold: four Silver loads in order, dbt_build last, run on the three Bronze Datasets."""
+    dag = bag.dags.get(SILVER_GOLD)
+    if dag is None:
+        problems.append(f"no DAG {SILVER_GOLD}")
+        return
+    tables = ["orders", "order_items", "payments", "order_status"]
+    ids = [f"silver_{t}" for t in tables] + ["dbt_build"]
+    if sorted(t.task_id for t in dag.tasks) != sorted(ids):
+        got = sorted(t.task_id for t in dag.tasks)
+        problems.append(f"{SILVER_GOLD}: tasks are {got}, want {ids}")
+        return
+    by_id = {t.task_id: t for t in dag.tasks}
+    for here, after in zip(ids, ids[1:] + [None], strict=True):  # a straight chain, dbt_build last
+        want = {after} if after else set()
+        if set(by_id[here].downstream_task_ids) != want:
+            got = sorted(by_id[here].downstream_task_ids)
+            problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}")
+    if set(by_id["dbt_build"].upstream_task_ids) != {"silver_order_status"}:
+        problems.append(f"{SILVER_GOLD}/dbt_build must run only after silver_order_status")
+    for table in tables:
+        task = by_id[f"silver_{table}"]
+        args = task.script_args or {}
+        if task.job_name != f"edp-{stage}-silver-load":
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: job_name is {task.job_name!r}")
+        if args != {"--table": table, "--stage": stage}:
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: script_args are {args!r}")
+        if not task.wait_for_completion:
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: does not wait for completion")
+    dbt = by_id["dbt_build"]
+    for want in ("dbt build", "--project-dir /opt/airflow/dbt", "--profiles-dir /opt/airflow/dbt"):
+        if want not in dbt.bash_command:
+            problems.append(f"{SILVER_GOLD}/dbt_build: command lacks {want!r}")
+    if (dbt.env or {}).get("EDP_STAGE") != stage:
+        problems.append(f"{SILVER_GOLD}/dbt_build: EDP_STAGE is not {stage!r}")
+    if not dbt.append_env:
+        problems.append(f"{SILVER_GOLD}/dbt_build: append_env is off (AWS variables would be lost)")
+    for task in dag.tasks:  # fail closed: a failed task must skip everything after it
+        if task.trigger_rule != "all_success":
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: trigger_rule is {task.trigger_rule!r}")
+        if not task.on_failure_callback:
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: needs a failure alert")
+        if task.task_id == "dbt_build" and task.retries != 1:
+            problems.append(f"{SILVER_GOLD}/dbt_build: retries must stay 1, is {task.retries}")
+    if dag.catchup or dag.max_active_runs != 1:
+        problems.append(f"{SILVER_GOLD}: needs catchup False and max_active_runs 1")
+    # schedule: the three Bronze Datasets, all required, and the same ones the Bronze loads announce
+    sources = ("orders", "payments", "order_status")
+    want_uris = sorted(f"edp://{stage}/bronze/{s}" for s in sources)
+    condition = getattr(dag.timetable, "dataset_condition", None)
+    if type(condition).__name__ != "DatasetAll":
+        kind = type(condition).__name__
+        problems.append(f"{SILVER_GOLD}: schedule must be all of the Datasets, not {kind}")
+    else:
+        got = sorted(d.uri for d in condition.objects)
+        if got != want_uris:
+            problems.append(f"{SILVER_GOLD}: scheduled on {got}, want {want_uris}")
+    for dag_id, dag_ in bag.dags.items():
+        outlets = sorted(o.uri for t in dag_.tasks for o in t.outlets)
+        source = dag_id.removeprefix("bronze_")
+        uri = f"edp://{stage}/bronze/{source}"
+        want = [uri] if uri in want_uris else []
+        if dag_id.startswith("bronze_") and outlets != want:
+            problems.append(f"{dag_id}: outlets are {outlets}, want {want}")
+
+
+check_silver_gold(stage)
+
+# Glue allows one run per job and still counts a finished run for a few seconds, so every Glue task
+# needs a few quick retries (see the comment on the tasks).
+for dag_id, dag_ in sorted(bag.dags.items()):
+    for task in dag_.tasks:
+        if type(task).__name__ == "GlueJobOperator" and task.retries < 3:
+            problems.append(f"{dag_id}/{task.task_id}: retries is {task.retries}, need at least 3")
+
 if problems:
     print("\n".join(f"FAIL: {p}" for p in problems))
     sys.exit(1)
-print(f"OK: {len(expected)} DAGs, one per config file: {', '.join(sorted(expected))}")
+print(f"OK: {len(expected)} DAGs, one per config file: {', '.join(sorted(expected))}; "
+      f"plus {SILVER_GOLD}")
