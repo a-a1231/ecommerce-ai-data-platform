@@ -1,0 +1,55 @@
+{
+  "table": "order_items",
+  "bronze_table": "order_items",
+  "keys": [
+    "order_item_id"
+  ],
+  "columns": [
+    {
+      "name": "order_item_id",
+      "type": "bigint"
+    },
+    {
+      "name": "order_id",
+      "type": "bigint"
+    },
+    {
+      "name": "product_id",
+      "type": "bigint"
+    },
+    {
+      "name": "quantity",
+      "type": "int"
+    },
+    {
+      "name": "unit_price",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "item_disc_amt",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "line_flg_1",
+      "type": "int"
+    },
+    {
+      "name": "created_at",
+      "type": "timestamp"
+    }
+  ],
+  "partition": null,
+  "renames": {},
+  "status_map": {},
+  "constants": {
+    "currency": "USD"
+  },
+  "validity": {
+    "non_negative": [
+      "quantity",
+      "unit_price",
+      "item_disc_amt"
+    ],
+    "accepted": {}
+  }
+}

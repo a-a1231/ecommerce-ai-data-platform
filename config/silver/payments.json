@@ -1,0 +1,65 @@
+{
+  "table": "payments",
+  "bronze_table": "payments",
+  "keys": [
+    "payment_id"
+  ],
+  "columns": [
+    {
+      "name": "payment_id",
+      "type": "bigint"
+    },
+    {
+      "name": "order_id",
+      "type": "bigint"
+    },
+    {
+      "name": "amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "payment_status",
+      "type": "string"
+    },
+    {
+      "name": "payment_ts",
+      "type": "timestamp"
+    },
+    {
+      "name": "refund_amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "pmt_mthd_cd",
+      "type": "string"
+    },
+    {
+      "name": "pmt_rsp_cd",
+      "type": "string"
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamp"
+    }
+  ],
+  "partition": "payment_ts",
+  "renames": {},
+  "status_map": {},
+  "constants": {
+    "currency": "USD"
+  },
+  "validity": {
+    "non_negative": [
+      "amount",
+      "refund_amount"
+    ],
+    "accepted": {
+      "payment_status": [
+        "captured",
+        "failed",
+        "partially_refunded",
+        "refunded"
+      ]
+    }
+  }
+}

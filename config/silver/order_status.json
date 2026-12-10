@@ -1,0 +1,61 @@
+{
+  "table": "order_status",
+  "bronze_table": "order_status",
+  "keys": [
+    "order_id"
+  ],
+  "columns": [
+    {
+      "name": "order_id",
+      "type": "bigint"
+    },
+    {
+      "name": "status",
+      "type": "string"
+    },
+    {
+      "name": "placed_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "shipped_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "delivered_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "cancelled_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "ost_rsn_cd",
+      "type": "string"
+    },
+    {
+      "name": "ost_carr_cd",
+      "type": "string"
+    }
+  ],
+  "partition": null,
+  "renames": {},
+  "status_map": {},
+  "constants": {},
+  "validity": {
+    "non_negative": [],
+    "accepted": {
+      "status": [
+        "placed",
+        "shipped",
+        "delivered",
+        "cancelled",
+        "refunded"
+      ]
+    }
+  }
+}
