@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from airflow import DAG
+from airflow.datasets import Dataset
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 
 log = logging.getLogger(__name__)
@@ -13,6 +14,13 @@ CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
 SCHEDULES = {"nightly": "0 5 * * *", "every_15_min": "*/15 * * * *"}
 STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
 JOB_NAME = f"edp-{STAGE}-bronze-load"
+# Sources the silver_gold DAG waits for. Their load task announces fresh Bronze data with a Dataset;
+# silver_gold_dag.py builds the same URIs (ci/check_dags.py checks that the two match).
+SILVER_SOURCES = ("orders", "payments", "order_status")
+
+
+def bronze_dataset(source):
+    return Dataset(f"edp://{STAGE}/bronze/{source}")
 
 
 def alert(context):
@@ -43,9 +51,16 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
                     "--scheduled_at": "{{ data_interval_end }}",
                 },
                 priority_weight=10 if config["schedule"] == "every_15_min" else 1,
+                outlets=[bronze_dataset(source)] if source in SILVER_SOURCES else None,
                 wait_for_completion=True,
                 pool="glue_bronze",
                 execution_timeout=timedelta(minutes=40),
+                # Glue allows one run per job and still counts a finished run for a few seconds,
+                # so a back-to-back start can be refused; a short retry clears it.
+                retries=3,
+                retry_delay=timedelta(minutes=1),
+                retry_exponential_backoff=True,
+                max_retry_delay=timedelta(minutes=5),
             )
 
         globals()[dag.dag_id] = dag

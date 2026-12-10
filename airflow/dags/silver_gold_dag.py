@@ -1,0 +1,76 @@
+"""silver_gold: Bronze -> Silver (four Glue loads, in order) -> Gold (dbt build).
+
+Runs when the Bronze loads of orders, payments and order_status have all produced fresh data
+(Datasets, not a clock). Fail closed: every task keeps the default trigger rule (all_success), so a
+failed task skips everything after it; a failed dbt test fails dbt_build, which alerts.
+"""
+import os
+from datetime import datetime, timedelta
+
+from airflow.datasets import Dataset
+from airflow.operators.bash import BashOperator
+from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
+
+from airflow import DAG
+
+STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
+JOB_NAME = f"edp-{STAGE}-silver-load"
+# Same URIs as the outlets in bronze_dags.py.
+BRONZE_DATASETS = [
+    Dataset(f"edp://{STAGE}/bronze/{source}") for source in ("orders", "payments", "order_status")
+]
+SILVER_TABLES = ("orders", "order_items", "payments", "order_status")  # load in this order
+# dbt has its own virtualenv (built in airflow/Dockerfile), never Airflow's own Python
+DBT = "/home/airflow/dbt-venv/bin/dbt"
+DBT_DIR = "/opt/airflow/dbt"
+
+
+def alert(context):
+    ti = context["task_instance"]
+    run_id = context["run_id"]
+    print(f"ALERT: {ti.dag_id} failed (run {run_id}, try {ti.try_number}). Log: {ti.log_url}")
+
+
+with DAG(
+    dag_id="silver_gold",
+    schedule=BRONZE_DATASETS,
+    start_date=datetime(2026, 12, 1),
+    catchup=False,
+    max_active_runs=1,
+    default_args={"retries": 1, "retry_delay": timedelta(minutes=5), "on_failure_callback": alert},
+    tags=["silver", "gold"],
+) as dag:
+    previous = None
+    for table in SILVER_TABLES:
+        load = GlueJobOperator(
+            task_id=f"silver_{table}",
+            job_name=JOB_NAME,
+            script_args={"--table": table, "--stage": STAGE},
+            wait_for_completion=True,
+            pool="glue_bronze",  # the one Glue pool that exists today; the loads run one at a time
+            execution_timeout=timedelta(minutes=40),
+            # Glue allows one run per job and still counts a finished run for a few seconds,
+            # so a back-to-back start can be refused; a short retry clears it.
+            retries=3,
+            retry_delay=timedelta(minutes=1),
+            retry_exponential_backoff=True,
+            max_retry_delay=timedelta(minutes=5),
+        )
+        if previous:
+            previous >> load
+        previous = load
+
+    dbt_build = BashOperator(
+        task_id="dbt_build",
+        bash_command=f"{DBT} build --project-dir {DBT_DIR} --profiles-dir {DBT_DIR}",
+        # append_env keeps the AWS variables the Glue tasks use; the paths keep the mount untouched
+        append_env=True,
+        env={
+            "EDP_STAGE": STAGE,
+            "DBT_TARGET_PATH": "/tmp/dbt/target",
+            "DBT_LOG_PATH": "/tmp/dbt/logs",
+            "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
+        },
+        execution_timeout=timedelta(minutes=60),
+    )
+    previous >> dbt_build
