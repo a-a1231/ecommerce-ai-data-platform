@@ -60,6 +60,14 @@ class Stage:
     def silver_job(self) -> str:
         return self.resource("silver-load")
 
+    @property
+    def gold_bucket(self) -> str:
+        return f"edp-{self.name}-gold-{self.account}"
+
+    @property
+    def gold_database(self) -> str:
+        return f"edp_{self.name}_gold"
+
 
 def _stream(table: str, label: str) -> tuple[str, str]:
     return table, f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/edp-beta-{table}/stream/{label}"

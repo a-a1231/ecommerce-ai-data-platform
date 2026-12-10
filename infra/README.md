@@ -6,7 +6,7 @@ One app, three stacks per stage, nine in all. Account `496744632397`, region `us
 | Stack | Holds |
 |---|---|
 | `edp-<stage>-ingestion` | Landing bucket (30-day lifecycle from `config/s3/landing-lifecycle.json`), the DynamoDB-stream to landing Lambda and its role, and (beta only) the 4 event source mappings |
-| `edp-<stage>-lakehouse` | Bronze bucket, Glue database `edp_<stage>_bronze`, Glue job `edp-<stage>-bronze-load` (Glue 5.0) and its role, and the uploads of `config/sources/*.json` and `glue/bronze_load.py`. Silver (all new, nothing to import): bucket `edp-<stage>-silver-<account>` (TLS only), database `edp_<stage>_silver`, role `edp-<stage>-silver-role`, job `edp-<stage>-silver-load`, and the uploads of `glue/silver_load.py` and `config/silver/*.json` |
+| `edp-<stage>-lakehouse` | Bronze bucket, Glue database `edp_<stage>_bronze`, Glue job `edp-<stage>-bronze-load` (Glue 5.0) and its role, and the uploads of `config/sources/*.json` and `glue/bronze_load.py`. Silver (all new, nothing to import): bucket `edp-<stage>-silver-<account>` (TLS only), database `edp_<stage>_silver`, role `edp-<stage>-silver-role`, job `edp-<stage>-silver-load`, and the uploads of `glue/silver_load.py` and `config/silver/*.json`. Gold (all new, nothing to import): bucket `edp-<stage>-gold-<account>` (TLS only) and database `edp_<stage>_gold`. No job or role: dbt runs from the laptop with the user's own login for now |
 | `edp-<stage>-orchestration` | SNS topic `edp-<stage>-alerts`, and an EventBridge rule `edp-<stage>-load-failed` that publishes to it when the Bronze or Silver job ends `FAILED` or `TIMEOUT` |
 
 The account-level stack (GitHub OIDC role and deny policy) comes in a later step. There is a TODO in `app.py`.

@@ -1,4 +1,4 @@
-"""LakehouseStack: Bronze and Silver buckets, Glue databases, the two load jobs and their roles."""
+"""LakehouseStack: the Bronze, Silver and Gold buckets and databases, plus the two load jobs."""
 
 from __future__ import annotations
 
@@ -131,6 +131,22 @@ class LakehouseStack(Stack):
         )
 
         self._silver(stage)
+        self._gold(stage)
+
+    def _gold(self, stage: Stage) -> None:
+        """Gold: bucket and database only. dbt runs from the laptop with the user's own login for
+        now, so there is no job and no role here."""
+        plain_bucket(self, "Gold", name=stage.gold_bucket, component="gold", enforce_ssl=True)
+        database = glue.CfnDatabase(
+            self,
+            "GoldDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=stage.gold_database,
+                description="Gold layer: business facts, dimensions and aggregates (dbt)",
+            ),
+        )
+        retain(database)
 
     def _silver(self, stage: Stage) -> None:
         """Silver: bucket, database, a role that can do only what the job does, the job, uploads."""

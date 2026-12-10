@@ -1,0 +1,14 @@
+name: edp
+version: "0.1.0"
+config-version: 2
+profile: edp
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+
+models:
+  edp:
+    # Every Gold model is an Iceberg table, rebuilt in full on each run (decision 6A).
+    +materialized: table
+    +table_type: iceberg
