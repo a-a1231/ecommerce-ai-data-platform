@@ -8,6 +8,7 @@ resource has to change with it, or the import will not match.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 
 import pytest
@@ -503,10 +504,11 @@ def test_dbt_workgroup_owns_its_results_and_caps_the_scan(templates, stage):
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
 def test_dbt_profile_uses_the_stage_workgroup(stage):
-    import yaml
-
-    profile = yaml.safe_load((REPO_ROOT / "dbt" / "profiles.yml").read_text())["edp"]
-    out = profile["outputs"][stage.name]
+    # No YAML library: the cdk-synth job installs only .[dev,infra]. Read the stage's block.
+    text = (REPO_ROOT / "dbt" / "profiles.yml").read_text()
+    block = re.search(rf"^    {stage.name}:\n((?:      .*\n)+)", text, re.MULTILINE)
+    assert block, f"no {stage.name} output in dbt/profiles.yml"
+    out = dict(re.findall(r"^      (\w+): (\S+)$", block.group(1), re.MULTILINE))
     assert out["work_group"] == stage.dbt_workgroup
     assert out["s3_staging_dir"] == f"s3://{stage.gold_bucket}/_athena/"
     assert out["s3_data_dir"] == f"s3://{stage.gold_bucket}/tables/"
