@@ -156,3 +156,22 @@ jobs:
             echo "FAIL: pytest skipped tests"
             exit 1
           fi
+
+  # dbt project check: parse and list only. Neither opens a connection, so no AWS credentials.
+  dbt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EDP_STAGE: beta
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: dbt/requirements.txt
+      - run: pip install -r dbt/requirements.txt
+      - run: dbt parse --project-dir dbt --profiles-dir dbt
+      - run: dbt ls --project-dir dbt --profiles-dir dbt
