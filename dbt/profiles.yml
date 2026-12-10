@@ -1,5 +1,7 @@
 # Use with: dbt <command> --profiles-dir dbt   (from the repo root)
 # No secrets here: dbt-athena uses the AWS login from the environment (AWS_PROFILE, SSO or OIDC).
+# Queries run in the edp-<stage>-dbt workgroup (primary uses managed query results, which
+# dbt-athena's own result location cannot be combined with).
 # The stage comes from EDP_STAGE (default beta). gamma and prod are for the pipeline only.
 edp:
   target: "{{ env_var('EDP_STAGE', 'beta') }}"
@@ -9,7 +11,7 @@ edp:
       database: awsdatacatalog
       schema: edp_beta_gold
       region_name: us-east-1
-      work_group: primary
+      work_group: edp-beta-dbt
       s3_staging_dir: s3://edp-beta-gold-496744632397/_athena/
       s3_data_dir: s3://edp-beta-gold-496744632397/tables/
       threads: 1
@@ -18,7 +20,7 @@ edp:
       database: awsdatacatalog
       schema: edp_gamma_gold
       region_name: us-east-1
-      work_group: primary
+      work_group: edp-gamma-dbt
       s3_staging_dir: s3://edp-gamma-gold-496744632397/_athena/
       s3_data_dir: s3://edp-gamma-gold-496744632397/tables/
       threads: 1
@@ -27,7 +29,7 @@ edp:
       database: awsdatacatalog
       schema: edp_prod_gold
       region_name: us-east-1
-      work_group: primary
+      work_group: edp-prod-dbt
       s3_staging_dir: s3://edp-prod-gold-496744632397/_athena/
       s3_data_dir: s3://edp-prod-gold-496744632397/tables/
       threads: 1
