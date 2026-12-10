@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from aws_cdk import Stack
+from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3_deployment as s3deploy
@@ -134,8 +135,8 @@ class LakehouseStack(Stack):
         self._gold(stage)
 
     def _gold(self, stage: Stage) -> None:
-        """Gold: bucket and database only. dbt runs from the laptop with the user's own login for
-        now, so there is no job and no role here."""
+        """Gold: bucket, database and the Athena workgroup dbt uses. dbt runs from the laptop with
+        the user's own login for now, so there is no job and no role here."""
         plain_bucket(self, "Gold", name=stage.gold_bucket, component="gold", enforce_ssl=True)
         database = glue.CfnDatabase(
             self,
@@ -147,6 +148,27 @@ class LakehouseStack(Stack):
             ),
         )
         retain(database)
+
+        # The primary workgroup uses managed query results, which cannot be combined with the
+        # result location dbt-athena sends. This workgroup owns its result location instead.
+        workgroup = athena.CfnWorkGroup(
+            self,
+            "DbtWorkGroup",
+            name=stage.dbt_workgroup,
+            description="dbt builds of the Gold layer; results in the Gold bucket",
+            work_group_configuration=athena.CfnWorkGroup.WorkGroupConfigurationProperty(
+                result_configuration=athena.CfnWorkGroup.ResultConfigurationProperty(
+                    output_location=f"s3://{stage.gold_bucket}/_athena/"
+                ),
+                enforce_work_group_configuration=True,
+                bytes_scanned_cutoff_per_query=1024**3,  # 1 GB
+                managed_query_results_configuration=(
+                    athena.CfnWorkGroup.ManagedQueryResultsConfigurationProperty(enabled=False)
+                ),
+            ),
+        )
+        tag_component(workgroup, "gold")
+        retain(workgroup)
 
     def _silver(self, stage: Stage) -> None:
         """Silver: bucket, database, a role that can do only what the job does, the job, uploads."""

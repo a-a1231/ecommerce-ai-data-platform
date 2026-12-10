@@ -68,6 +68,10 @@ class Stage:
     def gold_database(self) -> str:
         return f"edp_{self.name}_gold"
 
+    @property
+    def dbt_workgroup(self) -> str:
+        return self.resource("dbt")
+
 
 def _stream(table: str, label: str) -> tuple[str, str]:
     return table, f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/edp-beta-{table}/stream/{label}"

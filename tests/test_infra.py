@@ -32,6 +32,7 @@ TAGGABLE = {
     "AWS::Glue::Job",  # AWS::Glue::Database has no Tags property in CloudFormation
     "AWS::SNS::Topic",
     "AWS::Events::Rule",
+    "AWS::Athena::WorkGroup",
 }
 # Resources CDK adds for BucketDeployment: its helper function and role, no choice of ours.
 HELPER_PREFIX = "CustomCDKBucketDeployment"
@@ -480,6 +481,35 @@ def test_gold_has_a_bucket_and_a_database_but_no_job_or_role(templates, stage):
         if "RoleName" in r["Properties"]
     ]
     assert not [n for n in jobs + roles if "gold" in n]
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_dbt_workgroup_owns_its_results_and_caps_the_scan(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    _, wg = named(
+        templates, lake, "AWS::Athena::WorkGroup", "Name", f"edp-{stage.name}-dbt"
+    )
+    assert stage.dbt_workgroup == f"edp-{stage.name}-dbt"
+    config = wg["Properties"]["WorkGroupConfiguration"]
+    assert config["ResultConfiguration"] == {
+        "OutputLocation": f"s3://edp-{stage.name}-gold-{ACCOUNT}/_athena/"
+    }
+    assert config["EnforceWorkGroupConfiguration"] is True
+    assert config["BytesScannedCutoffPerQuery"] == 1024**3
+    assert config["ManagedQueryResultsConfiguration"] == {"Enabled": False}
+    assert wg["DeletionPolicy"] == "Retain"
+    assert wg["UpdateReplacePolicy"] == "Retain"
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_dbt_profile_uses_the_stage_workgroup(stage):
+    import yaml
+
+    profile = yaml.safe_load((REPO_ROOT / "dbt" / "profiles.yml").read_text())["edp"]
+    out = profile["outputs"][stage.name]
+    assert out["work_group"] == stage.dbt_workgroup
+    assert out["s3_staging_dir"] == f"s3://{stage.gold_bucket}/_athena/"
+    assert out["s3_data_dir"] == f"s3://{stage.gold_bucket}/tables/"
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
