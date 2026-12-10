@@ -38,21 +38,27 @@ Only **289** orders were actually delivered that day (`order_status`, latest sta
 
 - **1A. Day = business day in America/New_York.** Timestamps stay UTC in Silver and are converted only when counting days, so no data is changed and the rule lives in one place.
 - **2A. A refund restates the original order day.** Revenue counts on the order date, restated for 30 days and final after 30, which matches the signed-off rule and the 30-day reprocessing window.
-- **3A. Subtract only the product share of a refund:** `refund_amount × (total_amount − discount_amount) / amount paid`. Tax and shipping are outside revenue, so refunding them must not reduce it.
+- **3A. Subtract only the product share of a refund:** `total refunded × (total_amount − discount_amount) / the order's total paid` (non-failed payments, summed per order, so split payments are not over-subtracted). Tax and shipping are outside revenue, so refunding them must not reduce it.
 - **4A. Money and cancellation come from `orders` (Postgres); shipped and delivered times come from `order_status` (DynamoDB).** An order is cancelled if either source says so, because the two systems can disagree and a cancelled order must never count.
+
+**Task 3 decisions (dbt models on Silver):**
+
+- **6A. Gold models are rebuilt in full on every run** (Iceberg tables, no incremental logic), so a restated refund or a late status change is picked up without special cases.
+- **7A. Average order value is a column of `daily_revenue`, not its own model**, so revenue and AOV can never be computed from different sets of orders.
+- **8A. Revenue counts only orders with at least one captured payment** (a payment with status `captured`, `partially_refunded` or `refunded`). This clarifies Dana's rule: an order that was never paid is not revenue.
 
 ## 4. Final definitions
 
 All definitions use the Silver tables: one current row per key, deletes removed, `is_test` as a real boolean (it is a string in Bronze). "Day" means the America/New_York calendar day of a UTC timestamp.
 
-**Cancelled** (an order is cancelled if either holds): `orders.ord_sts_cd = 'X'`, or `order_status.status = 'cancelled'` (`cancelled_at` is set).
+**Cancelled** (an order is cancelled if either holds): `orders.status = 'cancelled'` (the Bronze code `ord_sts_cd = 'X'`), or `order_status.status = 'cancelled'`.
 **Eligible order:** not cancelled and `orders.is_test = false`.
 
 ### Revenue (per order day)
 
 - Day: `orders.order_ts`, Eastern.
-- Sum over eligible orders of `orders.total_amount − orders.discount_amount`,
-- minus the product share of refunds: `payments.refund_amount × (orders.total_amount − orders.discount_amount) / payments.amount`, using each refunded payment of the order (`payments.payment_status` in `partially_refunded`, `refunded`).
+- Sum over eligible orders that have at least one captured payment (decision 8A) of `orders.total_amount − orders.discount_amount`,
+- minus the product share of refunds: `sum(payments.refund_amount) × (orders.total_amount − orders.discount_amount) / the order's total paid`, where total paid is `sum(payments.amount)` over the order's payments that are not `failed`.
 - Tax (`tax_amount`) and shipping (`shipping_amount`) are never included. Restated for 30 days (decision 2A).
 
 ### Completed orders (per delivery day)
@@ -62,14 +68,14 @@ All definitions use the Silver tables: one current row per key, deletes removed,
 
 ### Average order value (per order day)
 
-- Revenue (above) ÷ count of eligible orders, same Eastern order day (`orders.order_ts`).
+- Revenue (above) ÷ count of the orders that count for revenue, same Eastern order day (`orders.order_ts`). Decision 8A applies to the count as well, so revenue and AOV use the same orders.
 
 ### Models for Task 3 (dbt)
 
 | Definition | dbt model | Main columns |
 |---|---|---|
-| Completed orders | `completed_orders` | `order_status.delivered_at`, `order_status.status`, `orders.ord_sts_cd`, `orders.is_test`, `payments.amount`, `payments.refund_amount` |
-| Revenue | `daily_revenue` | `orders.order_ts`, `orders.total_amount`, `orders.discount_amount`, `orders.ord_sts_cd`, `orders.is_test`, `payments.amount`, `payments.refund_amount` |
-| Average order value | `aov` | `daily_revenue` plus the count of eligible orders per `orders.order_ts` day |
+| Revenue per order | `order_revenue` (one row per order) | `orders.order_ts`, `orders.total_amount`, `orders.discount_amount`, `orders.status`, `orders.is_test`, `order_status.status`, `payments.amount`, `payments.payment_status`, `payments.refund_amount` |
+| Completed orders | `completed_orders` (one row per completed order) | `order_status.delivered_at`, `order_status.status`, `orders.status`, `orders.is_test`, `payments.amount`, `payments.refund_amount` |
+| Revenue, orders and average order value | `daily_revenue` (one row per order day; `aov` is a column, decision 7A) | `order_revenue.order_day`, `net_revenue`, `counts_for_revenue` |
 
 Return rate, conversion and the feature-group metrics are outside this audit.

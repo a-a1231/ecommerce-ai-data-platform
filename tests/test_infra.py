@@ -124,13 +124,14 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-landing-{ACCOUNT}",
         f"edp-{n}-bronze-{ACCOUNT}",
         f"edp-{n}-silver-{ACCOUNT}",
+        f"edp-{n}-gold-{ACCOUNT}",
     }
 
     dbs = {
         r["Properties"]["DatabaseInput"]["Name"]
         for r in resources(templates, lake, "AWS::Glue::Database").values()
     }
-    assert dbs == {f"edp_{n}_bronze", f"edp_{n}_silver"}
+    assert dbs == {f"edp_{n}_bronze", f"edp_{n}_silver", f"edp_{n}_gold"}
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"}
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
@@ -249,18 +250,22 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_no_bucket_policy_except_silver_tls_because_beta_has_none(templates, stage):
-    """The landing and Bronze buckets exist in beta without a policy. Silver is new: TLS only."""
+def test_no_bucket_policy_except_silver_and_gold_tls_because_beta_has_none(templates, stage):
+    """The landing and Bronze buckets exist in beta without a policy. Silver and Gold are new:
+    TLS only."""
     for component in ("ingestion", "orchestration"):
         assert not resources(templates, f"edp-{stage.name}-{component}", "AWS::S3::BucketPolicy")
     lake = f"edp-{stage.name}-lakehouse"
     silver_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.silver_bucket)
-    (policy,) = resources(templates, lake, "AWS::S3::BucketPolicy").values()
-    assert policy["Properties"]["Bucket"] == {"Ref": silver_id}
-    (deny,) = policy["Properties"]["PolicyDocument"]["Statement"]
-    assert deny["Effect"] == "Deny"
-    assert deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
-    assert deny["Principal"] == {"AWS": "*"}
+    gold_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.gold_bucket)
+    policies = resources(templates, lake, "AWS::S3::BucketPolicy").values()
+    attached = sorted(p["Properties"]["Bucket"]["Ref"] for p in policies)
+    assert attached == sorted([silver_id, gold_id])
+    for policy in policies:
+        (deny,) = policy["Properties"]["PolicyDocument"]["Statement"]
+        assert deny["Effect"] == "Deny"
+        assert deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+        assert deny["Principal"] == {"AWS": "*"}
 
 
 # ---------- tags ----------
@@ -449,6 +454,32 @@ def test_silver_database_and_bucket(templates, stage):
         "IgnorePublicAcls": True,
         "RestrictPublicBuckets": True,
     }
+
+
+# ---------- Gold ----------
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_gold_has_a_bucket_and_a_database_but_no_job_or_role(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    db = glue_db(templates, lake, f"edp_{stage.name}_gold")
+    assert db["CatalogId"]
+    _, bucket = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.gold_bucket)
+    assert stage.gold_bucket == f"edp-{stage.name}-gold-{ACCOUNT}"
+    assert bucket["DeletionPolicy"] == "Retain"
+    assert bucket["UpdateReplacePolicy"] == "Retain"
+    assert bucket["Properties"]["PublicAccessBlockConfiguration"] == {
+        "BlockPublicAcls": True,
+        "BlockPublicPolicy": True,
+        "IgnorePublicAcls": True,
+        "RestrictPublicBuckets": True,
+    }
+    # dbt runs from the laptop: nothing in the stack is named for Gold except these two
+    jobs = [r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()]
+    roles = [
+        r["Properties"]["RoleName"]
+        for r in resources(templates, lake, "AWS::IAM::Role").values()
+        if "RoleName" in r["Properties"]
+    ]
+    assert not [n for n in jobs + roles if "gold" in n]
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)

@@ -26,6 +26,7 @@ cdk.out/
 target/
 dbt_packages/
 logs/
+.user.yml
 
 # Generated data and scratch
 generated_data/

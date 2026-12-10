@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: silver
+    description: Silver layer of the stage in EDP_STAGE (one current row per key, deletes removed).
+    schema: "edp_{{ env_var('EDP_STAGE', 'beta') }}_silver"
+    tables:
+      - name: orders
+        description: One row per order (Postgres), cleaned.
+      - name: order_items
+        description: One row per order line, cleaned.
+      - name: payments
+        description: One row per payment, with refund_amount.
+      - name: order_status
+        description: One row per order with shipped, delivered and cancelled times (DynamoDB).

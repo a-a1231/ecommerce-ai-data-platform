@@ -1,0 +1,87 @@
+version: 2
+
+models:
+  - name: order_revenue
+    description: >
+      One row per order. Revenue per order, net of discounts and of the product share of refunds
+      (excludes tax and shipping). counts_for_revenue marks the orders that daily_revenue counts.
+    columns:
+      - name: order_id
+        description: Order key (Postgres order id).
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: Customer who placed the order (id only, no personal data).
+      - name: order_ts
+        description: When the order was placed, in UTC.
+      - name: order_day
+        description: Business day of the order in America/New_York.
+      - name: status
+        description: Order status from orders (open, complete, cancelled, refunded).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, complete, cancelled, refunded]
+      - name: is_cancelled
+        description: True if orders.status or order_status.status says cancelled.
+      - name: is_test
+        description: True for test orders.
+      - name: has_captured_payment
+        description: True if the order has at least one payment that is captured, partially refunded or refunded.
+      - name: total_amount
+        description: Gross item amount before discount (USD).
+      - name: discount_amount
+        description: Discount on the order (USD).
+      - name: refund_product_share
+        description: Total refunded on the order * (total_amount - discount_amount) / the order's total paid (non-failed payments), so split payments are not over-subtracted (USD).
+      - name: net_revenue
+        description: (total_amount - discount_amount) - refund_product_share (USD). No tax or shipping.
+      - name: counts_for_revenue
+        description: True if the order is not cancelled, not test and has a captured payment.
+
+  - name: completed_orders
+    description: >
+      One row per completed order: delivered, not cancelled in either source, not a test order and
+      not fully refunded. Counted on the delivery day.
+    columns:
+      - name: order_id
+        description: Order key.
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('silver', 'orders')
+                field: order_id
+      - name: customer_id
+        description: Customer who placed the order (id only, no personal data).
+      - name: order_day
+        description: Business day of the order in America/New_York.
+      - name: status
+        description: Order status from orders (open, complete, cancelled, refunded).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, complete, cancelled, refunded]
+      - name: delivered_at
+        description: When the order was delivered, in UTC.
+      - name: delivery_day
+        description: Business day of delivery in America/New_York.
+      - name: total_paid
+        description: Sum of the order's payments that did not fail (USD).
+      - name: total_refunded
+        description: Sum of refund_amount over those payments (USD).
+
+  - name: daily_revenue
+    description: >
+      One row per order day (America/New_York): revenue, number of orders that count and average
+      order value (revenue divided by those orders).
+    columns:
+      - name: order_day
+        description: Business day of the order in America/New_York.
+        data_tests: [unique, not_null]
+      - name: revenue
+        description: Sum of net_revenue over the orders that count for revenue (USD).
+      - name: orders
+        description: Number of orders that count for revenue.
+      - name: aov
+        description: Average order value, revenue divided by orders (USD per order).

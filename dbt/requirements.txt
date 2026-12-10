@@ -1,0 +1,4 @@
+# dbt for Gold on Athena. Dev tooling only; no secrets (AWS credentials come from the environment).
+# dbt-core is pinned to the stable 1.11 line the adapter is released with (pip would pick a beta).
+dbt-core==1.11.17
+dbt-athena-community==1.11.3
