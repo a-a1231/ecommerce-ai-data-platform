@@ -48,6 +48,18 @@ class Stage:
     def glue_job(self) -> str:
         return self.resource("bronze-load")
 
+    @property
+    def silver_bucket(self) -> str:
+        return f"edp-{self.name}-silver-{self.account}"
+
+    @property
+    def silver_database(self) -> str:
+        return f"edp_{self.name}_silver"
+
+    @property
+    def silver_job(self) -> str:
+        return self.resource("silver-load")
+
 
 def _stream(table: str, label: str) -> tuple[str, str]:
     return table, f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/edp-beta-{table}/stream/{label}"

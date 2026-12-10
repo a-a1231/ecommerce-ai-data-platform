@@ -31,9 +31,11 @@ def plain_bucket(
     name: str,
     component: str,
     lifecycle_rules: list[s3.LifecycleRule] | None = None,
+    enforce_ssl: bool = False,
 ) -> s3.Bucket:
     """A bucket exactly like the beta ones: SSE-S3, no public access, owner-enforced, no
-    versioning, no bucket policy, kept when the stack is deleted, never emptied by CDK."""
+    versioning, no bucket policy, kept when the stack is deleted, never emptied by CDK.
+    enforce_ssl=True (new buckets only) adds the bucket policy that denies non-TLS requests."""
     bucket = s3.Bucket(
         scope,
         id,
@@ -41,7 +43,7 @@ def plain_bucket(
         encryption=s3.BucketEncryption.S3_MANAGED,
         block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
         object_ownership=s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
-        enforce_ssl=False,  # True would add a bucket policy that beta does not have
+        enforce_ssl=enforce_ssl,  # True adds a bucket policy, which the beta buckets lack
         versioned=False,
         removal_policy=RemovalPolicy.RETAIN,
         auto_delete_objects=False,

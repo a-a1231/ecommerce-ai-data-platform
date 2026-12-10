@@ -61,6 +61,27 @@ def one(templates, stack, type_) -> dict:
     return next(iter(found.values()))
 
 
+def named(templates, stack, type_, key, value) -> tuple[str, dict]:
+    """The one resource of this type whose property `key` equals value."""
+    found = [
+        (name, res)
+        for name, res in resources(templates, stack, type_).items()
+        if res["Properties"].get(key) == value
+    ]
+    assert len(found) == 1, f"{stack}: expected one {type_} with {key}={value}, got {len(found)}"
+    return found[0]
+
+
+def glue_db(templates, stack, name) -> dict:
+    found = [
+        r
+        for r in resources(templates, stack, "AWS::Glue::Database").values()
+        if r["Properties"]["DatabaseInput"]["Name"] == name
+    ]
+    assert len(found) == 1, name
+    return found[0]["Properties"]
+
+
 def as_dict(tags) -> dict[str, str]:
     if isinstance(tags, dict):
         return tags
@@ -99,11 +120,19 @@ def test_names_carry_the_stage(templates, stage):
         for stack in (ing, lake)
         for r in resources(templates, stack, "AWS::S3::Bucket").values()
     }
-    assert buckets == {f"edp-{n}-landing-{ACCOUNT}", f"edp-{n}-bronze-{ACCOUNT}"}
+    assert buckets == {
+        f"edp-{n}-landing-{ACCOUNT}",
+        f"edp-{n}-bronze-{ACCOUNT}",
+        f"edp-{n}-silver-{ACCOUNT}",
+    }
 
-    db = one(templates, lake, "AWS::Glue::Database")["Properties"]["DatabaseInput"]["Name"]
-    assert db == f"edp_{n}_bronze"
-    assert one(templates, lake, "AWS::Glue::Job")["Properties"]["Name"] == f"edp-{n}-bronze-load"
+    dbs = {
+        r["Properties"]["DatabaseInput"]["Name"]
+        for r in resources(templates, lake, "AWS::Glue::Database").values()
+    }
+    assert dbs == {f"edp_{n}_bronze", f"edp_{n}_silver"}
+    jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
+    assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"}
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -112,10 +141,14 @@ def test_names_carry_the_stage(templates, stage):
         for r in resources(templates, stack, "AWS::IAM::Role").values()
         if "RoleName" in r["Properties"]
     }
-    assert role_names == {f"edp-{n}-ddb-stream-lambda-role", f"edp-{n}-glue-role"}
+    assert role_names == {
+        f"edp-{n}-ddb-stream-lambda-role",
+        f"edp-{n}-glue-role",
+        f"edp-{n}-silver-role",
+    }
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rule = one(templates, orch, "AWS::Events::Rule")["Properties"]["Name"]
-    assert rule == f"edp-{n}-bronze-load-failed"
+    assert rule == f"edp-{n}-load-failed"
 
 
 # ---------- nothing stateful can be deleted by CDK ----------
@@ -204,7 +237,8 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         for name, res in resources(templates, lake, "AWS::IAM::Role").items()
         if "RoleName" in res["Properties"]
     }
-    assert len(ours) == 1 and "Policies" in next(iter(ours.values()))["Properties"]
+    assert len(ours) == 2  # the Bronze role and the Silver role
+    assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
         assert not attached & set(ours), "a separate AWS::IAM::Policy is attached to our role"
@@ -215,9 +249,18 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_no_bucket_policy_because_beta_has_none(templates, stage):
-    for component in COMPONENTS:
+def test_no_bucket_policy_except_silver_tls_because_beta_has_none(templates, stage):
+    """The landing and Bronze buckets exist in beta without a policy. Silver is new: TLS only."""
+    for component in ("ingestion", "orchestration"):
         assert not resources(templates, f"edp-{stage.name}-{component}", "AWS::S3::BucketPolicy")
+    lake = f"edp-{stage.name}-lakehouse"
+    silver_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.silver_bucket)
+    (policy,) = resources(templates, lake, "AWS::S3::BucketPolicy").values()
+    assert policy["Properties"]["Bucket"] == {"Ref": silver_id}
+    (deny,) = policy["Properties"]["PolicyDocument"]["Statement"]
+    assert deny["Effect"] == "Deny"
+    assert deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+    assert deny["Principal"] == {"AWS": "*"}
 
 
 # ---------- tags ----------
@@ -248,8 +291,11 @@ def test_landing_lifecycle_matches_the_config_file(templates, stage):
 
 # ---------- beta matches what exists today ----------
 def test_beta_buckets_match_the_live_settings(templates):
-    for stack in ("edp-beta-ingestion", "edp-beta-lakehouse"):
-        (bucket,) = resources(templates, stack, "AWS::S3::Bucket").values()
+    for stack, name in (
+        ("edp-beta-ingestion", f"edp-beta-landing-{ACCOUNT}"),
+        ("edp-beta-lakehouse", BETA.bronze_bucket),
+    ):
+        _, bucket = named(templates, stack, "AWS::S3::Bucket", "BucketName", name)
         props = bucket["Properties"]
         assert props["BucketEncryption"]["ServerSideEncryptionConfiguration"] == [
             {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}
@@ -265,7 +311,10 @@ def test_beta_buckets_match_the_live_settings(templates):
 
 
 def test_beta_glue_job_matches_the_live_job(templates):
-    props = one(templates, "edp-beta-lakehouse", "AWS::Glue::Job")["Properties"]
+    _, job = named(
+        templates, "edp-beta-lakehouse", "AWS::Glue::Job", "Name", "edp-beta-bronze-load"
+    )
+    props = job["Properties"]
     assert props["Command"] == {
         "Name": "glueetl",
         "PythonVersion": "3",
@@ -286,7 +335,7 @@ def test_beta_glue_job_matches_the_live_job(templates):
 
 
 def test_beta_glue_database_and_role_match(templates):
-    db = one(templates, "edp-beta-lakehouse", "AWS::Glue::Database")["Properties"]
+    db = glue_db(templates, "edp-beta-lakehouse", "edp_beta_bronze")
     assert db["DatabaseInput"]["Description"] == "Bronze layer: raw changes from the 8 sources"
     assert db["DatabaseInput"]["CreateTableDefaultPermissions"] == [
         {
@@ -294,11 +343,9 @@ def test_beta_glue_database_and_role_match(templates):
             "Permissions": ["ALL"],
         }
     ]
-    (glue_role,) = [
-        r
-        for r in resources(templates, "edp-beta-lakehouse", "AWS::IAM::Role").values()
-        if r["Properties"].get("RoleName") == "edp-beta-glue-role"
-    ]
+    _, glue_role = named(
+        templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName", "edp-beta-glue-role"
+    )
     (inline,) = glue_role["Properties"]["Policies"]
     assert inline["PolicyName"] == "edp-beta-glue-s3"
     landing, bronze = inline["PolicyDocument"]["Statement"]
@@ -361,19 +408,127 @@ def test_gamma_and_prod_have_no_event_source_mappings_yet(templates, stage):
     )
 
 
+# ---------- Silver ----------
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_silver_job_matches_the_brief(templates, stage):
+    n = stage.name
+    lake = f"edp-{n}-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", f"edp-{n}-silver-load")
+    props = job["Properties"]
+    assert props["Command"] == {
+        "Name": "glueetl",
+        "PythonVersion": "3",
+        "ScriptLocation": f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_load.py",
+    }
+    _, bronze = named(templates, lake, "AWS::Glue::Job", "Name", f"edp-{n}-bronze-load")
+    for same in ("GlueVersion", "WorkerType", "NumberOfWorkers", "Timeout", "MaxRetries"):
+        assert props[same] == bronze["Properties"][same]
+    assert props["GlueVersion"] == "5.0"
+    assert (props["WorkerType"], props["NumberOfWorkers"]) == ("G.1X", 2)
+    assert (props["Timeout"], props["MaxRetries"]) == (30, 0)
+    assert props["DefaultArguments"] == {
+        "--datalake-formats": "iceberg",
+        "--silver_bucket": f"edp-{n}-silver-{ACCOUNT}",
+        "--stage": n,
+        "--enable-continuous-cloudwatch-log": "true",
+    }
+    assert job["DeletionPolicy"] == "Retain"
+    role_id, _ = named(templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{n}-silver-role")
+    assert props["Role"] == {"Fn::GetAtt": [role_id, "Arn"]}
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_silver_database_and_bucket(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    glue_db(templates, lake, f"edp_{stage.name}_silver")
+    _, bucket = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.silver_bucket)
+    assert bucket["DeletionPolicy"] == "Retain"
+    assert bucket["Properties"]["PublicAccessBlockConfiguration"] == {
+        "BlockPublicAcls": True,
+        "BlockPublicPolicy": True,
+        "IgnorePublicAcls": True,
+        "RestrictPublicBuckets": True,
+    }
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_silver_role_can_do_only_what_the_job_does(templates, stage):
+    n = stage.name
+    _, role = named(
+        templates, f"edp-{n}-lakehouse", "AWS::IAM::Role", "RoleName", f"edp-{n}-silver-role"
+    )
+    props = role["Properties"]
+    assert "ManagedPolicyArns" not in props  # nothing broader than the statements below
+    assert role["DeletionPolicy"] == "Retain"
+    (policy,) = props["Policies"]
+    assert policy["PolicyName"] == f"edp-{n}-silver-glue"
+    bronze_s3, silver_s3, bronze_glue, silver_glue, logs = policy["PolicyDocument"]["Statement"]
+    g = f"arn:aws:glue:us-east-1:{ACCOUNT}"
+
+    assert bronze_s3["Action"] == ["s3:GetObject", "s3:ListBucket"]  # read only
+    assert bronze_s3["Resource"] == [
+        f"arn:aws:s3:::edp-{n}-bronze-{ACCOUNT}",
+        f"arn:aws:s3:::edp-{n}-bronze-{ACCOUNT}/*",
+    ]
+    assert set(silver_s3["Action"]) == {
+        "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket",
+    }
+    assert silver_s3["Resource"] == [
+        f"arn:aws:s3:::edp-{n}-silver-{ACCOUNT}",
+        f"arn:aws:s3:::edp-{n}-silver-{ACCOUNT}/*",
+    ]
+    assert set(bronze_glue["Action"]) == {
+        "glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartitions",
+    }
+    assert bronze_glue["Resource"] == [
+        f"{g}:catalog", f"{g}:database/edp_{n}_bronze", f"{g}:table/edp_{n}_bronze/*",
+    ]
+    assert set(silver_glue["Action"]) == {
+        "glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartitions",
+        "glue:CreateTable", "glue:UpdateTable",
+    }
+    assert silver_glue["Resource"] == [
+        f"{g}:catalog", f"{g}:database/edp_{n}_silver", f"{g}:table/edp_{n}_silver/*",
+    ]
+    assert set(logs["Action"]) == {
+        "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents",
+    }
+    assert logs["Resource"] == f"arn:aws:logs:us-east-1:{ACCOUNT}:log-group:/aws-glue/jobs/*"
+    for st in policy["PolicyDocument"]["Statement"]:
+        assert st["Effect"] == "Allow"
+
+
 # ---------- the job's files, and the alert ----------
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
 def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     deployments = resources(
         templates, f"edp-{stage.name}-lakehouse", "Custom::CDKBucketDeployment"
     ).values()
-    by_prefix = {
-        d["Properties"]["DestinationBucketKeyPrefix"]: d["Properties"] for d in deployments
-    }
-    assert set(by_prefix) == {"_jobs/config/sources/", "_jobs/glue/"}
-    for props in by_prefix.values():
-        assert props["Prune"] is False
-        assert props["RetainOnDelete"] is True
+    props = [d["Properties"] for d in deployments]
+    prefixes = sorted(p["DestinationBucketKeyPrefix"] for p in props)
+    assert prefixes == [
+        "_jobs/config/silver/",
+        "_jobs/config/sources/",
+        "_jobs/glue/",  # the Bronze script
+        "_jobs/glue/",  # the Silver script
+    ]
+    for p in props:
+        assert p["Prune"] is False
+        assert p["RetainOnDelete"] is True
+    lake = f"edp-{stage.name}-lakehouse"
+    silver_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.silver_bucket)
+    bronze_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.bronze_bucket)
+
+    def into(bucket_id):
+        return sorted(
+            p["DestinationBucketKeyPrefix"]
+            for p in props
+            if p["DestinationBucketName"] == {"Ref": bucket_id}
+        )
+
+    to_silver, to_bronze = into(silver_id), into(bronze_id)
+    assert to_silver == ["_jobs/config/silver/", "_jobs/glue/"]
+    assert to_bronze == ["_jobs/config/sources/", "_jobs/glue/"]
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -383,7 +538,10 @@ def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates
     assert rule["EventPattern"] == {
         "source": ["aws.glue"],
         "detail-type": ["Glue Job State Change"],
-        "detail": {"jobName": [f"edp-{stage.name}-bronze-load"], "state": ["FAILED", "TIMEOUT"]},
+        "detail": {
+            "jobName": [f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"],
+            "state": ["FAILED", "TIMEOUT"],
+        },
     }
     (target,) = rule["Targets"]
     assert "Alerts" in target["Arn"]["Ref"]

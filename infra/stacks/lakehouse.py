@@ -1,4 +1,4 @@
-"""LakehouseStack: Bronze bucket, Glue database, the Bronze load job and its role."""
+"""LakehouseStack: Bronze and Silver buckets, Glue databases, the two load jobs and their roles."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from stages import REPO_ROOT, Stage
 
 SCRIPT_PREFIX = "_jobs/glue/"
 CONFIG_PREFIX = "_jobs/config/sources/"
+SILVER_CONFIG_PREFIX = "_jobs/config/silver/"
 
 
 class LakehouseStack(Stack):
@@ -127,4 +128,143 @@ class LakehouseStack(Stack):
             destination_key_prefix=SCRIPT_PREFIX,
             prune=False,
             retain_on_delete=True,  # uploaded files stay if the stack is deleted
+        )
+
+        self._silver(stage)
+
+    def _silver(self, stage: Stage) -> None:
+        """Silver: bucket, database, a role that can do only what the job does, the job, uploads."""
+        silver = plain_bucket(
+            self, "Silver", name=stage.silver_bucket, component="silver", enforce_ssl=True
+        )
+        database = glue.CfnDatabase(
+            self,
+            "SilverDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=stage.silver_database,
+                description="Silver layer: current, cleaned rows per key",
+            ),
+        )
+
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        bronze_db, silver_db = stage.bronze_database, stage.silver_database
+        role = iam.Role(
+            self,
+            "SilverRole",
+            role_name=stage.resource("silver-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("silver-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read Bronze files
+                            actions=["s3:GetObject", "s3:ListBucket"],
+                            resources=[
+                                f"arn:aws:s3:::{stage.bronze_bucket}",
+                                f"arn:aws:s3:::{stage.bronze_bucket}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Silver files, the job script and its configs
+                            actions=[
+                                "s3:GetObject",
+                                "s3:PutObject",
+                                "s3:DeleteObject",
+                                "s3:ListBucket",
+                            ],
+                            resources=[
+                                f"arn:aws:s3:::{stage.silver_bucket}",
+                                f"arn:aws:s3:::{stage.silver_bucket}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # read Bronze tables
+                            actions=[
+                                "glue:GetDatabase",
+                                "glue:GetTable",
+                                "glue:GetTables",
+                                "glue:GetPartitions",
+                            ],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{bronze_db}",
+                                f"{glue_arn}:table/{bronze_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # create, update and read Silver tables
+                            actions=[
+                                "glue:GetDatabase",
+                                "glue:GetTable",
+                                "glue:GetTables",
+                                "glue:GetPartitions",
+                                "glue:CreateTable",
+                                "glue:UpdateTable",
+                            ],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{silver_db}",
+                                f"{glue_arn}:table/{silver_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=[
+                                "logs:CreateLogGroup",
+                                "logs:CreateLogStream",
+                                "logs:PutLogEvents",
+                            ],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "silver")
+
+        job = glue.CfnJob(
+            self,
+            "SilverLoad",
+            name=stage.silver_job,
+            role=role.role_arn,
+            glue_version="5.0",
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl",
+                python_version="3",
+                script_location=f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}silver_load.py",
+            ),
+            worker_type="G.1X",
+            number_of_workers=2,
+            timeout=30,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--datalake-formats": "iceberg",
+                "--silver_bucket": stage.silver_bucket,
+                "--stage": stage.name,
+                "--enable-continuous-cloudwatch-log": "true",
+            },
+        )
+        tag_component(job, "silver")
+
+        retain(database, role, job)
+
+        s3deploy.BucketDeployment(
+            self,
+            "SilverConfigs",
+            sources=[s3deploy.Source.asset(str(REPO_ROOT / "config" / "silver"))],
+            destination_bucket=silver,
+            destination_key_prefix=SILVER_CONFIG_PREFIX,
+            prune=False,
+            retain_on_delete=True,
+        )
+        s3deploy.BucketDeployment(
+            self,
+            "SilverGlueScript",
+            sources=[
+                s3deploy.Source.asset(str(REPO_ROOT / "glue"), exclude=["*", "!silver_load.py"])
+            ],
+            destination_bucket=silver,
+            destination_key_prefix=SCRIPT_PREFIX,
+            prune=False,
+            retain_on_delete=True,
         )

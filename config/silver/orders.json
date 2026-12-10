@@ -1,0 +1,81 @@
+{
+  "table": "orders",
+  "bronze_table": "orders",
+  "keys": [
+    "order_id"
+  ],
+  "columns": [
+    {
+      "name": "order_id",
+      "type": "bigint"
+    },
+    {
+      "name": "customer_id",
+      "type": "string"
+    },
+    {
+      "name": "order_ts",
+      "type": "timestamp"
+    },
+    {
+      "name": "total_amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "discount_amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "tax_amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "shipping_amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "is_test",
+      "type": "boolean"
+    },
+    {
+      "name": "ord_sts_cd",
+      "type": "string"
+    },
+    {
+      "name": "ord_chan_cd",
+      "type": "string"
+    },
+    {
+      "name": "ord_ref_2",
+      "type": "string"
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamp"
+    }
+  ],
+  "partition": "order_ts",
+  "renames": {
+    "ord_sts_cd": "status"
+  },
+  "status_map": {
+    "ord_sts_cd": {
+      "O": "open",
+      "C": "complete",
+      "X": "cancelled",
+      "R": "refunded"
+    }
+  },
+  "constants": {
+    "currency": "USD"
+  },
+  "validity": {
+    "non_negative": [
+      "total_amount",
+      "discount_amount",
+      "tax_amount",
+      "shipping_amount"
+    ],
+    "accepted": {}
+  }
+}

@@ -1,0 +1,346 @@
+"""Bronze -> Silver: one generic Glue job, driven by config/silver/<table>.json.
+
+    --table orders|order_items|payments|order_status  --stage beta  --as_of 2026-12-09
+
+Steps (each one is a small function that takes and returns DataFrames, so they run locally):
+read_window -> split_rejects -> drop_retry_duplicates -> latest_per_key -> clean -> MERGE.
+The logic is Spark SQL; Python only builds the SQL text from the config and wires the steps.
+Nothing at import time touches Spark, AWS or Glue.
+"""
+
+import argparse
+import json
+import sys
+from datetime import UTC, date, datetime, timedelta
+
+ACCOUNT = "496744632397"
+WINDOW_DAYS = 30
+VIEW = "_silver_in"  # temp view name each step registers its input under
+
+# Columns every Silver table gets besides the business columns (and the constants from the config).
+META_COLUMNS = (
+    ("_change_ts", "timestamp"),
+    ("_batch_id", "string"),
+    ("_is_valid", "boolean"),
+    ("_dq_reason", "string"),
+)
+RUNS_DDL = (
+    "table_name string, as_of date, run_time timestamp, rows_read bigint, "
+    "duplicates_dropped bigint, rejects bigint, flagged bigint, rows_in_silver bigint, "
+    "status string"
+)
+REJECTS_DDL = "table_name string, reason string, raw_row string, run_time timestamp"
+
+
+# --- config ---------------------------------------------------------------
+def parse_config(text):
+    """Read and check one config/silver/<table>.json."""
+    cfg = json.loads(text)
+    names = {c["name"] for c in cfg["columns"]}
+    for need in ("table", "bronze_table", "keys", "columns"):
+        if need not in cfg:
+            raise ValueError(f"silver config is missing '{need}'")
+    for key in cfg["keys"]:
+        if key not in names:
+            raise ValueError(f"key {key} is not in columns")
+    for key in ("renames", "status_map", "constants", "validity"):
+        cfg.setdefault(key, {})
+    cfg["validity"].setdefault("non_negative", [])
+    cfg["validity"].setdefault("accepted", {})
+    cfg.setdefault("partition", None)
+    return cfg
+
+
+def target_name(cfg, source):
+    return cfg["renames"].get(source, source)
+
+
+def key_types(cfg):
+    types = {c["name"]: c["type"] for c in cfg["columns"]}
+    return [(k, types[k]) for k in cfg["keys"]]
+
+
+def _lit(text):
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def _ts(value):
+    return f"TIMESTAMP '{value:%Y-%m-%d %H:%M:%S}'"
+
+
+def _run_sql(df, template):
+    """Register df as the input view and run template (which reads FROM {v})."""
+    df.createOrReplaceTempView(VIEW)
+    return df.sparkSession.sql(template.format(v=VIEW))
+
+
+# --- step 1: the read window ----------------------------------------------
+def read_window(bronze, last_run_ts, as_of):
+    """New since the last successful run, plus every change in the 30 days before as_of.
+
+    last_run_ts None (first run) reads all of Bronze.
+    """
+    if last_run_ts is None:
+        return bronze
+    start = datetime(as_of.year, as_of.month, as_of.day) - timedelta(days=WINDOW_DAYS)
+    end = datetime(as_of.year, as_of.month, as_of.day)
+    cond = (
+        f"_ingested_at > {_ts(last_run_ts)} "
+        f"OR (_change_ts >= {_ts(start)} AND _change_ts < {_ts(end)})"
+    )
+    return _run_sql(bronze, f"SELECT * FROM {{v}} WHERE {cond}")
+
+
+# --- step 2: rows without a usable key ------------------------------------
+def split_rejects(df, cfg, run_time):
+    """Return (good rows, rejects). A key that is null or will not cast to its type is a reject."""
+    checks = [(k, f"try_cast({k} AS {t}) IS NULL") for k, t in key_types(cfg)]
+    bad = " OR ".join(c for _, c in checks)
+    reason = ", ".join(f"CASE WHEN {c} THEN {_lit('missing or invalid key ' + k)} END"
+                       for k, c in checks)
+    good = _run_sql(df, f"SELECT * FROM {{v}} WHERE NOT ({bad})")
+    rejects = _run_sql(
+        df,
+        f"SELECT {_lit(cfg['table'])} AS table_name, concat_ws('; ', {reason}) AS reason, "
+        f"to_json(struct(*)) AS raw_row, CAST({_ts(run_time)} AS timestamp) AS run_time "
+        f"FROM {{v}} WHERE {bad}",
+    )
+    return good, rejects
+
+
+# --- step 3: retry duplicates ---------------------------------------------
+def drop_retry_duplicates(df, cfg):
+    """Same key + same _seq is one change: keep the first ingested. NULL _seq is never a dup."""
+    keys = ", ".join(cfg["keys"])
+    out = _run_sql(
+        df,
+        f"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys}, _seq "
+        f"ORDER BY _ingested_at ASC, _batch_id ASC) AS _rn FROM {{v}}) "
+        f"WHERE _seq IS NULL OR _rn = 1",
+    )
+    return out.drop("_rn")
+
+
+# --- step 4: latest version per key ---------------------------------------
+def latest_per_key(df, cfg):
+    """One row per key. _seq is digits of different lengths, so compare length first."""
+    keys = ", ".join(cfg["keys"])
+    out = _run_sql(
+        df,
+        f"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} "
+        f"ORDER BY _change_ts DESC, length(_seq) DESC NULLS LAST, _seq DESC NULLS LAST, "
+        f"_ingested_at DESC, _batch_id DESC) AS _rn FROM {{v}}) WHERE _rn = 1",
+    )
+    return out.drop("_rn")
+
+
+# --- step 5: clean --------------------------------------------------------
+def _base(col, df_types):
+    """The source column, with blank text read as NULL."""
+    n = col["name"]
+    if df_types.get(n) == "string" and col["type"] != "string":
+        return f"NULLIF(trim({n}), '')"
+    return n
+
+
+def _value(col, cfg, df_types):
+    n, t = col["name"], col["type"]
+    base = _base(col, df_types)
+    codes = cfg["status_map"].get(n)
+    if codes:
+        whens = " ".join(f"WHEN {base} = {_lit(c)} THEN {_lit(v)}" for c, v in codes.items())
+        return f"CASE {whens} END"
+    if t == "boolean":
+        return (f"CASE lower(trim(CAST({n} AS string))) "
+                f"WHEN 'true' THEN true WHEN 'false' THEN false END")
+    if t == "string":
+        return f"CAST({n} AS string)"
+    return f"try_cast({base} AS {t})"
+
+
+def _problems(col, cfg, df_types):
+    """CASE expressions that give a reason text when this column's value is bad, else NULL."""
+    n, t = col["name"], col["type"]
+    target = target_name(cfg, n)
+    val = _value(col, cfg, df_types)
+    out = []
+    shown = f"CAST({n} AS string)"
+    if n in cfg["status_map"]:
+        out.append(f"CASE WHEN {n} IS NOT NULL AND ({val}) IS NULL "
+                   f"THEN concat({_lit('unknown ' + target + ' code ')}, {shown}) END")
+    elif t == "boolean":
+        out.append(f"CASE WHEN {n} IS NOT NULL AND ({val}) IS NULL "
+                   f"THEN concat({_lit(target + ' is not true or false: ')}, {shown}) END")
+    elif t == "string":
+        accepted = cfg["validity"]["accepted"].get(target)
+        if accepted:
+            listed = ", ".join(_lit(a) for a in accepted)
+            out.append(f"CASE WHEN {n} IS NOT NULL AND {n} NOT IN ({listed}) "
+                       f"THEN concat({_lit('unknown ' + target + ' value ')}, {shown}) END")
+    else:
+        out.append(f"CASE WHEN {_base(col, df_types)} IS NOT NULL AND ({val}) IS NULL "
+                   f"THEN {_lit('unparseable ' + target)} END")
+    if target in cfg["validity"]["non_negative"]:
+        out.append(f"CASE WHEN ({val}) < 0 THEN {_lit('negative ' + target)} END")
+    return out
+
+
+def clean(df, cfg):
+    """Typed Silver columns, currency, _is_valid, _dq_reason. Bad values are flagged, kept."""
+    df_types = dict(df.dtypes)
+    values = [f"{_value(c, cfg, df_types)} AS {target_name(cfg, c['name'])}"
+              for c in cfg["columns"]]
+    consts = [f"{_lit(v)} AS {k}" for k, v in cfg["constants"].items()]
+    problems = [p for c in cfg["columns"] for p in _problems(c, cfg, df_types)]
+    reason = "NULLIF(concat_ws('; ', " + ", ".join(problems) + "), '')" if problems else "NULL"
+    inner = _run_sql(
+        df,
+        f"SELECT {', '.join(values + consts)}, _change_ts, _batch_id, _op, "
+        f"CAST({reason} AS string) AS _dq_reason FROM {{v}}",
+    )
+    final = (
+        [target_name(cfg, c["name"]) for c in cfg["columns"]]
+        + list(cfg["constants"])
+        + ["_change_ts", "_batch_id"]
+    )
+    return _run_sql(
+        inner,
+        f"SELECT {', '.join(final)}, _dq_reason IS NULL AS _is_valid, _dq_reason, _op "
+        f"FROM {{v}}",
+    )
+
+
+# --- step 6: tables --------------------------------------------------------
+def silver_columns(cfg):
+    """(name, type) of every column in the Silver table, in order."""
+    cols = [(target_name(cfg, c["name"]), c["type"]) for c in cfg["columns"]]
+    cols += [(k, "string") for k in cfg["constants"]]
+    return cols + list(META_COLUMNS)
+
+
+def table_ddl(cfg, db, location):
+    cols = ", ".join(f"{n} {t}" for n, t in silver_columns(cfg))
+    part = f" PARTITIONED BY (days({cfg['partition']}))" if cfg["partition"] else ""
+    return (
+        f"CREATE TABLE IF NOT EXISTS {db}.{cfg['table']} ({cols}) USING iceberg{part} "
+        f"LOCATION {_lit(location)}"
+    )
+
+
+def ensure_tables(spark, cfg, db, bucket):
+    spark.sql(table_ddl(cfg, db, f"s3://{bucket}/{cfg['table']}/"))
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {db}._rejects ({REJECTS_DDL}) USING iceberg")
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {db}._silver_runs ({RUNS_DDL}) USING iceberg")
+
+
+def table_exists(spark, db, table):
+    return spark.sql(f"SHOW TABLES IN {db} LIKE '{table}'").count() > 0
+
+
+# --- step 7: MERGE ---------------------------------------------------------
+def merge_sql(cfg, db, source_view):
+    on = " AND ".join(f"t.{k} = s.{k}" for k in cfg["keys"])
+    return (
+        f"MERGE INTO {db}.{cfg['table']} t USING {source_view} s ON {on} "
+        f"WHEN MATCHED AND s._op = 'D' THEN DELETE "
+        f"WHEN MATCHED AND s._op <> 'D' THEN UPDATE SET * "
+        f"WHEN NOT MATCHED AND s._op <> 'D' THEN INSERT *"
+    )
+
+
+def merge(spark, cleaned, cfg, db):
+    cleaned.createOrReplaceTempView("_silver_merge_src")
+    spark.sql(merge_sql(cfg, db, "_silver_merge_src"))
+
+
+# --- step 8: the run log ---------------------------------------------------
+def run_row(cfg, as_of, run_time, counts, status):
+    return (cfg["table"], as_of, run_time, counts.get("rows_read", 0),
+            counts.get("duplicates_dropped", 0), counts.get("rejects", 0),
+            counts.get("flagged", 0), counts.get("rows_in_silver", 0), status)
+
+
+def record_run(spark, db, row):
+    spark.createDataFrame([row], RUNS_DDL).writeTo(f"{db}._silver_runs").append()
+
+
+def last_success(spark, db, table):
+    if not table_exists(spark, db, "_silver_runs"):
+        return None
+    row = spark.sql(
+        f"SELECT max(run_time) AS t FROM {db}._silver_runs "
+        f"WHERE table_name = {_lit(table)} AND status = 'success'"
+    ).first()
+    return row.t if row else None
+
+
+# --- the job ----------------------------------------------------------------
+def parse_args(argv):
+    parser = argparse.ArgumentParser()
+    tables = ["orders", "order_items", "payments", "order_status"]
+    parser.add_argument("--table", required=True, choices=tables)
+    parser.add_argument("--stage", default="beta", choices=["beta", "gamma", "prod"])
+    parser.add_argument("--as_of", type=date.fromisoformat, default=None)
+    parser.add_argument("--silver_bucket", default=None)
+    args, _ = parser.parse_known_args(argv)  # Glue adds its own arguments
+    args.as_of = args.as_of or datetime.now(UTC).date()
+    args.silver_bucket = args.silver_bucket or f"edp-{args.stage}-silver-{ACCOUNT}"
+    return args
+
+
+def load_config(table, bucket):
+    import boto3
+
+    obj = boto3.client("s3").get_object(Bucket=bucket, Key=f"_jobs/config/silver/{table}.json")
+    return parse_config(obj["Body"].read().decode())
+
+
+def build_session(bucket):
+    from pyspark.sql import SparkSession
+
+    return (SparkSession.builder
+        .config("spark.sql.extensions",
+                "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+        .config("spark.sql.catalog.glue", "org.apache.iceberg.spark.SparkCatalog")
+        .config("spark.sql.catalog.glue.catalog-impl", "org.apache.iceberg.aws.glue.GlueCatalog")
+        .config("spark.sql.catalog.glue.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+        .config("spark.sql.catalog.glue.warehouse", f"s3://{bucket}/warehouse/")
+        .config("spark.sql.session.timeZone", "UTC")
+        .getOrCreate())
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    cfg = load_config(args.table, args.silver_bucket)
+    spark = build_session(args.silver_bucket)
+    db = f"glue.edp_{args.stage}_silver"
+    bronze = f"glue.edp_{args.stage}_bronze.{cfg['bronze_table']}"
+    run_time = datetime.now(UTC).replace(microsecond=0)
+    counts = {}
+    status = "failed"
+    try:
+        first_run = not table_exists(spark, db, cfg["table"])
+        ensure_tables(spark, cfg, db, args.silver_bucket)
+        last = None if first_run else last_success(spark, db, cfg["table"])
+        raw = read_window(spark.table(bronze), last, args.as_of).cache()
+        counts["rows_read"] = raw.count()
+        good, rejects = split_rejects(raw, cfg, run_time)
+        counts["rejects"] = rejects.count()
+        if counts["rejects"]:
+            rejects.writeTo(f"{db}._rejects").append()
+        keyed = good.cache()
+        deduped = drop_retry_duplicates(keyed, cfg)
+        latest = latest_per_key(deduped, cfg)
+        cleaned = clean(latest, cfg).cache()
+        counts["duplicates_dropped"] = keyed.count() - deduped.count()
+        counts["flagged"] = cleaned.where("NOT _is_valid").count()
+        merge(spark, cleaned, cfg, db)
+        counts["rows_in_silver"] = spark.table(f"{db}.{cfg['table']}").count()
+        status = "success"
+        print(f"{cfg['table']}: {counts}")
+    finally:
+        record_run(spark, db, run_row(cfg, args.as_of, run_time, counts, status))
+
+
+if __name__ == "__main__":
+    main()

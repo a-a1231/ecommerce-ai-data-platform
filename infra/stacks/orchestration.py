@@ -1,4 +1,5 @@
-"""OrchestrationStack: an SNS topic for alerts, and a rule that sends it every Bronze job failure.
+"""OrchestrationStack: an SNS topic for alerts, and a rule that sends it every Bronze or Silver
+job failure.
 
 A plain CloudWatch metric alarm would need --enable-metrics on the job and still miss a script
 that crashes before Spark starts. The Glue job state-change event covers every failure.
@@ -26,13 +27,16 @@ class OrchestrationStack(Stack):
 
         rule = events.Rule(
             self,
-            "BronzeLoadFailed",
-            rule_name=stage.resource("bronze-load-failed"),
-            description=f"{stage.glue_job} failed or timed out",
+            "LoadFailed",
+            rule_name=stage.resource("load-failed"),
+            description=f"{stage.glue_job} or {stage.silver_job} failed or timed out",
             event_pattern=events.EventPattern(
                 source=["aws.glue"],
                 detail_type=["Glue Job State Change"],
-                detail={"jobName": [stage.glue_job], "state": ["FAILED", "TIMEOUT"]},
+                detail={
+                    "jobName": [stage.glue_job, stage.silver_job],
+                    "state": ["FAILED", "TIMEOUT"],
+                },
             ),
         )
         rule.add_target(targets.SnsTopic(topic))
