@@ -86,6 +86,7 @@ def test_a_failed_check_logs_the_run_as_failed_and_stops_spark(silver, monkeypat
     frame.count.return_value = 0
     frame.cache.return_value = frame
     monkeypatch.setattr(silver, "load_config", lambda *a: cfg)
+    monkeypatch.setattr(silver, "available_tables", lambda _bucket: [cfg["table"]])
     monkeypatch.setattr(silver, "build_session", lambda bucket: session)
     monkeypatch.setattr(silver, "table_exists", lambda *a: False)
     monkeypatch.setattr(silver, "ensure_tables", lambda *a: None)
