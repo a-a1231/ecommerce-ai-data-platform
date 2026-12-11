@@ -33,7 +33,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       # pyspark 3.5.4 = the Spark version in Glue 5.0. In CI a skipped Spark test fails (tests/conftest.py).
-      - run: pip install -e ".[dev]" "pyspark==3.5.4"
+      - run: pip install -e ".[dev]" "pyspark==3.5.4" "pandas==2.2.3"
+      # Deequ for the Silver checks: the vendored wheel and jars, as the Glue job gets them.
+      - run: (cd vendor && sha256sum -c SHA256SUMS) && pip install --no-deps vendor/python/*.whl
       - run: pytest -q -rs
 
   dag-check:

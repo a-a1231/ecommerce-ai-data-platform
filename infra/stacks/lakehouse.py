@@ -16,6 +16,11 @@ SCRIPT_PREFIX = "_jobs/glue/"
 CONFIG_PREFIX = "_jobs/config/sources/"
 SILVER_CONFIG_PREFIX = "_jobs/config/silver/"
 DQ_CONFIG_PREFIX = "_jobs/config/dq/"
+# Deequ for the Silver job: vendored files with their sha256 in vendor/SHA256SUMS.
+JAR_PREFIX = "_jobs/jars/"
+PYTHON_PREFIX = "_jobs/python/"
+DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
+PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
 
 
 class LakehouseStack(Stack):
@@ -306,6 +311,14 @@ class LakehouseStack(Stack):
                 "--silver_bucket": stage.silver_bucket,
                 "--stage": stage.name,
                 "--enable-continuous-cloudwatch-log": "true",
+                "--extra-py-files": f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}silver_dq.py",
+                "--extra-jars": ",".join(
+                    f"s3://{stage.silver_bucket}/{JAR_PREFIX}{jar}" for jar in DEEQU_JARS
+                ),
+                # From our bucket, not PyPI, so a job start depends on no outside service.
+                "--additional-python-modules": (
+                    f"s3://{stage.silver_bucket}/{PYTHON_PREFIX}{PYDEEQU_WHEEL}"
+                ),
             },
         )
         tag_component(job, "silver")
@@ -325,10 +338,25 @@ class LakehouseStack(Stack):
             self,
             "SilverGlueScript",
             sources=[
-                s3deploy.Source.asset(str(REPO_ROOT / "glue"), exclude=["*", "!silver_load.py"])
+                s3deploy.Source.asset(
+                    str(REPO_ROOT / "glue"), exclude=["*", "!silver_load.py", "!silver_dq.py"]
+                )
             ],
             destination_bucket=silver,
             destination_key_prefix=SCRIPT_PREFIX,
             prune=False,
             retain_on_delete=True,
         )
+        for id_, folder, prefix in (
+            ("SilverDeequJars", "jars", JAR_PREFIX),
+            ("SilverPythonWheels", "python", PYTHON_PREFIX),
+        ):
+            s3deploy.BucketDeployment(
+                self,
+                id_,
+                sources=[s3deploy.Source.asset(str(REPO_ROOT / "vendor" / folder))],
+                destination_bucket=silver,
+                destination_key_prefix=prefix,
+                prune=False,
+                retain_on_delete=True,
+            )

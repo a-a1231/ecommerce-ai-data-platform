@@ -472,6 +472,14 @@ def test_silver_job_matches_the_brief(templates, stage):
         "--silver_bucket": f"edp-{n}-silver-{ACCOUNT}",
         "--stage": n,
         "--enable-continuous-cloudwatch-log": "true",
+        "--extra-py-files": f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_dq.py",
+        "--extra-jars": (
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/jars/deequ-2.0.21-spark-3.5.jar,"
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/jars/dqdl-1.0.0.jar"
+        ),
+        "--additional-python-modules": (
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/python/pydeequ-1.7.0-py3-none-any.whl"
+        ),
     }
     assert job["DeletionPolicy"] == "Retain"
     role_id, _ = named(templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{n}-silver-role")
@@ -609,7 +617,9 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
         "_jobs/config/silver/",  # the Bronze job's copy, for its column check
         "_jobs/config/sources/",
         "_jobs/glue/",  # the Bronze script and bronze_dq.py
-        "_jobs/glue/",  # the Silver script
+        "_jobs/glue/",  # the Silver script and silver_dq.py
+        "_jobs/jars/",  # Deequ for the Silver job
+        "_jobs/python/",  # the pydeequ wheel
     ]
     for p in props:
         assert p["Prune"] is False
@@ -626,7 +636,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
         )
 
     to_silver, to_bronze = into(silver_id), into(bronze_id)
-    assert to_silver == ["_jobs/config/silver/", "_jobs/glue/"]
+    assert to_silver == ["_jobs/config/silver/", "_jobs/glue/", "_jobs/jars/", "_jobs/python/"]
     assert to_bronze == [
         "_jobs/config/dq/",
         "_jobs/config/silver/",

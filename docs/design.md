@@ -60,6 +60,8 @@ AI layer on Gold and the catalog: **Nova** enrichment → Glue Data Catalog; **T
 
 At Bronze (rules in docs/dq-rules.md): rule 7 (batch not empty) runs in Glue Data Quality; rule 6 (columns) is a per-file check in plain Python, because Glue DQ judges a DataFrame, not each file's schema; rule 12 (freshness) comes from the load log.
 
+At Silver: Deequ runs in the Silver job (glue/silver_dq.py, rules in each config/silver/<table>.json). The cleaned batch is checked before the MERGE, then the table (unique key, rows per business day). Results go to `edp_<stage>_silver._dq_results`, metrics to `_dq_metrics/` in the Silver bucket. The jars and the PyDeequ wheel are vendored in `vendor/` with checksums.
+
 Warnings publish and alert. Each of the 5 injected problems must be caught at the right layer.
 
 ## 7. Data model

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +10,14 @@ from generator.config import SCALES, BadSwitch, GeneratorConfig
 from generator.simulate import simulate
 
 Run = dict[str, list[ChangeSet]]  # table -> one ChangeSet per day
+
+# The Deequ jars must be on the JVM's classpath when it starts, and the first Spark test of the
+# run starts it, so this is set here and not in the Deequ tests.
+_JARS = sorted(str(p) for p in (Path(__file__).resolve().parents[1] / "vendor/jars").glob("*.jar"))
+if _JARS:
+    os.environ.setdefault(
+        "PYSPARK_SUBMIT_ARGS", f"--driver-class-path {os.pathsep.join(_JARS)} pyspark-shell"
+    )
 
 
 def collect(cfg: GeneratorConfig) -> Run:
@@ -62,10 +71,11 @@ def no_network(monkeypatch):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """In CI, a test skipped because PySpark is missing is a failure, not a quiet skip."""
+    """In CI, a test skipped because PySpark or PyDeequ is missing is a failure."""
     outcome = yield
     report = outcome.get_result()
     in_ci = os.environ.get("CI") == "true"
-    if in_ci and report.skipped and "pyspark" in str(report.longrepr).lower():
+    why = str(report.longrepr).lower()
+    if in_ci and report.skipped and ("pyspark" in why or "pydeequ" in why):
         report.outcome = "failed"
-        report.longrepr = f"PySpark is missing in CI, so this test did not run: {report.longrepr}"
+        report.longrepr = f"Spark package missing in CI, test did not run: {report.longrepr}"

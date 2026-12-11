@@ -30,13 +30,16 @@ WORKDIR /app
 FROM base AS test
 COPY docker/spark/requirements-test.txt /tmp/requirements-test.txt
 RUN pip install -r /tmp/requirements-test.txt && rm /tmp/requirements-test.txt
+# Deequ, the same files the Silver job uses; the build fails if a checksum differs.
+COPY vendor/ vendor/
+RUN cd vendor && sha256sum -c SHA256SUMS && pip install --no-deps python/*.whl
 COPY --chown=app:app pyproject.toml ./
 COPY --chown=app:app glue/ glue/
 COPY --chown=app:app config/ config/
 COPY --chown=app:app generator/ generator/
 COPY --chown=app:app tests/ tests/
 USER app
-CMD ["pytest", "-q", "-rs", "-p", "no:cacheprovider", "tests/test_standard_columns.py"]
+CMD ["pytest", "-q", "-rs", "-p", "no:cacheprovider", "tests/test_standard_columns.py", "tests/test_silver_dq.py"]
 
 
 # Last stage, so a plain `docker build` makes the runtime image.
