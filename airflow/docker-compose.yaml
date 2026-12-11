@@ -13,6 +13,7 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
       EDP_CONFIG_DIR: /opt/airflow/edp_config
+      EDP_SILVER_CONFIG_DIR: /opt/airflow/edp_silver_config
       EDP_STAGE: ${EDP_STAGE:-beta}
       AWS_DEFAULT_REGION: us-east-1
       AWS_REGION: us-east-1
@@ -21,6 +22,7 @@ services:
       - ./dags:/opt/airflow/dags:ro
       - ./pools.json:/opt/airflow/pools.json:ro
       - ../config/sources:/opt/airflow/edp_config:ro
+      - ../config/silver:/opt/airflow/edp_silver_config:ro
       - ../dbt:/opt/airflow/dbt:ro
       - ../glue:/opt/airflow/edp_lib:ro
       - ./.env.aws-credentials:/opt/airflow/.aws-credentials:ro

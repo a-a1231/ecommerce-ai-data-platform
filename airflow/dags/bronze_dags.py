@@ -5,6 +5,8 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from edp_silver_config import bronze_sources
+
 from airflow import DAG
 from airflow.datasets import Dataset
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
@@ -14,9 +16,9 @@ CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
 SCHEDULES = {"nightly": "0 5 * * *", "every_15_min": "*/15 * * * *"}
 STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
 JOB_NAME = f"edp-{STAGE}-bronze-load"
-# Sources the silver_gold DAG waits for. Their load task announces fresh Bronze data with a Dataset;
-# silver_gold_dag.py builds the same URIs (ci/check_dags.py checks that the two match).
-SILVER_SOURCES = ("orders", "payments", "order_status")
+# Sources the silver_gold DAG waits for (from config/silver/*.json). Their load task announces fresh
+# Bronze data with a Dataset; silver_gold_dag.py builds the same URIs from the same helper.
+SILVER_SOURCES = bronze_sources()
 
 
 def bronze_dataset(source):

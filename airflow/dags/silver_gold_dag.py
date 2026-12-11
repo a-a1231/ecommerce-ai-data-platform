@@ -1,11 +1,13 @@
 """silver_gold: Bronze -> Silver (four Glue loads, in order) -> Gold (dbt build).
 
-Runs when the Bronze loads of orders, payments and order_status have all produced fresh data
-(Datasets, not a clock). Fail closed: every task keeps the default trigger rule (all_success), so a
+The Silver tables and the Bronze sources come from config/silver/*.json (sorted). Runs when every
+one of those Bronze loads has produced fresh data (Datasets, not a clock). Fail closed: every task keeps the default trigger rule (all_success), so a
 failed task skips everything after it; a failed dbt test fails dbt_build, which alerts.
 """
 import os
 from datetime import datetime, timedelta
+
+from edp_silver_config import bronze_sources, silver_tables
 
 from airflow.datasets import Dataset
 from airflow.operators.bash import BashOperator
@@ -16,10 +18,8 @@ from airflow import DAG
 STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
 JOB_NAME = f"edp-{STAGE}-silver-load"
 # Same URIs as the outlets in bronze_dags.py.
-BRONZE_DATASETS = [
-    Dataset(f"edp://{STAGE}/bronze/{source}") for source in ("orders", "payments", "order_status")
-]
-SILVER_TABLES = ("orders", "order_items", "payments", "order_status")  # load in this order
+BRONZE_DATASETS = [Dataset(f"edp://{STAGE}/bronze/{source}") for source in bronze_sources()]
+SILVER_TABLES = silver_tables()  # sorted; the loads run one after the other
 # dbt has its own virtualenv (built in airflow/Dockerfile), never Airflow's own Python
 DBT = "/home/airflow/dbt-venv/bin/dbt"
 DBT_DIR = "/opt/airflow/dbt"

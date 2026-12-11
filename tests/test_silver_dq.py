@@ -65,6 +65,8 @@ def test_volume_bands_are_the_agreed_ones(silver):  # noqa: F811
         "order_items": (2300, 3500, 6000),
         "payments": (1000, 1500, 2600),
         "order_status": (1000, 1500, 2500),
+        # dimension: no low-volume check (0 never fires), a bulk-change guard only
+        "products": (0, 0, 25),
     }
 
 

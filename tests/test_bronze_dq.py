@@ -87,6 +87,7 @@ def test_required_columns_are_rule_2():
         "order_items": ["order_id", "product_id", "quantity", "unit_price"],
         "payments": ["order_id", "amount", "payment_status", "payment_ts"],
         "order_status": ["status"],
+        "products": ["name", "category", "price"],
     }
 
 
