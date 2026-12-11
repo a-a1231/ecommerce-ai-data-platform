@@ -65,6 +65,8 @@ def test_volume_bands_are_the_agreed_ones(silver):  # noqa: F811
         "order_items": (2300, 3500, 6000),
         "payments": (1000, 1500, 2600),
         "order_status": (1000, 1500, 2500),
+        # dimension: no low-volume check (0 never fires), a bulk-change guard only
+        "products": (0, 0, 25),
     }
 
 
@@ -84,6 +86,7 @@ def test_a_failed_check_logs_the_run_as_failed_and_stops_spark(silver, monkeypat
     frame.count.return_value = 0
     frame.cache.return_value = frame
     monkeypatch.setattr(silver, "load_config", lambda *a: cfg)
+    monkeypatch.setattr(silver, "available_tables", lambda _bucket: [cfg["table"]])
     monkeypatch.setattr(silver, "build_session", lambda bucket: session)
     monkeypatch.setattr(silver, "table_exists", lambda *a: False)
     monkeypatch.setattr(silver, "ensure_tables", lambda *a: None)

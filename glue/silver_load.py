@@ -1,6 +1,6 @@
 """Bronze -> Silver: one generic Glue job, driven by config/silver/<table>.json.
 
-    --table orders|order_items|payments|order_status  --stage beta  --as_of 2026-12-09
+    --table <any table with a config/silver/<table>.json>  --stage beta  --as_of 2026-12-09
 
 Steps (each one is a small function that takes and returns DataFrames, so they run locally):
 read_window -> split_rejects -> drop_retry_duplicates -> latest_per_key -> clean ->
@@ -330,8 +330,8 @@ def last_success(spark, db, table):
 # --- the job ----------------------------------------------------------------
 def parse_args(argv):
     parser = argparse.ArgumentParser()
-    tables = ["orders", "order_items", "payments", "order_status"]
-    parser.add_argument("--table", required=True, choices=tables)
+    # The allowed tables are the config files (checked in main by check_table), not a list here.
+    parser.add_argument("--table", required=True)
     parser.add_argument("--stage", default="beta", choices=["beta", "gamma", "prod"])
     parser.add_argument("--as_of", type=date.fromisoformat, default=None)
     parser.add_argument("--silver_bucket", default=None)
@@ -342,6 +342,27 @@ def parse_args(argv):
     args.dq_metrics = (args.dq_metrics == "true" if args.dq_metrics else args.stage == "beta")
     args.silver_bucket = args.silver_bucket or f"edp-{args.stage}-silver-{ACCOUNT}"
     return args
+
+
+def available_tables(bucket):
+    """Every table that has a config file in the job's config folder."""
+    import boto3
+
+    prefix = "_jobs/config/silver/"
+    found = []
+    for page in boto3.client("s3").get_paginator("list_objects_v2").paginate(
+            Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            name = obj["Key"][len(prefix):]
+            if name.endswith(".json") and "/" not in name:
+                found.append(name[:-len(".json")])
+    return sorted(found)
+
+
+def check_table(table, tables):
+    """--table must be one of the config files."""
+    if table not in tables:
+        raise ValueError(f"no config for table {table!r}; the configs are: {', '.join(tables)}")
 
 
 def load_config(table, bucket):
@@ -367,6 +388,7 @@ def build_session(bucket):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    check_table(args.table, available_tables(args.silver_bucket))
     cfg = load_config(args.table, args.silver_bucket)
     spark = build_session(args.silver_bucket)
     db = f"glue.edp_{args.stage}_silver"

@@ -1,14 +1,18 @@
 """CI check: the Airflow DAGs load, there is exactly one bronze_<source> DAG per config file, and
 the silver_gold DAG (the one DAG without a config file) has the agreed shape.
 
-Run from the repo root with EDP_CONFIG_DIR pointing at config/sources.
+Run from the repo root with EDP_CONFIG_DIR pointing at config/sources and EDP_SILVER_CONFIG_DIR at
+config/silver. The Silver tables and the Bronze Datasets silver_gold waits for come from the Silver
+configs (sorted), so a new Silver table needs only a config file.
 """
 import json
 import os
 import sys
 from pathlib import Path
 
-from airflow.models import DagBag
+sys.path.insert(0, "airflow/dags")
+from airflow.models import DagBag  # noqa: E402
+from edp_silver_config import bronze_sources, silver_tables  # noqa: E402
 
 config_dir = Path(os.environ["EDP_CONFIG_DIR"])
 bag = DagBag(dag_folder="airflow/dags", include_examples=False)
@@ -41,12 +45,14 @@ for dag_id in sorted(set(bag.dag_ids) & set(expected)):
 
 
 def check_silver_gold(stage):
-    """silver_gold: four Silver loads in order, dbt_build last, run on the three Bronze Datasets."""
+    """silver_gold: a Silver load per config (sorted), dbt_build last, on their Bronze Datasets."""
     dag = bag.dags.get(SILVER_GOLD)
     if dag is None:
         problems.append(f"no DAG {SILVER_GOLD}")
         return
-    tables = ["orders", "order_items", "payments", "order_status"]
+    tables = silver_tables()
+    if tables != sorted(tables):
+        problems.append(f"{SILVER_GOLD}: the Silver table list is not sorted: {tables}")
     ids = [f"silver_{t}" for t in tables] + ["dbt_build"]
     if sorted(t.task_id for t in dag.tasks) != sorted(ids):
         got = sorted(t.task_id for t in dag.tasks)
@@ -58,8 +64,8 @@ def check_silver_gold(stage):
         if set(by_id[here].downstream_task_ids) != want:
             got = sorted(by_id[here].downstream_task_ids)
             problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}")
-    if set(by_id["dbt_build"].upstream_task_ids) != {"silver_order_status"}:
-        problems.append(f"{SILVER_GOLD}/dbt_build must run only after silver_order_status")
+    if set(by_id["dbt_build"].upstream_task_ids) != {f"silver_{tables[-1]}"}:
+        problems.append(f"{SILVER_GOLD}/dbt_build must run only after silver_{tables[-1]}")
     for table in tables:
         task = by_id[f"silver_{table}"]
         args = task.script_args or {}
@@ -86,8 +92,8 @@ def check_silver_gold(stage):
             problems.append(f"{SILVER_GOLD}/dbt_build: retries must stay 1, is {task.retries}")
     if dag.catchup or dag.max_active_runs != 1:
         problems.append(f"{SILVER_GOLD}: needs catchup False and max_active_runs 1")
-    # schedule: the three Bronze Datasets, all required, and the same ones the Bronze loads announce
-    sources = ("orders", "payments", "order_status")
+    # schedule: the Bronze Datasets of the Silver configs, all required, the ones the loads announce
+    sources = bronze_sources()
     want_uris = sorted(f"edp://{stage}/bronze/{s}" for s in sources)
     condition = getattr(dag.timetable, "dataset_condition", None)
     if type(condition).__name__ != "DatasetAll":

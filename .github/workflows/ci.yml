@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 15
     env:
       EDP_CONFIG_DIR: ${{ github.workspace }}/config/sources
+      EDP_SILVER_CONFIG_DIR: ${{ github.workspace }}/config/silver
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     steps:
       - uses: actions/checkout@v7

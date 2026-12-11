@@ -1,0 +1,89 @@
+{
+  "table": "products",
+  "bronze_table": "products",
+  "keys": [
+    "product_id"
+  ],
+  "columns": [
+    {
+      "name": "product_id",
+      "type": "bigint"
+    },
+    {
+      "name": "name",
+      "type": "string"
+    },
+    {
+      "name": "category",
+      "type": "string"
+    },
+    {
+      "name": "price",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "created_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "prod_attr_1",
+      "type": "string"
+    },
+    {
+      "name": "prod_flg_2",
+      "type": "int"
+    },
+    {
+      "name": "prod_wt_g",
+      "type": "int"
+    }
+  ],
+  "partition": null,
+  "renames": {},
+  "status_map": {},
+  "constants": {},
+  "validity": {
+    "non_negative": [
+      "price",
+      "prod_wt_g"
+    ],
+    "accepted": {
+      "category": [
+        "apparel",
+        "beauty",
+        "books",
+        "electronics",
+        "grocery",
+        "home",
+        "sports",
+        "toys"
+      ]
+    }
+  },
+  "dq": {
+    "source": "catalog",
+    "_note": "Dimension (2,017 products, 1-9 new per business day after the first load day, profiled on Bronze 11 Dec 2026): a low-volume check does not fit, so critical_min and warning_min are 0 (never fire); warning_max 25 (about 3x the busiest day) only flags a bulk change.",
+    "required": [
+      "name",
+      "category",
+      "price"
+    ],
+    "not_blank_warning": [
+      "name"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "created_at",
+      "critical_min": 0,
+      "warning_min": 0,
+      "warning_max": 25
+    }
+  }
+}

@@ -19,6 +19,7 @@ Short rules for every table, file and resource in the platform. Examples are rea
 
 ## S4 Partitions
 - Silver: by business date, as built (`order_ts` in `America/New_York`).
+- Dimension tables (for example Silver `order_status` and `products`): no partition.
 - Gold: none (tables are small and rebuilt in full).
 - Bronze: by ingestion day (`_ingested_at`). To build in Platform 5.
 

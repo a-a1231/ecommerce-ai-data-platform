@@ -20,7 +20,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "glue" / "silver_load.py"
 CONFIG_DIR = ROOT / "config" / "silver"
-TABLES = ("orders", "order_items", "payments", "order_status")
+TABLES = ("orders", "order_items", "payments", "order_status", "products")
 
 
 @pytest.fixture(scope="module")
@@ -52,6 +52,41 @@ def test_partitions_follow_the_brief(silver):
     assert config(silver, "payments")["partition"] == "payment_ts"
     assert config(silver, "order_items")["partition"] is None
     assert config(silver, "order_status")["partition"] is None
+
+
+def test_products_is_a_config_only_dimension(silver):
+    cfg = config(silver, "products")
+    assert cfg["keys"] == ["product_id"]
+    assert cfg["partition"] is None  # docs/standards.md S4: dimension tables have no partition
+    assert cfg["dq"]["source"] == "catalog"
+    assert "PARTITIONED" not in silver.table_ddl(cfg, "glue.edp_beta_silver", "s3://b/silver/products")
+
+
+def test_every_config_file_is_tested():
+    assert sorted(p.stem for p in CONFIG_DIR.glob("*.json")) == sorted(TABLES)
+
+
+def test_table_argument_is_checked_against_the_config_files(silver):
+    assert silver.parse_args(["--table", "products"]).table == "products"  # no fixed list
+    silver.check_table("products", ["orders", "products"])
+    with pytest.raises(ValueError, match="no config for table 'nope'"):
+        silver.check_table("nope", ["orders", "products"])
+
+
+def test_available_tables_lists_the_config_folder(silver, monkeypatch):
+    import sys
+    import types
+
+    pages = [{"Contents": [{"Key": "_jobs/config/silver/products.json"},
+                           {"Key": "_jobs/config/silver/orders.json"},
+                           {"Key": "_jobs/config/silver/"},
+                           {"Key": "_jobs/config/silver/notes.txt"}]}]
+    paginator = MagicMock()
+    paginator.paginate.return_value = pages
+    client = MagicMock()
+    client.get_paginator.return_value = paginator
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=lambda *_: client))
+    assert silver.available_tables("edp-beta-silver-1") == ["orders", "products"]
 
 
 def test_order_id_is_bigint_in_every_table(silver):
