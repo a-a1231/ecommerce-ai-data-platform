@@ -97,3 +97,5 @@ GAMMA = Stage("gamma")
 PROD = Stage("prod")
 
 STAGES = (BETA, GAMMA, PROD)
+
+OWNER = "data-eng"  # the owner tag on every resource (docs/standards.md S7)

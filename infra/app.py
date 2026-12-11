@@ -14,7 +14,7 @@ from stacks.account import AccountStack
 from stacks.ingestion import IngestionStack
 from stacks.lakehouse import LakehouseStack
 from stacks.orchestration import OrchestrationStack
-from stages import ACCOUNT, REGION, STAGES
+from stages import ACCOUNT, OWNER, REGION, STAGES
 
 STACKS = (
     ("ingestion", IngestionStack),
@@ -37,6 +37,7 @@ def build_app(outdir: str | None = None) -> cdk.App:
             )
             cdk.Tags.of(stack).add("project", "edp")
             cdk.Tags.of(stack).add("stage", stage.name)
+            cdk.Tags.of(stack).add("owner", OWNER)
     # Account level: deployed once, not per stage (GitHub OIDC role + deny policy).
     account = AccountStack(
         app,
@@ -47,6 +48,7 @@ def build_app(outdir: str | None = None) -> cdk.App:
     )
     cdk.Tags.of(account).add("project", "edp")
     cdk.Tags.of(account).add("stage", "account")
+    cdk.Tags.of(account).add("owner", OWNER)
     return app
 
 

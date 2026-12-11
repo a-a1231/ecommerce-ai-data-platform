@@ -2,12 +2,18 @@ version: 2
 
 sources:
   - name: silver
+    meta:
+      owner: data-eng
     description: Silver layer of the stage in EDP_STAGE (one current row per key, deletes removed).
     schema: "edp_{{ env_var('EDP_STAGE', 'beta') }}_silver"
     tables:
       - name: _dq_results
+        meta:
+          owner: data-eng
         description: One row per rule per run, written by the Silver Glue job.
       - name: orders
+        meta:
+          owner: data-eng
         description: One row per order (Postgres), cleaned.
         columns:
           - name: order_id
@@ -20,6 +26,8 @@ sources:
                   config:
                     severity: warn
       - name: order_items
+        meta:
+          owner: data-eng
         description: One row per order line, cleaned.
         columns:
           - name: order_id
@@ -32,6 +40,8 @@ sources:
                   config:
                     severity: warn
       - name: payments
+        meta:
+          owner: data-eng
         description: One row per payment, with refund_amount.
         columns:
           - name: order_id
@@ -44,6 +54,8 @@ sources:
                   config:
                     severity: warn
       - name: order_status
+        meta:
+          owner: data-eng
         description: One row per order with shipped, delivered and cancelled times (DynamoDB).
         columns:
           - name: order_id
@@ -56,14 +68,22 @@ sources:
                   config:
                     severity: warn
   - name: bronze
+    meta:
+      owner: data-eng
     description: Bronze data quality results of the stage in EDP_STAGE.
     schema: "edp_{{ env_var('EDP_STAGE', 'beta') }}_bronze"
     tables:
       - name: _dq_results
+        meta:
+          owner: data-eng
         description: One row per rule per run, written by the Bronze Glue job.
   - name: gold
+    meta:
+      owner: data-eng
     description: Gold data quality results of the stage in EDP_STAGE.
     schema: "edp_{{ env_var('EDP_STAGE', 'beta') }}_gold"
     tables:
       - name: _dq_results
+        meta:
+          owner: data-eng
         description: One row per rule per run, written by the dbt on-run-end hook.
