@@ -176,6 +176,24 @@ def test_seq_column_becomes_seq(bronze, spark):
     assert add(bronze, df, inp).collect()[0]._seq is None
 
 
+def test_seq_survives_a_batch_mixing_full_load_and_cdc_files(bronze, spark, monkeypatch, tmp_path):
+    """DMS full-load files have no _dms_change_seq. Read together with CDC files, the column
+    must stay, whichever file Spark would otherwise take the columns from."""
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    full_load, cdc = str(tmp_path / "a-full-load.parquet"), str(tmp_path / "b-cdc.parquet")
+    columns = {"id": ["full"], "Op": ["I"], "ts": ["2026-10-01 00:00:00"]}
+    pq.write_table(pa.table(columns), full_load)
+    pq.write_table(pa.table(columns | {"id": ["changed"], "Op": ["U"], "seq": ["105"]}), cdc)
+    monkeypatch.setattr(bronze, "spark", spark)
+    inp = {"system": "dms.x", "format": "parquet", "op_column": "Op",
+           "change_ts_column": "ts", "seq_column": "seq"}  # fmt: skip
+
+    for files in ([full_load, cdc], [cdc, full_load]):
+        out = add(bronze, bronze.read_files(inp, files), inp, files)
+        assert {r.id: r._seq for r in out.collect()} == {"full": None, "changed": "105"}
+
+
 # ---------- stage ----------
 def test_stage_defaults_to_beta_so_todays_runs_keep_working(bronze):
     assert bronze.STAGE == "beta"

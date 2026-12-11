@@ -54,9 +54,11 @@ AI layer on Gold and the catalog: **Nova** enrichment → Glue Data Catalog; **T
 
 | Layer | Tool | Checks | Critical fails → |
 |---|---|---|---|
-| Landing → Bronze | Glue Data Quality | schema, volume vs yesterday, key not null, freshness | stop, quarantine batch, alert |
+| Landing → Bronze | Glue Data Quality + Python in the Bronze job | batch not empty, columns per file, freshness (warning) | stop before append (files stay for a rerun), alert |
 | Bronze → Silver | Deequ (in the Glue job) | unique key, completeness, accepted status values (unknown status = critical), ranges | stop before MERGE, alert |
 | Silver → Gold | dbt tests | unique, not_null, accepted_values, relationships, one row per grain | stop Gold, alert |
+
+At Bronze (rules in docs/dq-rules.md): rule 7 (batch not empty) runs in Glue Data Quality; rule 6 (columns) is a per-file check in plain Python, because Glue DQ judges a DataFrame, not each file's schema; rule 12 (freshness) comes from the load log.
 
 Warnings publish and alert. Each of the 5 injected problems must be caught at the right layer.
 
