@@ -152,6 +152,9 @@ jobs:
           done
       - name: Stage check (gamma)
         run: python scripts/stage_check.py --stage gamma
+      # Silver and its Deequ checks on those orders, with the arguments beta's DAG passes.
+      - name: Stage check (gamma Silver)
+        run: python scripts/stage_check.py --stage gamma --layer silver
 
   # Prod: the stacks only. No data copy and no job run.
   # GitHub does not offer required reviewers on this private repo's plan, so the gate is that prod

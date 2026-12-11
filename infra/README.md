@@ -91,7 +91,7 @@ They are attached by ARN, so they are not statements in our templates and `tests
 ## Promotion pipeline (`.github/workflows/cd.yml`)
 Push to `main` (or a manual run) synthesizes once, then deploys that same `cdk.out` to beta, then gamma, then prod, each through the `edp-github-deploy` OIDC role.
 - **beta:** deploy the 3 stacks, then `scripts/stage_check.py --stage beta` (run the Bronze job for `orders`, then `count(*) > 0` through Athena).
-- **gamma:** deploy, copy beta's `orders` landing files to `edp-gamma-landing-<account>` (same keys), then the stage check.
+- **gamma:** deploy, copy beta's `orders` landing files to `edp-gamma-landing-<account>` (same keys), then the stage check for Bronze and then Silver (`--layer silver`); both write their data quality results to the step summary.
 - **prod:** deploy the 3 stacks only. GitHub's plan does not allow required reviewers on this private repo, so prod runs **only from a manual run** (Actions > cd > Run workflow). A push to `main` stops at gamma.
 - **Rollback:** run `cd` by hand with `ref` set to an older commit. It must already be on `main`, or the synth job fails.
 - **Environments** `beta`, `gamma`, `prod` accept deployments from `main` only. The OIDC trust matches the environment name, so without this a feature branch run by hand could use the role.

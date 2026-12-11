@@ -128,6 +128,33 @@ class AccountStack(Stack):
                                 "arn:aws:s3:::edp-gamma-landing-*/*",
                             ],
                         ),
+                        # --- the gamma Silver stage check (Bronze is covered above) ---
+                        iam.PolicyStatement(
+                            sid="RunGammaSilverJob",
+                            actions=["glue:StartJobRun", "glue:GetJobRun"],
+                            resources=[
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:job/edp-gamma-silver-load"
+                            ],
+                        ),
+                        iam.PolicyStatement(
+                            sid="ReadGammaSilverCatalog",
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"],
+                            resources=[
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:catalog",
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:database/edp_gamma_silver",
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:table/edp_gamma_silver/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(
+                            # Athena reads the tables as this role. Query results are managed by
+                            # the primary workgroup, so no results bucket is needed.
+                            sid="ReadGammaSilver",
+                            actions=["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
+                            resources=[
+                                f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}",
+                                f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}/*",
+                            ],
+                        ),
                         iam.PolicyStatement(
                             # ecr:GetAuthorizationToken cannot be limited to a repository.
                             sid="EcrLogin",

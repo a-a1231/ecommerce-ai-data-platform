@@ -835,6 +835,9 @@ def test_deploy_role_can_only_assume_the_bootstrap_roles_and_use_edp_spark_ecr(t
         "ReadBronzeCatalog",
         "ReadBronzeAndBetaLanding",
         "WriteGammaLanding",
+        "RunGammaSilverJob",
+        "ReadGammaSilverCatalog",
+        "ReadGammaSilver",
     }
     assert by_sid["AssumeCdkBootstrapRoles"]["Action"] == "sts:AssumeRole"
     assert by_sid["AssumeCdkBootstrapRoles"]["Resource"] == (
@@ -942,6 +945,32 @@ def test_deploy_role_stage_check_permissions_are_exactly_what_the_pipeline_needs
         ["s3:PutObject", "s3:ListBucket"],
         ["arn:aws:s3:::edp-gamma-landing-*", "arn:aws:s3:::edp-gamma-landing-*/*"],
     )
+
+
+def test_deploy_role_gamma_silver_permissions_are_exactly_these(templates):
+    (policy,) = deploy_role(templates)["Policies"]
+    by_sid = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
+    p = f"us-east-1:{ACCOUNT}"
+    expected = {
+        "RunGammaSilverJob": (
+            ["glue:GetJobRun", "glue:StartJobRun"],
+            [f"arn:aws:glue:{p}:job/edp-gamma-silver-load"],
+        ),
+        "ReadGammaSilverCatalog": (
+            ["glue:GetDatabase", "glue:GetPartitions", "glue:GetTable"],
+            [f"arn:aws:glue:{p}:catalog", f"arn:aws:glue:{p}:database/edp_gamma_silver",
+             f"arn:aws:glue:{p}:table/edp_gamma_silver/*"],
+        ),
+        "ReadGammaSilver": (
+            ["s3:GetBucketLocation", "s3:GetObject", "s3:ListBucket"],
+            [f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}",
+             f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}/*"],
+        ),
+    }
+    for sid, (actions, resources_) in expected.items():
+        assert by_sid[sid]["Effect"] == "Allow"
+        assert sorted(as_list(by_sid[sid]["Action"])) == actions, sid
+        assert sorted(as_list(by_sid[sid]["Resource"])) == sorted(resources_), sid
 
 
 def test_deploy_role_writes_only_to_gamma_landing_and_deletes_nothing(templates):
