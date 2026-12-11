@@ -4,7 +4,9 @@ services:
       context: ..
       dockerfile: airflow/Dockerfile
     image: edp-airflow:2.10.5-dbt
-    command: standalone
+    # pools.json is imported on every start, so the glue_bronze pool never depends on a manual step
+    command: >
+      bash -c "airflow db migrate && airflow pools import /opt/airflow/pools.json && exec airflow standalone"
     ports: ["127.0.0.1:8080:8080"]
     env_file: .env
     environment:
@@ -12,8 +14,13 @@ services:
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
       EDP_CONFIG_DIR: /opt/airflow/edp_config
       EDP_STAGE: ${EDP_STAGE:-beta}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_REGION: us-east-1
+      AWS_SHARED_CREDENTIALS_FILE: /opt/airflow/.aws-credentials
     volumes:
       - ./dags:/opt/airflow/dags:ro
+      - ./pools.json:/opt/airflow/pools.json:ro
       - ../config/sources:/opt/airflow/edp_config:ro
       - ../dbt:/opt/airflow/dbt:ro
       - ../glue:/opt/airflow/edp_lib:ro
+      - ./.env.aws-credentials:/opt/airflow/.aws-credentials:ro
