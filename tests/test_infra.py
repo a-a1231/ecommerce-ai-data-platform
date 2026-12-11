@@ -292,6 +292,7 @@ def test_every_taggable_resource_has_project_stage_component(templates, stack):
         assert tags.get("project") == "edp", f"{stack}/{name}"
         assert tags.get("stage") == stage, f"{stack}/{name}"
         assert tags.get("component"), f"{stack}/{name}"
+        assert tags.get("owner") == "data-eng", f"{stack}/{name}"
 
 
 # ---------- landing lifecycle comes from the JSON file ----------
@@ -898,6 +899,7 @@ def test_account_role_is_tagged(templates):
     assert tags["project"] == "edp"
     assert tags["stage"] == "account"
     assert tags["component"] == "github-oidc"
+    assert tags["owner"] == "data-eng"
 
 
 def test_deploy_role_stage_check_permissions_are_exactly_what_the_pipeline_needs(templates):
@@ -990,3 +992,24 @@ def test_deploy_role_writes_only_to_gamma_landing_and_deletes_nothing(templates)
     # beta landing is readable but not writable, and only the one wildcard resource remains
     stars = [s["Sid"] for s in statements_ if "*" in as_list(s["Resource"])]
     assert stars == ["EcrLogin"]
+
+
+def test_every_dbt_model_and_source_has_an_owner():
+    """docs/standards.md S8: dbt meta.owner on every model, source and source table.
+
+    Plain text scan (no YAML library in the CDK job): a model or source is a `  - name:` line,
+    a source table is a `      - name:` line; each must be followed by `meta:` / `owner: data-eng`.
+    """
+    # schema.yml: models only (its columns sit at the same indent as source tables)
+    for name, prefixes in (
+        ("schema.yml", ("  - name: ",)),
+        ("sources.yml", ("  - name: ", "      - name: ")),
+    ):
+        lines = (REPO_ROOT / "dbt" / "models" / name).read_text().splitlines()
+        found = 0
+        for i, line in enumerate(lines):
+            if line.startswith(prefixes):
+                found += 1
+                assert lines[i + 1].strip() == "meta:", f"{name}: {line.strip()}"
+                assert lines[i + 2].strip() == "owner: data-eng", f"{name}: {line.strip()}"
+        assert found
