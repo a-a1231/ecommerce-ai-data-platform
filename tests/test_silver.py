@@ -402,3 +402,35 @@ def test_dedupe_keeps_the_latest_record(silver, spark):
     assert len(got) == 1
     assert got[0]["_seq"] == "30" and got[0]["_ingested_at"] == I1
     assert by_key(silver.clean(latest, cfg))[7]["status"] == "complete"
+
+
+@pytest.mark.parametrize("first, second, winner", [
+    ("I", "D", "D"),  # a delete wins a tie: MERGE removes the row
+    ("U", "D", "D"),
+    ("I", "U", "U"),
+])
+def test_same_change_ts_without_seq_is_decided_by_the_operation(
+    silver, spark, first, second, winner
+):
+    """A DMS file without _dms_change_seq: one transaction gives every change the same time."""
+    cfg = config(silver, "orders")
+    # Same, older and newer ingest times: the operation ranks above _ingested_at.
+    for ingested in ((I1, I1), (I2, I1), (I1, I2)):
+        rows = [
+            {"_op": op, "_seq": None, "_change_ts": T2,
+             "_ingested_at": at}
+            for op, at in zip((first, second), ingested, strict=True)
+        ]
+        for order in (rows, rows[::-1]):
+            got = silver.latest_per_key(bronze_orders(spark, order), cfg).collect()
+            assert [r["_op"] for r in got] == [winner]
+
+
+def test_seq_still_decides_before_the_operation(silver, spark):
+    cfg = config(silver, "orders")
+    rows = [
+        {"_op": "D", "_seq": "10", "_change_ts": T2},
+        {"_op": "I", "_seq": "11", "_change_ts": T2},
+    ]
+    got = silver.latest_per_key(bronze_orders(spark, rows), cfg).collect()
+    assert [(r["_op"], r["_seq"]) for r in got] == [("I", "11")]
