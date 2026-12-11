@@ -338,7 +338,41 @@ def test_beta_glue_job_matches_the_live_job(templates):
         "--source": "orders",
         "--stage": "beta",  # new: the live job gets it at the first deploy
         "--enable-continuous-cloudwatch-log": "true",
+        "--extra-py-files": "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_dq.py",
     }
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_bronze_job_gets_its_dq_module_and_configs(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", stage.glue_job)
+    args = job["Properties"]["DefaultArguments"]
+    assert args["--extra-py-files"] == f"s3://{stage.bronze_bucket}/_jobs/glue/bronze_dq.py"
+
+    bucket_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.bronze_bucket)
+    prefixes = {
+        r["Properties"]["DestinationBucketKeyPrefix"]
+        for r in resources(templates, lake, "Custom::CDKBucketDeployment").values()
+        if r["Properties"]["DestinationBucketName"] == {"Ref": bucket_id}
+    }
+    assert prefixes == {
+        "_jobs/glue/",
+        "_jobs/config/sources/",
+        "_jobs/config/silver/",
+        "_jobs/config/dq/",
+    }
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_glue_data_quality_needs_no_extra_statement_on_the_bronze_role(templates, stage):
+    """AWSGlueServiceRole (checked above) already allows glue:*, which covers the DQ actions."""
+    lake = f"edp-{stage.name}-lakehouse"
+    _, role = named(
+        templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{stage.name}-glue-role"
+    )
+    (inline,) = role["Properties"]["Policies"]
+    actions = [a for s in inline["PolicyDocument"]["Statement"] for a in as_list(s["Action"])]
+    assert not [a for a in actions if a.startswith("glue:")]
 
 
 def test_beta_glue_database_and_role_match(templates):
@@ -570,9 +604,11 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     props = [d["Properties"] for d in deployments]
     prefixes = sorted(p["DestinationBucketKeyPrefix"] for p in props)
     assert prefixes == [
-        "_jobs/config/silver/",
+        "_jobs/config/dq/",
+        "_jobs/config/silver/",  # for the Silver job
+        "_jobs/config/silver/",  # the Bronze job's copy, for its column check
         "_jobs/config/sources/",
-        "_jobs/glue/",  # the Bronze script
+        "_jobs/glue/",  # the Bronze script and bronze_dq.py
         "_jobs/glue/",  # the Silver script
     ]
     for p in props:
@@ -591,7 +627,12 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
 
     to_silver, to_bronze = into(silver_id), into(bronze_id)
     assert to_silver == ["_jobs/config/silver/", "_jobs/glue/"]
-    assert to_bronze == ["_jobs/config/sources/", "_jobs/glue/"]
+    assert to_bronze == [
+        "_jobs/config/dq/",
+        "_jobs/config/silver/",
+        "_jobs/config/sources/",
+        "_jobs/glue/",
+    ]
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)

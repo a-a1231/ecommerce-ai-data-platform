@@ -1,0 +1,12 @@
+{
+  "_doc": "Bronze data quality defaults for every source (docs/dq-rules.md rules 7 and 12). A config/sources/<source>.json may override any of these keys with an optional section such as \"dq\": {\"freshness_hours\": 2, \"freshness_level\": \"warning\", \"not_empty\": \"critical\"}. Levels are critical or warning. Rule 6 (columns) is always critical and cannot be overridden. required_columns is rule 2 of docs/dq-rules.md: rule 6 expects these and the table keys in JSON (DynamoDB) files.",
+  "not_empty": "critical",
+  "freshness_hours": 26,
+  "freshness_level": "warning",
+  "required_columns": {
+    "orders": ["order_ts", "total_amount"],
+    "order_items": ["order_id", "product_id", "quantity", "unit_price"],
+    "payments": ["order_id", "amount", "payment_status", "payment_ts"],
+    "order_status": ["status"]
+  }
+}

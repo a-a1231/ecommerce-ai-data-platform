@@ -24,12 +24,12 @@ include = ["generator*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "infra"]
+pythonpath = [".", "infra", "glue"]  # glue: bronze_load imports bronze_dq
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = [".", "infra"]  # so ruff sorts `stages` and `stacks` as our own modules
+src = [".", "infra", "glue"]  # so ruff sorts `stages`, `stacks`, `bronze_dq` as our own modules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

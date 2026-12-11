@@ -15,6 +15,7 @@ from stages import REPO_ROOT, Stage
 SCRIPT_PREFIX = "_jobs/glue/"
 CONFIG_PREFIX = "_jobs/config/sources/"
 SILVER_CONFIG_PREFIX = "_jobs/config/silver/"
+DQ_CONFIG_PREFIX = "_jobs/config/dq/"
 
 
 class LakehouseStack(Stack):
@@ -78,6 +79,8 @@ class LakehouseStack(Stack):
             },
         )
         tag_component(role, "bronze")
+        # Glue Data Quality needs no statement here: AWSGlueServiceRole above already allows
+        # glue:* on "*". If that managed policy is ever replaced, add the DQ actions then.
 
         job = glue.CfnJob(
             self,
@@ -102,6 +105,7 @@ class LakehouseStack(Stack):
                 "--source": "orders",
                 "--stage": stage.name,
                 "--enable-continuous-cloudwatch-log": "true",
+                "--extra-py-files": f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}bronze_dq.py",
             },
         )
         tag_component(job, "bronze")
@@ -121,9 +125,31 @@ class LakehouseStack(Stack):
         )
         s3deploy.BucketDeployment(
             self,
+            "DqConfig",
+            sources=[s3deploy.Source.asset(str(REPO_ROOT / "config" / "dq"))],
+            destination_bucket=bronze,
+            destination_key_prefix=DQ_CONFIG_PREFIX,
+            prune=False,
+            retain_on_delete=True,
+        )
+        # The Bronze job checks its columns against the Silver configs, and its role cannot
+        # read the Silver bucket, so it gets its own copy.
+        s3deploy.BucketDeployment(
+            self,
+            "SilverConfigsForBronze",
+            sources=[s3deploy.Source.asset(str(REPO_ROOT / "config" / "silver"))],
+            destination_bucket=bronze,
+            destination_key_prefix=SILVER_CONFIG_PREFIX,
+            prune=False,
+            retain_on_delete=True,
+        )
+        s3deploy.BucketDeployment(
+            self,
             "GlueScript",
             sources=[
-                s3deploy.Source.asset(str(REPO_ROOT / "glue"), exclude=["*", "!bronze_load.py"])
+                s3deploy.Source.asset(
+                    str(REPO_ROOT / "glue"), exclude=["*", "!bronze_load.py", "!bronze_dq.py"]
+                )
             ],
             destination_bucket=bronze,
             destination_key_prefix=SCRIPT_PREFIX,
