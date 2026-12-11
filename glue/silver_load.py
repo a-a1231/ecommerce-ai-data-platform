@@ -142,12 +142,18 @@ def drop_retry_duplicates(df, cfg):
 
 # --- step 4: latest version per key ---------------------------------------
 def latest_per_key(df, cfg):
-    """One row per key. _seq is digits of different lengths, so compare length first."""
+    """One row per key. _seq is digits of different lengths, so compare length first.
+
+    If time and _seq cannot decide (a DMS file without a sequence column has one time per
+    transaction and NULL _seq), the operation does: D before U before I, so a delete wins.
+    Keys are never reused, so nothing is re-inserted after its delete.
+    """
     keys = ", ".join(cfg["keys"])
     out = _run_sql(
         df,
         f"SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} "
         f"ORDER BY _change_ts DESC, length(_seq) DESC NULLS LAST, _seq DESC NULLS LAST, "
+        f"CASE _op WHEN 'D' THEN 3 WHEN 'U' THEN 2 WHEN 'I' THEN 1 ELSE 0 END DESC, "
         f"_ingested_at DESC, _batch_id DESC) AS _rn FROM {{v}}) WHERE _rn = 1",
     )
     return out.drop("_rn")
