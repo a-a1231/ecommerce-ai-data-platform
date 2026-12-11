@@ -1,6 +1,6 @@
 """OrchestrationStack: an SNS topic for alerts, and a rule that sends it every Bronze or Silver
-job failure. In beta only, one alarm on the critical data quality metric, with no action yet
-(email is Phase 7).
+job failure. In beta only, one alarm each on the critical and the warning data quality metrics,
+with no action yet (email is Phase 7), and a data quality dashboard.
 
 A plain CloudWatch metric alarm would need --enable-metrics on the job and still miss a script
 that crashes before Spark starts. The Glue job state-change event covers every failure.
@@ -17,6 +17,9 @@ from constructs import Construct
 
 from stacks.common import DQ_METRIC, DQ_NAMESPACE, tag_component
 from stages import Stage
+
+LAYERS = ("bronze", "silver", "gold")
+LEVELS = ("critical", "warning")
 
 
 class OrchestrationStack(Stack):
@@ -44,36 +47,82 @@ class OrchestrationStack(Stack):
         rule.add_target(targets.SnsTopic(topic))
         tag_component(rule, "alerts")
 
-
         if stage.name != "beta":
             return
-        # The metric has no stage dimension (6 metrics in all, inside the free tier), so there is
-        # one alarm for the account, in beta. 3 alarm metrics.
+        # The metric has no stage dimension (6 metrics in all, inside the free tier), so the
+        # alarms and the dashboard are the account's, in beta. 3 alarm metrics per alarm.
+        alarms = [
+            self._dq_alarm(stage, "DqCritical", "critical", "A critical DQ check failed."),
+            self._dq_alarm(stage, "DqWarning", "warning", "A data quality warning was raised."),
+        ]
+        self._dq_dashboard(stage, alarms)
+
+    def _dq_alarm(
+        self, stage: Stage, id: str, level: str, description: str
+    ) -> cloudwatch.Alarm:
         period = Duration.minutes(5)
-        critical = cloudwatch.MathExpression(
+        total = cloudwatch.MathExpression(
             expression="SUM([bronze, silver, gold])",
-            label="critical data quality issues",
+            label=f"{level} data quality issues",
             period=period,
-            using_metrics={
-                layer: cloudwatch.Metric(
-                    namespace=DQ_NAMESPACE,
-                    metric_name=DQ_METRIC,
-                    dimensions_map={"Layer": layer, "Level": "critical"},
-                    statistic="Sum",
-                    period=period,
-                )
-                for layer in ("bronze", "silver", "gold")
-            },
+            using_metrics={layer: _dq_metric(layer, level, period) for layer in LAYERS},
         )
         alarm = cloudwatch.Alarm(
             self,
-            "DqCritical",
-            alarm_name=stage.resource("dq-critical"),
-            alarm_description="A critical data quality check failed. See _dq_results.",
-            metric=critical,
+            id,
+            alarm_name=stage.resource(f"dq-{level}"),
+            alarm_description=f"{description} See _dq_results.",
+            metric=total,
             threshold=0,
             comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
             evaluation_periods=1,
             treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
         )
         tag_component(alarm, "alerts")
+        return alarm
+
+    def _dq_dashboard(self, stage: Stage, alarms: list[cloudwatch.Alarm]) -> None:
+        day = Duration.days(1)
+        dashboard = cloudwatch.Dashboard(
+            self,
+            "DqDashboard",
+            dashboard_name=stage.resource("data-quality"),
+            default_interval=Duration.days(30),
+        )
+        dashboard.add_widgets(
+            cloudwatch.GraphWidget(
+                title="DQ issues per day, by layer and level",
+                left=[
+                    _dq_metric(layer, level, day, label=f"{layer} {level}")
+                    for layer in LAYERS
+                    for level in LEVELS
+                ],
+                width=24,
+                height=8,
+            )
+        )
+        dashboard.add_widgets(
+            cloudwatch.AlarmStatusWidget(title="Data quality alarms", alarms=alarms, width=12),
+            cloudwatch.TextWidget(
+                markdown=(
+                    "**History in Athena:** every result is in "
+                    f"`{stage.gold_database}.dq_history`, the daily pass rate in "
+                    f"`{stage.gold_database}.dq_daily`."
+                ),
+                width=12,
+            ),
+        )
+        tag_component(dashboard, "data-quality")
+
+
+def _dq_metric(
+    layer: str, level: str, period: Duration, label: str | None = None
+) -> cloudwatch.Metric:
+    return cloudwatch.Metric(
+        namespace=DQ_NAMESPACE,
+        metric_name=DQ_METRIC,
+        dimensions_map={"Layer": layer, "Level": level},
+        statistic="Sum",
+        period=period,
+        label=label,
+    )

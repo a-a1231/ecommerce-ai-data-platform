@@ -120,6 +120,7 @@ class LakehouseStack(Stack):
                 "--bronze_bucket": stage.bronze_bucket,
                 "--source": "orders",
                 "--stage": stage.name,
+                "--dq_metrics": stage.dq_metrics,
                 "--enable-continuous-cloudwatch-log": "true",
                 "--extra-py-files": ",".join(
                     f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}{module}"
@@ -326,6 +327,7 @@ class LakehouseStack(Stack):
                 "--datalake-formats": "iceberg",
                 "--silver_bucket": stage.silver_bucket,
                 "--stage": stage.name,
+                "--dq_metrics": stage.dq_metrics,
                 "--enable-continuous-cloudwatch-log": "true",
                 "--extra-py-files": ",".join(
                     f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}{module}"

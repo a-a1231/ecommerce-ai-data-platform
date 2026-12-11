@@ -36,6 +36,7 @@ TAGGABLE = {
     "AWS::Events::Rule",
     "AWS::Athena::WorkGroup",
     "AWS::CloudWatch::Alarm",
+    "AWS::CloudWatch::Dashboard",
 }
 DQ_METRIC_STATEMENT = {
     "Action": "cloudwatch:PutMetricData",
@@ -347,12 +348,22 @@ def test_beta_glue_job_matches_the_live_job(templates):
         "--bronze_bucket": "edp-beta-bronze-496744632397",
         "--source": "orders",
         "--stage": "beta",  # new: the live job gets it at the first deploy
+        "--dq_metrics": "true",
         "--enable-continuous-cloudwatch-log": "true",
         "--extra-py-files": (
             "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_dq.py,"
             "s3://edp-beta-bronze-496744632397/_jobs/glue/dq_alerts.py"
         ),
     }
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_only_beta_jobs_send_the_dq_metric(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    for job_name in (stage.glue_job, stage.silver_job):
+        _, job = named(templates, lake, "AWS::Glue::Job", "Name", job_name)
+        sent = job["Properties"]["DefaultArguments"]["--dq_metrics"]
+        assert sent == ("true" if stage.name == "beta" else "false")
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -491,6 +502,7 @@ def test_silver_job_matches_the_brief(templates, stage):
         "--datalake-formats": "iceberg",
         "--silver_bucket": f"edp-{n}-silver-{ACCOUNT}",
         "--stage": n,
+        "--dq_metrics": "true" if n == "beta" else "false",
         "--enable-continuous-cloudwatch-log": "true",
         "--extra-py-files": (
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_dq.py,"
@@ -689,10 +701,13 @@ def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates
     assert policy["Principal"] == {"Service": "events.amazonaws.com"}
 
 
-def test_one_alarm_in_beta_on_the_critical_dq_metric(templates):
-    alarm = one(templates, "edp-beta-orchestration", "AWS::CloudWatch::Alarm")
+@pytest.mark.parametrize("level", ["critical", "warning"])
+def test_beta_has_one_alarm_per_dq_level(templates, level):
+    _, alarm = named(
+        templates, "edp-beta-orchestration", "AWS::CloudWatch::Alarm",
+        "AlarmName", f"edp-beta-dq-{level}",
+    )
     props = alarm["Properties"]
-    assert props["AlarmName"] == "edp-beta-dq-critical"
     assert props["Threshold"] == 0
     assert props["ComparisonOperator"] == "GreaterThanThreshold"
     assert props["EvaluationPeriods"] == 1
@@ -700,19 +715,48 @@ def test_one_alarm_in_beta_on_the_critical_dq_metric(templates):
     assert "AlarmActions" not in props  # email is Phase 7
     (math,) = [m for m in props["Metrics"] if "Expression" in m]
     assert math["Expression"] == "SUM([bronze, silver, gold])"
-    metrics = [m["MetricStat"]["Metric"] for m in props["Metrics"] if "MetricStat" in m]
+    stats = [m["MetricStat"] for m in props["Metrics"] if "MetricStat" in m]
+    assert {(m["Stat"], m["Period"]) for m in stats} == {("Sum", 300)}
+    metrics = [m["Metric"] for m in stats]
     assert {m["Namespace"] for m in metrics} == {dq_alerts.NAMESPACE}
     assert {m["MetricName"] for m in metrics} == {dq_alerts.METRIC}
     got = sorted(tuple((d["Name"], d["Value"]) for d in m["Dimensions"]) for m in metrics)
-    assert got == [(("Layer", layer), ("Level", "critical"))
+    assert got == [(("Layer", layer), ("Level", level))
                    for layer in ("bronze", "gold", "silver")]
 
 
+def test_beta_dq_dashboard(templates):
+    dashboard = one(templates, "edp-beta-orchestration", "AWS::CloudWatch::Dashboard")
+    props = dashboard["Properties"]
+    assert props["DashboardName"] == "edp-beta-data-quality"
+    # The body is an Fn::Join around the region and the alarm ARNs: put a placeholder for those.
+    parts = props["DashboardBody"]["Fn::Join"][1]
+    body = json.loads("".join(p if isinstance(p, str) else "TOKEN" for p in parts))
+    assert body["start"] == "-P30D"
+    graph, status, text = (w["properties"] for w in body["widgets"])
+    pairs = []
+    for metric in graph["metrics"]:
+        namespace, name, d1, v1, d2, v2, options = metric
+        assert (namespace, name) == (dq_alerts.NAMESPACE, dq_alerts.METRIC)
+        assert (options["stat"], options["period"]) == ("Sum", 86400)
+        dimensions = {d1: v1, d2: v2}
+        pairs.append((dimensions["Layer"], dimensions["Level"]))
+    assert sorted(pairs) == sorted(
+        (layer, level)
+        for layer in ("bronze", "silver", "gold")
+        for level in ("critical", "warning")
+    )
+    assert len(status["alarms"]) == 2
+    assert "edp_beta_gold.dq_history" in text["markdown"]
+    assert "edp_beta_gold.dq_daily" in text["markdown"]
+
+
 @pytest.mark.parametrize("stage", [GAMMA, PROD], ids=lambda s: s.name)
-def test_gamma_and_prod_have_no_dq_alarm(templates, stage):
-    """The metric has no stage dimension, so a second alarm would only repeat beta's."""
+def test_gamma_and_prod_have_no_dq_alarm_or_dashboard(templates, stage):
+    """The metric has no stage dimension, so a second set would only repeat beta's."""
     stack = f"edp-{stage.name}-orchestration"
     assert not resources(templates, stack, "AWS::CloudWatch::Alarm")
+    assert not resources(templates, stack, "AWS::CloudWatch::Dashboard")
 
 
 def test_alarm_metrics_stay_under_the_free_ten(templates):
@@ -722,8 +766,14 @@ def test_alarm_metrics_stay_under_the_free_ten(templates):
         for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    assert len(used) == 1
-    assert sum(used) == 3
+    assert len(used) == 2
+    assert sum(used) == 6  # free tier: 10
+    dashboards = sum(
+        res["Type"] == "AWS::CloudWatch::Dashboard"
+        for template in templates.values()
+        for res in template["Resources"].values()
+    )
+    assert dashboards == 1  # free tier: 3
 
 
 # ---------- account stack (edp-account): GitHub OIDC role and the deny policy ----------

@@ -85,3 +85,44 @@ models:
         description: Number of orders that count for revenue.
       - name: aov
         description: Average order value, revenue divided by orders (USD per order).
+
+  - name: dq_history
+    description: >
+      Every data quality result of Bronze, Silver and Gold, one row per rule per run. Gold rows of a
+      dbt run appear here from the next run.
+    columns:
+      - name: run_ts
+        description: When the run started, in UTC.
+        data_tests: [not_null]
+      - name: layer
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [bronze, silver, gold]
+      - name: rule
+        data_tests: [not_null]
+      - name: level
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [critical, warning]
+      - name: outcome
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [Passed, Failed]
+
+  - name: dq_daily
+    description: One row per business day (America/New_York), layer and level.
+    columns:
+      - name: day
+        description: Business day of the run.
+      - name: checks_run
+        description: Number of check results.
+      - name: checks_failed
+        description: Number of check results that did not pass.
+      - name: pass_rate
+        description: Share of check results that passed, 0 to 1.
