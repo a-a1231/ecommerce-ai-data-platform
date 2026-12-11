@@ -27,6 +27,12 @@ class Stage:
     # A stream ARN changes if the stream is turned off and on again; update it then.
     ddb_streams: tuple[tuple[str, str], ...] = ()
 
+    @property
+    def dq_metrics(self) -> str:
+        """Job argument: only beta sends the DQ metric. It has no stage dimension, and beta's
+        alarms and dashboard read it."""
+        return "true" if self.name == "beta" else "false"
+
     def resource(self, component: str) -> str:
         """edp-<stage>-<component>"""
         return f"edp-{self.name}-{component}"

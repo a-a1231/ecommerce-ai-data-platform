@@ -17,6 +17,9 @@ args = getResolvedOptions(sys.argv, ["source", "landing_bucket", "bronze_bucket"
 SCHEDULED_AT = getResolvedOptions(sys.argv, ["scheduled_at"])["scheduled_at"] if "--scheduled_at" in sys.argv else None
 # beta | gamma | prod. Optional, so runs that do not pass it (today's beta runs) keep working.
 STAGE = getResolvedOptions(sys.argv, ["stage"])["stage"] if "--stage" in sys.argv else "beta"
+# true | false (CDK: true in beta only): whether the DQ metric is sent. Optional, like --stage.
+DQ_METRICS = (getResolvedOptions(sys.argv, ["dq_metrics"])["dq_metrics"] == "true"
+              if "--dq_metrics" in sys.argv else STAGE == "beta")
 
 spark = (SparkSession.builder
     .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
@@ -303,7 +306,9 @@ def run_checks(config, batch_id, now, pending):
     finally:
         if results:  # kept even when a check or the run fails
             write_dq_results(config["source"], batch_id, now, results)
-            dq_alerts.publish("bronze", *dq_alerts.count_issues((r[2], r[3]) for r in results))
+            if DQ_METRICS:
+                dq_alerts.publish("bronze",
+                                  *dq_alerts.count_issues((r[2], r[3]) for r in results))
     for table, rule, level, outcome, detail in results:
         if outcome != bronze_dq.PASSED:
             word = "WARNING" if level == bronze_dq.WARNING else "CRITICAL"

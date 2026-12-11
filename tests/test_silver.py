@@ -13,6 +13,7 @@ import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -434,3 +435,30 @@ def test_seq_still_decides_before_the_operation(silver, spark):
     ]
     got = silver.latest_per_key(bronze_orders(spark, rows), cfg).collect()
     assert [(r["_op"], r["_seq"]) for r in got] == [("I", "11")]
+
+
+# --- the DQ metric (sent by beta only) --------------------------------------
+@pytest.mark.parametrize(
+    ("argv", "sent"),
+    [
+        (["--dq_metrics", "true"], True),
+        (["--dq_metrics", "false"], False),
+        ([], True),  # no argument: the stage decides, and the default stage is beta
+        (["--stage", "gamma"], False),
+        (["--stage", "prod"], False),
+    ],
+)
+def test_silver_reads_the_metric_argument(silver, argv, sent):
+    assert silver.parse_args(["--table", "orders", *argv]).dq_metrics is sent
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_silver_results_are_written_with_or_without_the_metric(silver, monkeypatch, sent):
+    publish = MagicMock()
+    monkeypatch.setattr(silver.dq_alerts, "publish", publish)
+    spark = MagicMock()
+    cfg = {"table": "orders", "dq": {"source": "orders"}}
+    silver.write_dq_results(spark, "db", cfg, "beta", datetime(2026, 12, 11),
+                            [("Rule", "warning", "Failed", "why")], sent)
+    spark.createDataFrame.return_value.writeTo.assert_called_once_with("db._dq_results")
+    assert publish.called is sent

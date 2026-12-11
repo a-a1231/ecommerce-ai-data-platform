@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,10 @@ from generator.config import SCALES, BadSwitch, GeneratorConfig
 from generator.simulate import simulate
 
 Run = dict[str, list[ChangeSet]]  # table -> one ChangeSet per day
+
+# Spark starts its Python workers from `python3` on PATH unless told otherwise; they must be the
+# same version as this process (it is not, when the venv is not activated).
+os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 
 # The Deequ jars must be on the JVM's classpath when it starts, and the first Spark test of the
 # run starts it, so this is set here and not in the Deequ tests.

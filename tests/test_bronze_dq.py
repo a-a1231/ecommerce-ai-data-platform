@@ -156,9 +156,9 @@ def test_freshness_with_no_earlier_load_fails():
 
 
 # ---------- the job ----------
-def load_job(monkeypatch, mock_pyspark):
+def load_job(monkeypatch, mock_pyspark, options=None):
     """glue/bronze_load.py with Glue, S3 and every write replaced."""
-    args = {"source": "orders", "landing_bucket": "l", "bronze_bucket": "b"}
+    args = {"source": "orders", "landing_bucket": "l", "bronze_bucket": "b", **(options or {})}
     utils = types.ModuleType("awsglue.utils")
     utils.getResolvedOptions = lambda argv, names: {n: args[n] for n in names}
     awsglue = types.ModuleType("awsglue")
@@ -422,3 +422,32 @@ def test_a_jsonl_file_without_status_fails_and_is_named(real_job, tmp_path):
 def test_a_delete_only_jsonl_file_passes(real_job, tmp_path):
     result = check_jsonl(real_job, tmp_path, [DELETE])
     assert {outcome for outcome, _ in result.values()} == {"Passed"}
+
+
+# ---------- the DQ metric (sent by beta only) ----------
+@pytest.mark.parametrize(
+    ("argv", "sent"),
+    [
+        (["--dq_metrics", "true"], True),
+        (["--dq_metrics", "false"], False),
+        ([], True),  # no argument: the stage decides, and the default stage is beta
+        (["--stage", "gamma"], False),
+        (["--stage", "prod"], False),
+    ],
+)
+def test_bronze_sends_the_metric_only_when_asked(monkeypatch, argv, sent):
+    monkeypatch.setattr(sys, "argv", ["bronze_load.py", *argv])
+    options = dict(zip((a.removeprefix("--") for a in argv[::2]), argv[1::2], strict=True))
+    module = load_job(monkeypatch, mock_pyspark=True, options=options)
+    assert module.DQ_METRICS is sent
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_bronze_results_are_written_with_or_without_the_metric(job, monkeypatch, sent):
+    publish = MagicMock()
+    monkeypatch.setattr(job.dq_alerts, "publish", publish)
+    monkeypatch.setattr(job, "DQ_METRICS", sent)
+    monkeypatch.setattr(job, "check_table", lambda *_: [("Rule", "warning", "Failed", "why")])
+    job.main()
+    assert written(job)
+    assert publish.called is sent

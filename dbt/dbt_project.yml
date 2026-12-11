@@ -7,6 +7,10 @@ model-paths: ["models"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
 
+# Gold test results go to <gold database>._dq_results (macros/dq_results.sql).
+on-run-start: ["{{ create_gold_dq_results() }}"]
+on-run-end: ["{{ record_gold_dq_results(results) }}"]
+
 models:
   edp:
     # Every Gold model is an Iceberg table, rebuilt in full on each run (decision 6A).

@@ -286,14 +286,15 @@ def dq_run_id(cfg, run_time):
     return f"{cfg['table']}-{run_time:%Y%m%dT%H%M%SZ}"
 
 
-def write_dq_results(spark, db, cfg, stage, run_time, results):
+def write_dq_results(spark, db, cfg, stage, run_time, results, dq_metrics):
     """results: [(rule, level, outcome, detail)]. Same columns as the Bronze _dq_results."""
     spark.sql(f"CREATE TABLE IF NOT EXISTS {db}._dq_results ({silver_dq.DQ_DDL}) USING iceberg")
     rows = [(run_time, stage, "silver", cfg["dq"]["source"], cfg["table"],
              dq_run_id(cfg, run_time), *r)
             for r in results]
     spark.createDataFrame(rows, silver_dq.DQ_DDL).writeTo(f"{db}._dq_results").append()
-    dq_alerts.publish("silver", *dq_alerts.count_issues((r[1], r[2]) for r in results))
+    if dq_metrics:
+        dq_alerts.publish("silver", *dq_alerts.count_issues((r[1], r[2]) for r in results))
 
 
 def write_quarantine(spark, db, cfg, run_time, rows):
@@ -334,8 +335,11 @@ def parse_args(argv):
     parser.add_argument("--stage", default="beta", choices=["beta", "gamma", "prod"])
     parser.add_argument("--as_of", type=date.fromisoformat, default=None)
     parser.add_argument("--silver_bucket", default=None)
+    # CDK: true in beta only. Without it, the stage decides.
+    parser.add_argument("--dq_metrics", choices=["true", "false"], default=None)
     args, _ = parser.parse_known_args(argv)  # Glue adds its own arguments
     args.as_of = args.as_of or datetime.now(UTC).date()
+    args.dq_metrics = (args.dq_metrics == "true" if args.dq_metrics else args.stage == "beta")
     args.silver_bucket = args.silver_bucket or f"edp-{args.stage}-silver-{ACCOUNT}"
     return args
 
@@ -396,7 +400,8 @@ def main(argv=None):
             cleaned, cfg,
             merge=merge_batch,
             read_table=lambda: spark.table(target),
-            save=lambda results: write_dq_results(spark, db, cfg, args.stage, run_time, results),
+            save=lambda results: write_dq_results(
+                spark, db, cfg, args.stage, run_time, results, args.dq_metrics),
             quarantine=lambda rows: write_quarantine(spark, db, cfg, run_time, rows),
             metrics_path=f"s3://{args.silver_bucket}/_dq_metrics/{cfg['table']}.json",
             run_ms=int(run_time.timestamp() * 1000),
