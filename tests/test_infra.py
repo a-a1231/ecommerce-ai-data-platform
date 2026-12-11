@@ -995,14 +995,17 @@ def test_deploy_role_writes_only_to_gamma_landing_and_deletes_nothing(templates)
 
 
 def test_every_dbt_model_and_source_has_an_owner():
-    """docs/standards.md S8: dbt meta.owner on every model and every source table."""
-    import yaml
+    """docs/standards.md S8: dbt meta.owner on every model, source and source table.
 
+    Plain text scan (no YAML library in the CDK job): a model or source is a `  - name:` line,
+    a source table is a `      - name:` line; each must be followed by `meta:` / `owner: data-eng`.
+    """
     for name in ("schema.yml", "sources.yml"):
-        doc = yaml.safe_load((REPO_ROOT / "dbt" / "models" / name).read_text())
-        items = list(doc.get("models", []))
-        for source in doc.get("sources", []):
-            items += [source, *source["tables"]]
-        assert items
-        for item in items:
-            assert item.get("meta", {}).get("owner") == "data-eng", f"{name}: {item['name']}"
+        lines = (REPO_ROOT / "dbt" / "models" / name).read_text().splitlines()
+        found = 0
+        for i, line in enumerate(lines):
+            if line.startswith(("  - name: ", "      - name: ")):
+                found += 1
+                assert lines[i + 1].strip() == "meta:", f"{name}: {line.strip()}"
+                assert lines[i + 2].strip() == "owner: data-eng", f"{name}: {line.strip()}"
+        assert found
