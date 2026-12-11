@@ -7,9 +7,49 @@ sources:
     tables:
       - name: orders
         description: One row per order (Postgres), cleaned.
+        columns:
+          - name: order_id
+            data_tests:
+              # Rule 10 (docs/dq-rules.md), warn: the other side can arrive a run later.
+              - relationships:
+                  arguments:
+                    to: source('silver', 'order_status')
+                    field: order_id
+                  config:
+                    severity: warn
       - name: order_items
         description: One row per order line, cleaned.
+        columns:
+          - name: order_id
+            data_tests:
+              # Rule 10 (docs/dq-rules.md), warn: the other side can arrive a run later.
+              - relationships:
+                  arguments:
+                    to: source('silver', 'orders')
+                    field: order_id
+                  config:
+                    severity: warn
       - name: payments
         description: One row per payment, with refund_amount.
+        columns:
+          - name: order_id
+            data_tests:
+              # Rule 10 (docs/dq-rules.md), warn: the other side can arrive a run later.
+              - relationships:
+                  arguments:
+                    to: source('silver', 'orders')
+                    field: order_id
+                  config:
+                    severity: warn
       - name: order_status
         description: One row per order with shipped, delivered and cancelled times (DynamoDB).
+        columns:
+          - name: order_id
+            data_tests:
+              # Rule 10 (docs/dq-rules.md), warn: the other side can arrive a run later.
+              - relationships:
+                  arguments:
+                    to: source('silver', 'orders')
+                    field: order_id
+                  config:
+                    severity: warn
