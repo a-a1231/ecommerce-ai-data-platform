@@ -47,15 +47,23 @@ class GeneratorConfig:
     bad_data: frozenset[BadSwitch] = frozenset()
     bad_day: int = 40  # 0-based day index the bad-data switches fire on
     funnel_anomaly_day: int = 30  # 0-based day with the mobile checkout->order drop
+    # Optional per-switch day, replacing bad_day for that switch: ((switch, day), ...).
+    # Lets one simulation fire different switches on different days (test tooling).
+    bad_days: tuple[tuple[BadSwitch, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.days < 1:
             raise ValueError("days must be >= 1")
         if self.bad_data and not 0 <= self.bad_day < self.days:
             raise ValueError(f"bad_day {self.bad_day} is outside 0..{self.days - 1}")
+        for switch, day in self.bad_days:
+            if not 0 <= day < self.days:
+                raise ValueError(f"bad day {day} for {switch} is outside 0..{self.days - 1}")
 
     def date_of(self, day_index: int) -> date:
         return self.start_date + timedelta(days=day_index)
 
     def bad_active(self, switch: BadSwitch, day_index: int) -> bool:
-        return switch in self.bad_data and day_index == self.bad_day
+        return switch in self.bad_data and day_index == dict(self.bad_days).get(
+            switch, self.bad_day
+        )
