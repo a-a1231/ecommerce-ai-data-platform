@@ -7,6 +7,18 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
+DQ_NAMESPACE = "EDP/DataQuality"  # glue/dq_alerts.py
+DQ_METRIC = "DQIssues"
+
+
+def put_dq_metric_statement() -> iam.PolicyStatement:
+    """PutMetricData has no resource-level permissions, so the namespace condition is the limit."""
+    return iam.PolicyStatement(
+        actions=["cloudwatch:PutMetricData"],
+        resources=["*"],
+        conditions={"StringEquals": {"cloudwatch:namespace": DQ_NAMESPACE}},
+    )
+
 
 def tag_component(construct: Construct, component: str) -> None:
     """project and stage come from the stack; every resource gets its own component tag."""

@@ -372,3 +372,120 @@ def test_a_delete_row_with_an_unknown_status_is_ignored(silver, deequ, tmp_path)
     batch = large_batch(silver, deequ, "order_status", {"status": "lost", "_op": "D"})
     run = Run(tmp_path, batch, config(silver, "order_status"))
     assert run.merged and run.failed() == {}
+
+
+# --- the quarantined rows ------------------------------------------------------
+
+
+def offenders(silver, tmp_path, batch, cfg, table=None, cap=None):  # noqa: F811
+    """What checked_merge hands to quarantine, as dicts."""
+    got = []
+
+    def merge():
+        pass
+
+    try:
+        silver_dq.checked_merge(
+            batch, cfg, merge=merge, read_table=lambda: batch if table is None else table,
+            save=lambda _results: None, quarantine=lambda rows: got.extend(rows.collect()),
+            metrics_path=str(tmp_path / "m.json"), run_ms=RUN_MS,
+        )
+    except silver_dq.DataQualityError:
+        pass
+    return [r.asDict() for r in got]
+
+
+def rows_of(got, rule):
+    return sorted((r["key"] or "", r["reason"]) for r in got if r["rule"] == rule)
+
+
+def test_required_status_and_allowed_value_offenders_are_named(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=50, **{"4": {"total_amount": None},
+                                           "7": {"ord_sts_cd": "Z"}})
+    got = offenders(silver, tmp_path, batch, config(silver, "orders"))
+    assert rows_of(got, 'IsComplete "total_amount"') == [
+        ("4", 'breaks IsComplete "total_amount"')
+    ]
+    assert rows_of(got, 'IsComplete "status" (status)') == [("7", "unknown status code Z")]
+    assert all(r["_change_ts"] is not None for r in got)
+
+    batch = large_batch(silver, deequ, "order_status", {"status": "lost"}, n=20)
+    got = offenders(silver, tmp_path, batch, config(silver, "order_status"))
+    assert rows_of(got, 'AllowedValues "status"') == [("20", "unknown status value lost")]
+
+
+def test_the_critical_share_names_the_invalid_rows(silver, deequ, tmp_path):  # noqa: F811
+    bad = {str(i): {"total_amount": -1.0} for i in range(10)}
+    got = offenders(silver, tmp_path, orders(silver, deequ, n=100, **bad),
+                    config(silver, "orders"))
+    # the 1% rule is only a warning, so it quarantines nothing
+    assert {r["rule"] for r in got} == {"Invalid share <= 5%"}
+    assert rows_of(got, "Invalid share <= 5%") == sorted(
+        (str(i), "negative total_amount") for i in range(10)
+    )
+    assert all(r["_change_ts"] is not None for r in got)
+
+
+def test_the_invalid_rows_are_capped(silver, deequ):  # noqa: F811
+    cfg = config(silver, "orders")
+    bad = {str(i): {"total_amount": -1.0} for i in range(8)}
+    batch = orders(silver, deequ, n=30, **bad)
+    results = [("Invalid share <= 5%", "critical", "Failed", "x")]
+    rows = silver_dq.offending_rows(silver_dq.batch_frames(batch), silver_dq.batch_rules(cfg),
+                                    results, cfg["keys"], cap=3)
+    assert rows.count() == 3
+
+
+def test_duplicate_keys_are_listed_once_each(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20)
+    twice = batch.unionByName(batch.where("order_id in (1, 2)"))
+    got = offenders(silver, tmp_path, twice, config(silver, "orders"))
+    assert rows_of(got, 'IsUnique "order_id"') == [
+        ("1", "2 rows with this key"), ("2", "2 rows with this key"),
+    ]
+    got = offenders(silver, tmp_path, batch, config(silver, "orders"), table=twice)
+    assert [k for k, _ in rows_of(got, 'IsUnique "order_id" in table')] == ["1", "2"]
+
+
+def test_a_volume_failure_gives_one_row_without_a_key(silver, deequ, tmp_path):  # noqa: F811
+    cfg = config(silver, "orders")
+    table = table_of_days(deequ, {1: 5, 2: 999, 3: 1800, 4: 5})
+    results = silver_dq.check_table(table, table, cfg, str(tmp_path / "m.json"), RUN_MS)
+    rows = silver_dq.offending_rows(
+        {"table": table}, {"table": silver_dq.table_rules(cfg)}, results, cfg["keys"])
+    (row,) = rows.collect()
+    assert row["rule"] == "Rows per day >= 1000" and row["key"] is None
+    assert row["reason"] == "2026-12-02: 999"
+
+
+def test_offenders_are_capped_per_rule(silver, deequ):  # noqa: F811
+    cfg = config(silver, "orders")
+    batch = orders(silver, deequ, n=30, **{str(i): {"total_amount": None, "order_ts": None}
+                                           for i in range(8)})
+    rules = silver_dq.batch_rules(cfg)
+    results = [(f'IsComplete "{c}"', "critical", "Failed", "x")
+               for c in ("total_amount", "order_ts")]
+    rows = silver_dq.offending_rows(
+        silver_dq.batch_frames(batch), rules, results, cfg["keys"], cap=3)
+    got = [r["rule"] for r in rows.collect()]
+    assert sorted(got) == ['IsComplete "order_ts"'] * 3 + ['IsComplete "total_amount"'] * 3
+    assert silver_dq.QUARANTINE_CAP == 1000
+
+
+def test_no_critical_means_no_quarantine(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20, **{"1": {"customer_id": " "}})  # a warning only
+    assert offenders(silver, tmp_path, batch, config(silver, "orders")) == []
+
+
+def test_a_failing_quarantine_still_raises_the_quality_error(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20, **{"1": {"total_amount": None}})
+
+    def broken(_rows):
+        raise RuntimeError("no table")
+
+    with pytest.raises(silver_dq.DataQualityError):
+        silver_dq.checked_merge(
+            batch, config(silver, "orders"), merge=lambda: None, read_table=lambda: batch,
+            save=lambda _r: None, quarantine=broken, metrics_path=str(tmp_path / "m.json"),
+            run_ms=RUN_MS,
+        )

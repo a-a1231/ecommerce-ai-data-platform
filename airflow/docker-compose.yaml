@@ -16,3 +16,4 @@ services:
       - ./dags:/opt/airflow/dags:ro
       - ../config/sources:/opt/airflow/edp_config:ro
       - ../dbt:/opt/airflow/dbt:ro
+      - ../glue:/opt/airflow/edp_lib:ro

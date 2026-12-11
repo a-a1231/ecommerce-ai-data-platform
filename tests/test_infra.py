@@ -13,6 +13,7 @@ import shutil
 
 import pytest
 
+import dq_alerts
 from stages import ACCOUNT, BETA, GAMMA, PROD, REPO_ROOT, STAGES
 
 pytest.importorskip("aws_cdk")
@@ -34,6 +35,13 @@ TAGGABLE = {
     "AWS::SNS::Topic",
     "AWS::Events::Rule",
     "AWS::Athena::WorkGroup",
+    "AWS::CloudWatch::Alarm",
+}
+DQ_METRIC_STATEMENT = {
+    "Action": "cloudwatch:PutMetricData",
+    "Effect": "Allow",
+    "Resource": "*",  # PutMetricData has no resource-level permissions
+    "Condition": {"StringEquals": {"cloudwatch:namespace": "EDP/DataQuality"}},
 }
 # Resources CDK adds for BucketDeployment: its helper function and role, no choice of ours.
 HELPER_PREFIX = "CustomCDKBucketDeployment"
@@ -202,6 +210,8 @@ def test_everything_that_will_be_imported_is_retained(templates, stage):
 def test_no_wildcard_action_and_no_unexplained_wildcard_resource(templates, stack):
     for where, statement in statements(templates[stack]):
         assert "*" not in as_list(statement["Action"]), f"{stack}/{where}: Action *"
+        if statement == DQ_METRIC_STATEMENT:  # limited by its condition instead
+            continue
         for resource in as_list(statement.get("Resource", [])):
             if resource == "*":
                 assert where in ALLOWED_WILDCARD_RESOURCES, f"{stack}/{where}: Resource * (why?)"
@@ -338,7 +348,10 @@ def test_beta_glue_job_matches_the_live_job(templates):
         "--source": "orders",
         "--stage": "beta",  # new: the live job gets it at the first deploy
         "--enable-continuous-cloudwatch-log": "true",
-        "--extra-py-files": "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_dq.py",
+        "--extra-py-files": (
+            "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_dq.py,"
+            "s3://edp-beta-bronze-496744632397/_jobs/glue/dq_alerts.py"
+        ),
     }
 
 
@@ -347,7 +360,8 @@ def test_bronze_job_gets_its_dq_module_and_configs(templates, stage):
     lake = f"edp-{stage.name}-lakehouse"
     _, job = named(templates, lake, "AWS::Glue::Job", "Name", stage.glue_job)
     args = job["Properties"]["DefaultArguments"]
-    assert args["--extra-py-files"] == f"s3://{stage.bronze_bucket}/_jobs/glue/bronze_dq.py"
+    prefix = f"s3://{stage.bronze_bucket}/_jobs/glue/"
+    assert args["--extra-py-files"] == f"{prefix}bronze_dq.py,{prefix}dq_alerts.py"
 
     bucket_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.bronze_bucket)
     prefixes = {
@@ -389,7 +403,13 @@ def test_beta_glue_database_and_role_match(templates):
     )
     (inline,) = glue_role["Properties"]["Policies"]
     assert inline["PolicyName"] == "edp-beta-glue-s3"
-    landing, bronze = inline["PolicyDocument"]["Statement"]
+    landing, bronze, quarantine, metric = inline["PolicyDocument"]["Statement"]
+    assert quarantine == {  # the only write the role has in landing
+        "Action": "s3:PutObject",
+        "Effect": "Allow",
+        "Resource": "arn:aws:s3:::edp-beta-landing-496744632397/_quarantine/*",
+    }
+    assert metric == DQ_METRIC_STATEMENT
     assert landing["Action"] == ["s3:GetObject", "s3:ListBucket"]
     assert landing["Resource"] == [
         "arn:aws:s3:::edp-beta-landing-496744632397",
@@ -472,7 +492,10 @@ def test_silver_job_matches_the_brief(templates, stage):
         "--silver_bucket": f"edp-{n}-silver-{ACCOUNT}",
         "--stage": n,
         "--enable-continuous-cloudwatch-log": "true",
-        "--extra-py-files": f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_dq.py",
+        "--extra-py-files": (
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_dq.py,"
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/dq_alerts.py"
+        ),
         "--extra-jars": (
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/jars/deequ-2.0.21-spark-3.5.jar,"
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/jars/dqdl-1.0.0.jar"
@@ -567,7 +590,9 @@ def test_silver_role_can_do_only_what_the_job_does(templates, stage):
     assert role["DeletionPolicy"] == "Retain"
     (policy,) = props["Policies"]
     assert policy["PolicyName"] == f"edp-{n}-silver-glue"
-    bronze_s3, silver_s3, bronze_glue, silver_glue, logs = policy["PolicyDocument"]["Statement"]
+    statements_ = policy["PolicyDocument"]["Statement"]
+    bronze_s3, silver_s3, bronze_glue, silver_glue, logs, metric = statements_
+    assert metric == DQ_METRIC_STATEMENT
     g = f"arn:aws:glue:us-east-1:{ACCOUNT}"
 
     assert bronze_s3["Action"] == ["s3:GetObject", "s3:ListBucket"]  # read only
@@ -662,6 +687,43 @@ def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates
     (policy,) = [s for _, s in statements(templates[stack])]
     assert policy["Action"] == "sns:Publish"
     assert policy["Principal"] == {"Service": "events.amazonaws.com"}
+
+
+def test_one_alarm_in_beta_on_the_critical_dq_metric(templates):
+    alarm = one(templates, "edp-beta-orchestration", "AWS::CloudWatch::Alarm")
+    props = alarm["Properties"]
+    assert props["AlarmName"] == "edp-beta-dq-critical"
+    assert props["Threshold"] == 0
+    assert props["ComparisonOperator"] == "GreaterThanThreshold"
+    assert props["EvaluationPeriods"] == 1
+    assert props["TreatMissingData"] == "notBreaching"
+    assert "AlarmActions" not in props  # email is Phase 7
+    (math,) = [m for m in props["Metrics"] if "Expression" in m]
+    assert math["Expression"] == "SUM([bronze, silver, gold])"
+    metrics = [m["MetricStat"]["Metric"] for m in props["Metrics"] if "MetricStat" in m]
+    assert {m["Namespace"] for m in metrics} == {dq_alerts.NAMESPACE}
+    assert {m["MetricName"] for m in metrics} == {dq_alerts.METRIC}
+    got = sorted(tuple((d["Name"], d["Value"]) for d in m["Dimensions"]) for m in metrics)
+    assert got == [(("Layer", layer), ("Level", "critical"))
+                   for layer in ("bronze", "gold", "silver")]
+
+
+@pytest.mark.parametrize("stage", [GAMMA, PROD], ids=lambda s: s.name)
+def test_gamma_and_prod_have_no_dq_alarm(templates, stage):
+    """The metric has no stage dimension, so a second alarm would only repeat beta's."""
+    stack = f"edp-{stage.name}-orchestration"
+    assert not resources(templates, stack, "AWS::CloudWatch::Alarm")
+
+
+def test_alarm_metrics_stay_under_the_free_ten(templates):
+    used = [
+        sum("MetricStat" in m for m in res["Properties"].get("Metrics", [])) or 1
+        for template in templates.values()
+        for res in template["Resources"].values()
+        if res["Type"] == "AWS::CloudWatch::Alarm"
+    ]
+    assert len(used) == 1
+    assert sum(used) == 3
 
 
 # ---------- account stack (edp-account): GitHub OIDC role and the deny policy ----------

@@ -30,6 +30,10 @@ DQ_DDL = ("run_ts timestamp, stage string, layer string, source string, `table` 
           "batch_id string, rule string, level string, outcome string, detail string")
 SETTINGS = ("source", "required", "not_null", "not_blank_warning", "invalid_share", "volume")
 VOLUME_KEYS = ("day_column", "critical_min", "warning_min", "warning_max")
+# One offending row (or one per rule that no single row breaks) of a critical failure.
+OFFENDER_DDL = "key string, rule string, reason string, _change_ts timestamp"
+QUARANTINE_CAP = 1000  # rows per rule per run
+DUPLICATES = "duplicate keys"  # marks a uniqueness rule: its offenders are the repeated keys
 
 
 class DataQualityError(Exception):
@@ -73,36 +77,46 @@ def _all(value):
 
 
 def batch_rules(cfg):
-    """{phase: [(rule, level, constraint)]}; constraint adds itself to a pydeequ Check."""
+    """{phase: [(rule, level, constraint, bad)]}.
+
+    constraint adds itself to a pydeequ Check. bad says which rows break the rule: a SQL
+    condition, DUPLICATES, or None when no single row does (a share).
+    """
     dq = settings(cfg)
     keys = cfg["keys"]
-    every = [(f'IsComplete "{k}"', CRITICAL, lambda c, k=k: c.isComplete(k)) for k in keys]
+    every = [(f'IsComplete "{k}"', CRITICAL, lambda c, k=k: c.isComplete(k), f"{k} IS NULL")
+             for k in keys]
     every.append((f'IsUnique "{", ".join(keys)}"', CRITICAL,
-                  lambda c: c.hasUniqueness(list(keys), _all)))
+                  lambda c: c.hasUniqueness(list(keys), _all), DUPLICATES))
     for level in (WARNING, CRITICAL):
         limit = dq["invalid_share"][level]
         every.append((
             f"Invalid share <= {limit:.0%}", level,
             lambda c, level=level, limit=limit: c.satisfies(
                 "_is_valid", f"invalid share {level}", lambda v: v >= 1 - limit),
+            # the critical share names its rows; the warning is alert only
+            "NOT _is_valid" if level == CRITICAL else None,
         ))
-    written = [(f'IsComplete "{n}" (status)', CRITICAL, lambda c, n=n: c.isComplete(n))
-               for n in dq["not_null"]]
-    valid = [(f'IsComplete "{n}"', CRITICAL, lambda c, n=n: c.isComplete(n))
+    written = [(f'IsComplete "{n}" (status)', CRITICAL, lambda c, n=n: c.isComplete(n),
+                f"{n} IS NULL") for n in dq["not_null"]]
+    valid = [(f'IsComplete "{n}"', CRITICAL, lambda c, n=n: c.isComplete(n), f"{n} IS NULL")
              for n in dq["required"]]
     for name in cfg["validity"]["non_negative"]:
         # NULL is fine here (an optional amount); required columns are rule 2.
         valid.append((f'IsNonNegative "{name}"', CRITICAL,
                       lambda c, n=name: c.satisfies(f"{n} IS NULL OR {n} >= 0",
-                                                    f"{n} non negative", _all)))
+                                                    f"{n} non negative", _all),
+                      f"{name} < 0"))
     for name, values in cfg["validity"]["accepted"].items():  # NULL passes: rules 2 and 8
         written.append((f'AllowedValues "{name}"', CRITICAL,
                         lambda c, n=name, v=values: c.satisfies(_in_list(n, v),
-                                                                f"{n} allowed", _all)))
+                                                                f"{n} allowed", _all),
+                        f"NOT ({_in_list(name, values)})"))
     for name in dq["not_blank_warning"]:
         valid.append((f'NotBlank "{name}"', WARNING,
                       lambda c, n=name: c.satisfies(f"coalesce(trim({n}), '') <> ''",
-                                                    f"{n} not blank", _all)))
+                                                    f"{n} not blank", _all),
+                      f"coalesce(trim({name}), '') = ''"))
     return {"all": every, "written": written, "valid": valid}
 
 
@@ -115,7 +129,7 @@ def run_deequ(df, rules, metrics_path, run_ms, tags):
     if not rules:
         return []
     if df.isEmpty():
-        return [(rule, level, PASSED, "no rows to check") for rule, level, _ in rules]
+        return [(rule, level, PASSED, "no rows to check") for rule, level, *_ in rules]
 
     from pydeequ.checks import Check, CheckLevel
     from pydeequ.repository import FileSystemMetricsRepository, ResultKey
@@ -124,13 +138,13 @@ def run_deequ(df, rules, metrics_path, run_ms, tags):
     spark = df.sparkSession
     repository = FileSystemMetricsRepository(spark, metrics_path)
     run = VerificationSuite(spark).onData(df).useRepository(repository)
-    for rule, _, constraint in rules:  # one Check per rule, named after it
+    for rule, _, constraint, *_ in rules:  # one Check per rule, named after it
         run = run.addCheck(constraint(Check(spark, CheckLevel.Error, rule)))
     result = run.saveOrAppendResult(ResultKey(spark, run_ms, tags)).run()
     got = {r["check"]: r for r in
            VerificationResult.checkResultsAsDataFrame(spark, result).collect()}
     out = []
-    for rule, level, _ in rules:
+    for rule, level, *_ in rules:
         row = got.get(rule)
         if row is None:  # fail closed
             out.append((rule, CRITICAL, FAILED, "not evaluated"))
@@ -141,10 +155,15 @@ def run_deequ(df, rules, metrics_path, run_ms, tags):
     return out
 
 
+def batch_frames(cleaned):
+    """The rows each group of batch_rules looks at."""
+    written = cleaned.where("coalesce(_op, '') <> 'D'")
+    return {"all": cleaned, "written": written, "valid": written.where("_is_valid")}
+
+
 def check_batch(cleaned, cfg, metrics_path, run_ms):
     """Rules 1-5, 8 and 9 on the cleaned batch, before anything is merged."""
-    written = cleaned.where("coalesce(_op, '') <> 'D'")
-    frames = {"all": cleaned, "written": written, "valid": written.where("_is_valid")}
+    frames = batch_frames(cleaned)
     results = []
     for phase, rules in batch_rules(cfg).items():
         tags = {"table": cfg["table"], "rows": phase}
@@ -172,14 +191,19 @@ def day_counts(table, batch, day_column):
     return touched.join(counts, "day", "left").selectExpr("day", "coalesce(count, 0) AS rows")
 
 
+def table_rules(cfg):
+    """Rule 1 across the whole table, as batch_rules gives its rules."""
+    keys = cfg["keys"]
+    rules = [(f'IsComplete "{k}" in table', CRITICAL, lambda c, k=k: c.isComplete(k),
+              f"{k} IS NULL") for k in keys]
+    rules.append((f'IsUnique "{", ".join(keys)}" in table', CRITICAL,
+                  lambda c: c.hasUniqueness(list(keys), _all), DUPLICATES))
+    return rules
+
+
 def check_table(table, batch, cfg, metrics_path, run_ms):
     """After the MERGE: rule 1 across the whole Silver table, and rule 11."""
-    keys = cfg["keys"]
-    unique = [(f'IsComplete "{k}" in table', CRITICAL, lambda c, k=k: c.isComplete(k))
-              for k in keys]
-    unique.append((f'IsUnique "{", ".join(keys)}" in table', CRITICAL,
-                   lambda c: c.hasUniqueness(list(keys), _all)))
-    results = run_deequ(table, unique, metrics_path, run_ms,
+    results = run_deequ(table, table_rules(cfg), metrics_path, run_ms,
                         {"table": cfg["table"], "rows": "table"})
 
     volume = settings(cfg)["volume"]
@@ -220,18 +244,82 @@ def raise_if_critical(table, results, when):
         raise DataQualityError(f"{table} {when}: " + "; ".join(failed))
 
 
-def checked_merge(cleaned, cfg, *, merge, read_table, save, metrics_path, run_ms):
+def _key_text(keys):
+    if len(keys) == 1:
+        return f"CAST({keys[0]} AS string)"
+    return "concat_ws('|', " + ", ".join(f"CAST({k} AS string)" for k in keys) + ")"
+
+
+def _sql_text(text):
+    return "'" + str(text).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def offending_rows(frames, rules, results, keys, cap=QUARANTINE_CAP):
+    """The rows behind the critical failures, as OFFENDER_DDL; None if nothing is critical.
+
+    frames and rules are keyed by phase, as batch_frames and batch_rules give them. A failed rule
+    that no row can be named for (rows per day) gives one row with its detail and no key.
+    """
+    failed = {rule: detail for rule, level, outcome, detail in results
+              if level == CRITICAL and outcome != PASSED}
+    if not failed:
+        return None
+    where = {rule: (phase, bad) for phase, group in rules.items() for rule, _, _, bad in group}
+    spark = next(iter(frames.values())).sparkSession
+    parts = []
+    for rule, detail in failed.items():
+        phase, bad = where.get(rule, (None, None))
+        rows = None
+        if bad == DUPLICATES:
+            rows = (frames[phase].groupBy(*keys)
+                    .agg({"*": "count", "_change_ts": "max"})
+                    .where("`count(1)` > 1")
+                    .selectExpr(f"{_key_text(keys)} AS key", f"{_sql_text(rule)} AS rule",
+                                "concat(`count(1)`, ' rows with this key') AS reason",
+                                "`max(_change_ts)` AS _change_ts"))
+        elif bad is not None:
+            rows = frames[phase].where(bad).selectExpr(
+                f"{_key_text(keys)} AS key", f"{_sql_text(rule)} AS rule",
+                f"coalesce(_dq_reason, {_sql_text('breaks ' + rule)}) AS reason", "_change_ts")
+        if rows is None or rows.isEmpty():
+            parts.append(spark.createDataFrame([(None, rule, detail, None)], OFFENDER_DDL))
+        else:
+            parts.append(rows.limit(cap))
+    out = parts[0]
+    for part in parts[1:]:
+        out = out.unionByName(part)
+    return out
+
+
+def _quarantine(quarantine, frames, rules, results, keys):
+    """Hand the offending rows over. Best effort: the failure itself must be what is raised."""
+    if quarantine is None:
+        return
+    try:
+        rows = offending_rows(frames, rules, results, keys)
+        if rows is not None:
+            quarantine(rows)
+    except Exception as err:
+        print(f"quarantine not written: {err}")
+
+
+def checked_merge(cleaned, cfg, *, merge, read_table, save, metrics_path, run_ms,
+                  quarantine=None):
     """Check the batch, MERGE, check the table. Results are saved before any raise.
 
     merge() writes the batch, read_table() returns the Silver table after it, save(results)
-    stores [(rule, level, outcome, detail)].
+    stores [(rule, level, outcome, detail)], quarantine(rows) stores the offending rows of a
+    critical failure (OFFENDER_DDL).
     """
     results = check_batch(cleaned, cfg, metrics_path, run_ms)
     save(results)
+    _quarantine(quarantine, batch_frames(cleaned), batch_rules(cfg), results, cfg["keys"])
     raise_if_critical(cfg["table"], results, "batch not merged")
     merge()
-    results = check_table(read_table(), cleaned, cfg, metrics_path, run_ms)
+    table = read_table()
+    results = check_table(table, cleaned, cfg, metrics_path, run_ms)
     save(results)
+    _quarantine(quarantine, {"table": table}, {"table": table_rules(cfg)}, results, cfg["keys"])
     raise_if_critical(cfg["table"], results, "merged, but the table fails")
 
 

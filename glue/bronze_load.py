@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import boto3
 import bronze_dq  # shipped to the job with --extra-py-files
+import dq_alerts  # shipped the same way
 from awsglue.utils import getResolvedOptions
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
@@ -207,8 +208,9 @@ def file_columns(inp, files, raw, keys, expected):
     return out
 
 
-def check_columns(config, defaults, table, inputs):
-    """Rule 6 for one table, file by file. inputs: [(inp, files, raw or None)]."""
+def check_columns(config, defaults, table, inputs, missing=None):
+    """Rule 6 for one table, file by file. inputs: [(inp, files, raw or None)].
+    missing, if given, collects (table, file, rule, reason) for the quarantine."""
     silver = read_config(f"silver/{table}.json", optional=True)
     keys = next(t["keys"] for t in config["tables"] if t["table"] == table)
     checked = []
@@ -218,6 +220,8 @@ def check_columns(config, defaults, table, inputs):
         if expected:
             found = file_columns(inp, files, raw, keys, expected)
             checked += [(name, expected, present) for name, present in found.items()]
+    if missing is not None:
+        missing.extend((table, *gap) for gap in bronze_dq.missing_columns(checked))
     return bronze_dq.column_results(checked)
 
 
@@ -241,6 +245,31 @@ def write_dq_results(source, batch_id, now, results):
     spark.createDataFrame(rows, DQ_DDL).writeTo(DQ_RESULTS).append()
 
 
+def quarantine_files(source, batch_id, offenders, now):
+    """Copy the offending files and a _reason.json to _quarantine/ in the landing bucket.
+
+    The originals stay where they are: the next run reads them again and fails again, so the
+    source stays stopped until someone fixes it (CDC order matters). Best effort, because the
+    run fails either way and its own error must be the one reported.
+    """
+    bucket = args["landing_bucket"]
+    for name in dict.fromkeys(name for name, _, _ in offenders):
+        try:
+            source_bucket, key = bronze_dq.split_s3(name)
+            S3.copy_object(Bucket=bucket,
+                           Key=bronze_dq.quarantine_key(source, batch_id, name),
+                           CopySource={"Bucket": source_bucket, "Key": key})
+        except Exception as err:
+            print(f"quarantine copy failed for {name}: {err}")
+    key = bronze_dq.quarantine_prefix(source, batch_id) + "_reason.json"
+    try:
+        body = json.dumps(bronze_dq.reason_records(source, batch_id, offenders, now), indent=2)
+        S3.put_object(Bucket=bucket, Key=key, Body=body.encode())
+        print(f"quarantined: s3://{bucket}/{key}")
+    except Exception as err:
+        print(f"quarantine reason not written: {err}")
+
+
 def critical(results):
     return [r for r in results if r[2] == bronze_dq.CRITICAL and r[3] != bronze_dq.PASSED]
 
@@ -254,10 +283,12 @@ def run_checks(config, batch_id, now, pending):
     defaults = read_config("dq/bronze.json")
     results = []  # (table, rule, level, outcome, detail)
     new = {}
+    missing = []  # (table, file, rule, reason) from rule 6
     try:
         results.append((None, *check_freshness(config, defaults, now)))
         for table, inputs in pending.items():
-            results += [(table, *r) for r in check_columns(config, defaults, table, inputs)]
+            results += [(table, *r) for r in
+                        check_columns(config, defaults, table, inputs, missing)]
         if not critical(results):  # a file without its columns cannot be read as expected
             for table, inputs in pending.items():
                 for inp, files, raw in inputs:
@@ -272,12 +303,18 @@ def run_checks(config, batch_id, now, pending):
     finally:
         if results:  # kept even when a check or the run fails
             write_dq_results(config["source"], batch_id, now, results)
+            dq_alerts.publish("bronze", *dq_alerts.count_issues((r[2], r[3]) for r in results))
     for table, rule, level, outcome, detail in results:
         if outcome != bronze_dq.PASSED:
             word = "WARNING" if level == bronze_dq.WARNING else "CRITICAL"
             print(f"DQ {word} {config['source']}.{table or '*'}: {rule} -> {outcome} ({detail})")
     failed = [f"{t}: {rule} ({detail})" for t, rule, _, _, detail in critical(results)]
     if failed:
+        table_files = {t: [name for _, files, _ in inputs for name in files]
+                       for t, inputs in pending.items()}
+        offenders = bronze_dq.offending_files(results, table_files, missing)
+        if offenders:
+            quarantine_files(config["source"], batch_id, offenders, now)
         raise bronze_dq.DataQualityError(
             f"{config['source']} batch {batch_id} not loaded: " + "; ".join(failed))
     return new
