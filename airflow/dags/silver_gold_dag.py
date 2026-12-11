@@ -23,6 +23,9 @@ SILVER_TABLES = ("orders", "order_items", "payments", "order_status")  # load in
 # dbt has its own virtualenv (built in airflow/Dockerfile), never Airflow's own Python
 DBT = "/home/airflow/dbt-venv/bin/dbt"
 DBT_DIR = "/opt/airflow/dbt"
+# glue/ is mounted here (docker-compose.yaml); dq_alerts.py puts the Gold errors and warnings
+DQ_ALERTS = "/opt/airflow/edp_lib/dq_alerts.py"
+RUN_RESULTS = "/tmp/dbt/target/run_results.json"
 
 
 def alert(context):
@@ -62,7 +65,13 @@ with DAG(
 
     dbt_build = BashOperator(
         task_id="dbt_build",
-        bash_command=f"{DBT} build --project-dir {DBT_DIR} --profiles-dir {DBT_DIR}",
+        # Publish dbt's errors and warnings whether it passed or not, then keep its exit code.
+        # The old results file goes first, so a build that writes none publishes nothing.
+        bash_command=(
+            f"rm -f {RUN_RESULTS}; "
+            f"{DBT} build --project-dir {DBT_DIR} --profiles-dir {DBT_DIR}; rc=$?; "
+            f"python {DQ_ALERTS} {RUN_RESULTS}; exit $rc"
+        ),
         # append_env keeps the AWS variables the Glue tasks use; the paths keep the mount untouched
         append_env=True,
         env={

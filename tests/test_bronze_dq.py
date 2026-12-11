@@ -262,6 +262,77 @@ def test_a_column_failure_stops_before_the_files_are_read(job, monkeypatch):
     assert names(job) == ["write_dq_results"]
 
 
+# ---------- quarantine ----------
+URI = "s3://edp-beta-landing-496744632397/dms/orders/orders/a.parquet"
+
+
+def test_quarantine_key_keeps_the_original_path():
+    assert bronze_dq.quarantine_key("orders", "orders-1", URI) == (
+        "_quarantine/orders/orders-1/dms/orders/orders/a.parquet"
+    )
+    assert bronze_dq.split_s3("s3://b/x/a%20b.jsonl") == ("b", "x/a b.jsonl")
+    with pytest.raises(ValueError):
+        bronze_dq.split_s3("a.parquet")
+
+
+def test_reason_records_have_run_source_file_rule_reason_and_time():
+    (record,) = bronze_dq.reason_records("orders", "orders-1", [(URI, "r", "why")], NOW)
+    assert record == {"run_id": "orders-1", "source": "orders", "file": URI, "rule": "r",
+                      "reason": "why", "time": NOW.isoformat()}
+
+
+def test_offending_files_by_column_by_table_and_none_for_freshness():
+    missing = bronze_dq.missing_columns([("f1", ["a", "b"], {"a"}), ("f2", ["a"], {"a"})])
+    assert missing == [("f1", 'ColumnExists "b"', 'column "b" is missing')]
+    results = [
+        (None, "Freshness <= 26h", "critical", "Failed", "old"),
+        ("orders", 'ColumnExists "b"', "critical", "Failed", "missing in f1"),
+        ("order_items", "RowCount > 0", "critical", "Failed", "empty"),
+        ("orders", "RowCount > 0", "warning", "Failed", "empty"),
+    ]
+    got = bronze_dq.offending_files(
+        results, {"orders": ["f1", "f2"], "order_items": ["i1"]},
+        [("orders", *gap) for gap in missing],
+    )
+    assert got == [("f1", 'ColumnExists "b"', 'column "b" is missing'),
+                   ("i1", "RowCount > 0", "empty")]
+
+
+def test_a_critical_failure_copies_the_files_and_keeps_the_originals(job, monkeypatch):
+    monkeypatch.setattr(job, "new_files", lambda inp: [URI] if inp["system"] == "dms.orders"
+                        else [])  # fmt: skip
+    monkeypatch.setattr(job, "check_table",
+                        lambda *_: [("RowCount > 0", "critical", "Failed", None)])
+    with pytest.raises(bronze_dq.DataQualityError):
+        job.main()
+    (copy,) = job.S3.copy_object.call_args_list
+    assert copy.kwargs["CopySource"] == {
+        "Bucket": "edp-beta-landing-496744632397", "Key": "dms/orders/orders/a.parquet",
+    }
+    assert copy.kwargs["Key"].startswith("_quarantine/orders/orders-")
+    assert copy.kwargs["Key"].endswith("/dms/orders/orders/a.parquet")
+    (reason,) = job.S3.put_object.call_args_list
+    assert reason.kwargs["Key"].endswith("/_reason.json")
+    assert json.loads(reason.kwargs["Body"])[0]["file"] == URI
+    job.S3.delete_object.assert_not_called()
+
+
+def test_a_failing_copy_still_raises_the_quality_error(job, monkeypatch):
+    monkeypatch.setattr(job, "check_table",
+                        lambda *_: [("RowCount > 0", "critical", "Failed", None)])
+    job.S3.copy_object.side_effect = RuntimeError("denied")
+    with pytest.raises(bronze_dq.DataQualityError):
+        job.main()
+
+
+def test_a_warning_quarantines_nothing(job, monkeypatch):
+    monkeypatch.setattr(job, "check_table",
+                        lambda *_: [("RowCount > 0", "warning", "Failed", None)])
+    job.main()
+    job.S3.copy_object.assert_not_called()
+    job.S3.put_object.assert_not_called()
+
+
 # ---------- rule 6 on real files (local Spark) ----------
 @pytest.fixture(scope="module")
 def spark():

@@ -11,6 +11,7 @@ section; every key is optional:
 """
 
 from datetime import UTC
+from urllib.parse import unquote
 
 CRITICAL = "critical"
 WARNING = "warning"
@@ -106,6 +107,50 @@ def column_results(files):
         outcome = FAILED if lacking else PASSED
         rows.append((f'ColumnExists "{column}"', CRITICAL, outcome, detail))
     return rows
+
+
+def missing_columns(files):
+    """Rule 6 by file. files as for column_results -> [(file, rule, reason)], one per gap."""
+    return [(name, f'ColumnExists "{column}"', f'column "{column}" is missing')
+            for name, expected, present in files for column in expected if column not in present]
+
+
+def offending_files(results, table_files, missing):
+    """[(file, rule, reason)] behind the critical failures.
+
+    results: [(table, rule, level, outcome, detail)]. missing: [(table, file, rule, reason)] from
+    rule 6. Any other critical on a table blames all of that table's new files (table_files).
+    A critical with no table (freshness) has no file.
+    """
+    out = [(name, rule, reason) for _, name, rule, reason in missing]
+    for table, rule, level, outcome, detail in results:
+        if level != CRITICAL or outcome == PASSED or rule.startswith("ColumnExists "):
+            continue
+        out += [(name, rule, detail or rule) for name in table_files.get(table, [])]
+    return list(dict.fromkeys(out))
+
+
+def split_s3(uri):
+    """s3://bucket/key -> (bucket, key). Spark reports file names percent-encoded."""
+    if not uri.startswith("s3://") or "/" not in uri[5:]:
+        raise ValueError(f"not an s3 file: {uri}")
+    bucket, key = uri[5:].split("/", 1)
+    return bucket, unquote(key)
+
+
+def quarantine_prefix(source, run_id):
+    return f"_quarantine/{source}/{run_id}/"
+
+
+def quarantine_key(source, run_id, file_uri):
+    """The original key under the quarantine prefix, so equal file names cannot collide."""
+    return quarantine_prefix(source, run_id) + split_s3(file_uri)[1]
+
+
+def reason_records(source, run_id, offenders, time):
+    """The content of _reason.json. offenders: [(file, rule, reason)]."""
+    return [{"run_id": run_id, "source": source, "file": name, "rule": rule, "reason": reason,
+             "time": time.isoformat()} for name, rule, reason in offenders]
 
 
 def judge(results, levels):

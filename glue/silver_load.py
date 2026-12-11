@@ -14,6 +14,7 @@ import json
 import sys
 from datetime import UTC, date, datetime, timedelta
 
+import dq_alerts
 import silver_dq
 
 ACCOUNT = "496744632397"
@@ -33,6 +34,8 @@ RUNS_DDL = (
     "status string"
 )
 REJECTS_DDL = "table_name string, reason string, raw_row string, run_time timestamp"
+QUARANTINE_DDL = ("run_id string, `table` string, key string, rule string, reason string, "
+                  "_change_ts timestamp, quarantined_at timestamp")
 
 
 # --- config ---------------------------------------------------------------
@@ -279,13 +282,27 @@ def merge(spark, cleaned, cfg, db):
 
 
 # --- data quality results ---------------------------------------------------
+def dq_run_id(cfg, run_time):
+    return f"{cfg['table']}-{run_time:%Y%m%dT%H%M%SZ}"
+
+
 def write_dq_results(spark, db, cfg, stage, run_time, results):
     """results: [(rule, level, outcome, detail)]. Same columns as the Bronze _dq_results."""
     spark.sql(f"CREATE TABLE IF NOT EXISTS {db}._dq_results ({silver_dq.DQ_DDL}) USING iceberg")
-    batch_id = f"{cfg['table']}-{run_time:%Y%m%dT%H%M%SZ}"
-    rows = [(run_time, stage, "silver", cfg["dq"]["source"], cfg["table"], batch_id, *r)
+    rows = [(run_time, stage, "silver", cfg["dq"]["source"], cfg["table"],
+             dq_run_id(cfg, run_time), *r)
             for r in results]
     spark.createDataFrame(rows, silver_dq.DQ_DDL).writeTo(f"{db}._dq_results").append()
+    dq_alerts.publish("silver", *dq_alerts.count_issues((r[1], r[2]) for r in results))
+
+
+def write_quarantine(spark, db, cfg, run_time, rows):
+    """rows: silver_dq.OFFENDER_DDL. Created and appended the way _dq_results is."""
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {db}._quarantine ({QUARANTINE_DDL}) USING iceberg")
+    rows.selectExpr(
+        f"{_lit(dq_run_id(cfg, run_time))} AS run_id", f"{_lit(cfg['table'])} AS `table`",
+        "key", "rule", "reason", "_change_ts", f"{_ts(run_time)} AS quarantined_at",
+    ).writeTo(f"{db}._quarantine").append()
 
 
 # --- step 8: the run log ---------------------------------------------------
@@ -380,6 +397,7 @@ def main(argv=None):
             merge=merge_batch,
             read_table=lambda: spark.table(target),
             save=lambda results: write_dq_results(spark, db, cfg, args.stage, run_time, results),
+            quarantine=lambda rows: write_quarantine(spark, db, cfg, run_time, rows),
             metrics_path=f"s3://{args.silver_bucket}/_dq_metrics/{cfg['table']}.json",
             run_ms=int(run_time.timestamp() * 1000),
         )

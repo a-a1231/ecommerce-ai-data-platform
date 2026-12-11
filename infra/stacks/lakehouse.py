@@ -9,7 +9,13 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3_deployment as s3deploy
 from constructs import Construct
 
-from stacks.common import aws_managed, plain_bucket, retain, tag_component
+from stacks.common import (
+    aws_managed,
+    plain_bucket,
+    put_dq_metric_statement,
+    retain,
+    tag_component,
+)
 from stages import REPO_ROOT, Stage
 
 SCRIPT_PREFIX = "_jobs/glue/"
@@ -79,6 +85,11 @@ class LakehouseStack(Stack):
                                 f"arn:aws:s3:::{stage.bronze_bucket}/*",
                             ],
                         ),
+                        iam.PolicyStatement(  # copies of files that failed a critical check
+                            actions=["s3:PutObject"],
+                            resources=[f"arn:aws:s3:::{stage.landing_bucket}/_quarantine/*"],
+                        ),
+                        put_dq_metric_statement(),
                     ]
                 )
             },
@@ -110,7 +121,10 @@ class LakehouseStack(Stack):
                 "--source": "orders",
                 "--stage": stage.name,
                 "--enable-continuous-cloudwatch-log": "true",
-                "--extra-py-files": f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}bronze_dq.py",
+                "--extra-py-files": ",".join(
+                    f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}{module}"
+                    for module in ("bronze_dq.py", "dq_alerts.py")
+                ),
             },
         )
         tag_component(job, "bronze")
@@ -153,7 +167,8 @@ class LakehouseStack(Stack):
             "GlueScript",
             sources=[
                 s3deploy.Source.asset(
-                    str(REPO_ROOT / "glue"), exclude=["*", "!bronze_load.py", "!bronze_dq.py"]
+                    str(REPO_ROOT / "glue"),
+                    exclude=["*", "!bronze_load.py", "!bronze_dq.py", "!dq_alerts.py"],
                 )
             ],
             destination_bucket=bronze,
@@ -284,6 +299,7 @@ class LakehouseStack(Stack):
                                 ":log-group:/aws-glue/jobs/*"
                             ],
                         ),
+                        put_dq_metric_statement(),
                     ]
                 )
             },
@@ -311,7 +327,10 @@ class LakehouseStack(Stack):
                 "--silver_bucket": stage.silver_bucket,
                 "--stage": stage.name,
                 "--enable-continuous-cloudwatch-log": "true",
-                "--extra-py-files": f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}silver_dq.py",
+                "--extra-py-files": ",".join(
+                    f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}{module}"
+                    for module in ("silver_dq.py", "dq_alerts.py")
+                ),
                 "--extra-jars": ",".join(
                     f"s3://{stage.silver_bucket}/{JAR_PREFIX}{jar}" for jar in DEEQU_JARS
                 ),
@@ -339,7 +358,8 @@ class LakehouseStack(Stack):
             "SilverGlueScript",
             sources=[
                 s3deploy.Source.asset(
-                    str(REPO_ROOT / "glue"), exclude=["*", "!silver_load.py", "!silver_dq.py"]
+                    str(REPO_ROOT / "glue"),
+                    exclude=["*", "!silver_load.py", "!silver_dq.py", "!dq_alerts.py"],
                 )
             ],
             destination_bucket=silver,
