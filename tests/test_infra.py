@@ -1000,11 +1000,15 @@ def test_every_dbt_model_and_source_has_an_owner():
     Plain text scan (no YAML library in the CDK job): a model or source is a `  - name:` line,
     a source table is a `      - name:` line; each must be followed by `meta:` / `owner: data-eng`.
     """
-    for name in ("schema.yml", "sources.yml"):
+    # schema.yml: models only (its columns sit at the same indent as source tables)
+    for name, prefixes in (
+        ("schema.yml", ("  - name: ",)),
+        ("sources.yml", ("  - name: ", "      - name: ")),
+    ):
         lines = (REPO_ROOT / "dbt" / "models" / name).read_text().splitlines()
         found = 0
         for i, line in enumerate(lines):
-            if line.startswith(("  - name: ", "      - name: ")):
+            if line.startswith(prefixes):
                 found += 1
                 assert lines[i + 1].strip() == "meta:", f"{name}: {line.strip()}"
                 assert lines[i + 2].strip() == "owner: data-eng", f"{name}: {line.strip()}"
