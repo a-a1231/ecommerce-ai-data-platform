@@ -320,3 +320,55 @@ def test_business_day_is_new_york(silver, deequ):  # noqa: F811
     got = {str(r["day"]): r["rows"] for r in
            silver_dq.day_counts(table, table, "order_ts").collect()}
     assert got == {"2026-12-02": 1, "2026-12-03": 1}  # 04:00 UTC is still the day before
+
+
+# --- rule 5: allowed values on every row to be written ---------------------------
+
+GOOD_ROWS = {
+    "order_status": {"status": "placed", "placed_at": "2026-10-03T00:00:00"},
+    "payments": {"order_id": "1", "amount": "10.00", "payment_status": "captured",
+                 "payment_ts": "2026-10-03T00:00:00"},
+}
+
+
+def large_batch(silver, spark, table, odd, n=8000):  # noqa: F811
+    """n valid rows of a table plus one more with the changes in odd, after clean()."""
+    cfg = config(silver, table)
+    names = [c["name"] for c in cfg["columns"]]
+    ddl = ", ".join(f"{c} string" for c in names)
+    ddl += ", _op string, _change_ts timestamp, _batch_id string"
+
+    def row(i, changes):
+        values = {**GOOD_ROWS[table], cfg["keys"][0]: str(i), "_op": "U",
+                  "_change_ts": T1, "_batch_id": "b1", **changes}
+        return tuple(values.get(c) for c in [*names, "_op", "_change_ts", "_batch_id"])
+
+    rows = [row(i, {}) for i in range(n)] + [row(n, odd)]
+    return silver.clean(spark.createDataFrame(rows, ddl), cfg).cache()
+
+
+@pytest.mark.parametrize("table, column, value", [
+    ("order_status", "status", "lost"),
+    ("payments", "payment_status", "chargeback"),
+])
+def test_one_unknown_value_in_a_large_batch_stops_the_merge(
+    silver, deequ, tmp_path, table, column, value  # noqa: F811
+):
+    batch = large_batch(silver, deequ, table, {column: value})
+    assert batch.count() == 8001 and batch.where("NOT _is_valid").count() == 1
+    run = Run(tmp_path, batch, config(silver, table))
+    assert not run.merged and "batch not merged" in run.error
+    # rule 4 passes at this size, so rule 5 is the only thing that can catch it
+    assert run.failed() == {f'AllowedValues "{column}"': "critical"}
+
+
+def test_a_null_status_is_not_a_rule_5_failure(silver, deequ, tmp_path):  # noqa: F811
+    batch = large_batch(silver, deequ, "order_status", {"status": None}, n=20)
+    run = Run(tmp_path, batch, config(silver, "order_status"))
+    assert run.failed() == {'IsComplete "status"': "critical"}  # rule 2
+
+
+def test_a_delete_row_with_an_unknown_status_is_ignored(silver, deequ, tmp_path):  # noqa: F811
+    batch = large_batch(silver, deequ, "order_status", {"status": "lost", "_op": "D"})
+    run = Run(tmp_path, batch, config(silver, "order_status"))
+    assert run.merged and run.failed() == {}

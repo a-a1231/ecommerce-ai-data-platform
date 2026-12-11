@@ -6,9 +6,10 @@ The rules of one table come from config/silver/<table>.json: "keys" (rule 1), "d
 
 Which rows each rule looks at, on the cleaned batch before the MERGE:
 - 1 and 4: every row.
-- 8: every row that will be written (not a delete). An unknown orders status code is NULL *and*
-  invalid after clean(), so looking only at valid rows could never catch it.
-- 2, 3, 5, 9: rows that will be written and have _is_valid = true.
+- 5, 8: every row that will be written (not a delete). clean() already marks an unknown value as
+  invalid (and turns an unknown orders status code into NULL), so looking only at valid rows could
+  never catch it. One such row stops the batch, however large it is.
+- 2, 3, 9: rows that will be written and have _is_valid = true.
 Delete rows are left out of the value rules: they carry little but the key and write nothing.
 After the MERGE: rule 1 on the whole table, and rule 11 on the table's rows per business day.
 
@@ -94,10 +95,10 @@ def batch_rules(cfg):
         valid.append((f'IsNonNegative "{name}"', CRITICAL,
                       lambda c, n=name: c.satisfies(f"{n} IS NULL OR {n} >= 0",
                                                     f"{n} non negative", _all)))
-    for name, values in cfg["validity"]["accepted"].items():
-        valid.append((f'AllowedValues "{name}"', CRITICAL,
-                      lambda c, n=name, v=values: c.satisfies(_in_list(n, v),
-                                                              f"{n} allowed", _all)))
+    for name, values in cfg["validity"]["accepted"].items():  # NULL passes: rules 2 and 8
+        written.append((f'AllowedValues "{name}"', CRITICAL,
+                        lambda c, n=name, v=values: c.satisfies(_in_list(n, v),
+                                                                f"{n} allowed", _all)))
     for name in dq["not_blank_warning"]:
         valid.append((f'NotBlank "{name}"', WARNING,
                       lambda c, n=name: c.satisfies(f"coalesce(trim({n}), '') <> ''",
