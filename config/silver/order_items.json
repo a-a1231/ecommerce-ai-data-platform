@@ -50,6 +50,29 @@
       "unit_price",
       "item_disc_amt"
     ],
-    "accepted": {}
+    "accepted": {
+      "currency": [
+        "USD"
+      ]
+    }
+  },
+  "dq": {
+    "source": "orders",
+    "required": [
+      "order_id",
+      "product_id",
+      "quantity",
+      "unit_price"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "created_at",
+      "critical_min": 2300,
+      "warning_min": 3500,
+      "warning_max": 6000
+    }
   }
 }

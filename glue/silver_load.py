@@ -3,7 +3,8 @@
     --table orders|order_items|payments|order_status  --stage beta  --as_of 2026-12-09
 
 Steps (each one is a small function that takes and returns DataFrames, so they run locally):
-read_window -> split_rejects -> drop_retry_duplicates -> latest_per_key -> clean -> MERGE.
+read_window -> split_rejects -> drop_retry_duplicates -> latest_per_key -> clean ->
+data quality checks (silver_dq.py) -> MERGE -> table checks.
 The logic is Spark SQL; Python only builds the SQL text from the config and wires the steps.
 Nothing at import time touches Spark, AWS or Glue.
 """
@@ -12,6 +13,8 @@ import argparse
 import json
 import sys
 from datetime import UTC, date, datetime, timedelta
+
+import silver_dq
 
 ACCOUNT = "496744632397"
 WINDOW_DAYS = 30
@@ -48,6 +51,7 @@ def parse_config(text):
     cfg["validity"].setdefault("non_negative", [])
     cfg["validity"].setdefault("accepted", {})
     cfg.setdefault("partition", None)
+    silver_dq.settings(cfg)  # fail early on a bad "dq" section
     return cfg
 
 
@@ -268,6 +272,16 @@ def merge(spark, cleaned, cfg, db):
     spark.sql(merge_sql(cfg, db, "_silver_merge_src"))
 
 
+# --- data quality results ---------------------------------------------------
+def write_dq_results(spark, db, cfg, stage, run_time, results):
+    """results: [(rule, level, outcome, detail)]. Same columns as the Bronze _dq_results."""
+    spark.sql(f"CREATE TABLE IF NOT EXISTS {db}._dq_results ({silver_dq.DQ_DDL}) USING iceberg")
+    batch_id = f"{cfg['table']}-{run_time:%Y%m%dT%H%M%SZ}"
+    rows = [(run_time, stage, "silver", cfg["dq"]["source"], cfg["table"], batch_id, *r)
+            for r in results]
+    spark.createDataFrame(rows, silver_dq.DQ_DDL).writeTo(f"{db}._dq_results").append()
+
+
 # --- step 8: the run log ---------------------------------------------------
 def run_row(cfg, as_of, run_time, counts, status):
     return (cfg["table"], as_of, run_time, counts.get("rows_read", 0),
@@ -349,12 +363,27 @@ def main(argv=None):
         cleaned = clean(latest, cfg).cache()
         counts["duplicates_dropped"] = keyed.count() - deduped.count()
         counts["flagged"] = cleaned.where("NOT _is_valid").count()
-        merge(spark, cleaned, cfg, db)
-        counts["rows_in_silver"] = spark.table(f"{db}.{cfg['table']}").count()
+        target = f"{db}.{cfg['table']}"
+
+        def merge_batch():
+            merge(spark, cleaned, cfg, db)
+            counts["rows_in_silver"] = spark.table(target).count()
+
+        silver_dq.checked_merge(
+            cleaned, cfg,
+            merge=merge_batch,
+            read_table=lambda: spark.table(target),
+            save=lambda results: write_dq_results(spark, db, cfg, args.stage, run_time, results),
+            metrics_path=f"s3://{args.silver_bucket}/_dq_metrics/{cfg['table']}.json",
+            run_ms=int(run_time.timestamp() * 1000),
+        )
         status = "success"
         print(f"{cfg['table']}: {counts}")
     finally:
-        record_run(spark, db, run_row(cfg, args.as_of, run_time, counts, status))
+        try:
+            record_run(spark, db, run_row(cfg, args.as_of, run_time, counts, status))
+        finally:
+            silver_dq.stop_spark(spark)
 
 
 if __name__ == "__main__":

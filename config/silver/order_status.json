@@ -57,5 +57,21 @@
         "refunded"
       ]
     }
+  },
+  "dq": {
+    "source": "order_status",
+    "required": [
+      "status"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "placed_at",
+      "critical_min": 1000,
+      "warning_min": 1500,
+      "warning_max": 2500
+    }
   }
 }

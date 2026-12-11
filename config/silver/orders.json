@@ -76,6 +76,33 @@
       "tax_amount",
       "shipping_amount"
     ],
-    "accepted": {}
+    "accepted": {
+      "currency": [
+        "USD"
+      ]
+    }
+  },
+  "dq": {
+    "source": "orders",
+    "required": [
+      "order_ts",
+      "total_amount"
+    ],
+    "not_null": [
+      "status"
+    ],
+    "not_blank_warning": [
+      "customer_id"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "order_ts",
+      "critical_min": 1000,
+      "warning_min": 1500,
+      "warning_max": 2500
+    }
   }
 }

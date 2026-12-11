@@ -59,7 +59,29 @@
         "failed",
         "partially_refunded",
         "refunded"
+      ],
+      "currency": [
+        "USD"
       ]
+    }
+  },
+  "dq": {
+    "source": "payments",
+    "required": [
+      "order_id",
+      "amount",
+      "payment_status",
+      "payment_ts"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "payment_ts",
+      "critical_min": 1000,
+      "warning_min": 1500,
+      "warning_max": 2600
     }
   }
 }

@@ -14,6 +14,7 @@ Most code does not exist yet. Mark anything unbuilt as TODO and do not invent co
 .venv/bin/pip install -e ".[dev]"   # Python 3.11 venv in .venv
 .venv/bin/pytest -q                 # tests/ (generator, sources, hooks; all offline)
 .venv/bin/pip install pyspark==3.5.4   # Glue 5.0's Spark; the Spark tests skip without it, CI fails on that skip
+.venv/bin/pip install pandas==2.2.3 && .venv/bin/pip install --no-deps vendor/python/*.whl   # PyDeequ, for the Deequ tests (jars in vendor/jars)
 .venv/bin/ruff check .              # rules in pyproject.toml
 docker buildx build --platform linux/amd64 --target runtime -t edp-spark:$(git rev-parse --short HEAD) --load -f docker/spark/Dockerfile .   # local Spark image (Glue 5.0 versions)
 docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-parse --short HEAD)-test --load -f docker/spark/Dockerfile . && docker run --rm -e CI=true edp-spark:$(git rev-parse --short HEAD)-test   # Spark tests in the image

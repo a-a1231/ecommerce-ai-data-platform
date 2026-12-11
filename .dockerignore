@@ -4,6 +4,7 @@
 !glue
 !config
 !generator
+!vendor
 !tests
 !docker/spark/requirements.txt
 !docker/spark/requirements-test.txt
