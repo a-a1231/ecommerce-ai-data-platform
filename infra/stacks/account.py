@@ -223,6 +223,16 @@ class AccountStack(Stack):
                             resources=["*"],  # no resource-level permissions for these actions
                         ),
                         iam.PolicyStatement(
+                            # The opt-in call reads the database and its tables first.
+                            sid="ReadGlueCatalog",
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables"],
+                            resources=[
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:catalog",
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:database/edp_*",
+                                f"arn:aws:glue:{REGION}:{ACCOUNT}:table/edp_*/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(
                             sid="Logs",
                             actions=[
                                 "logs:CreateLogGroup",

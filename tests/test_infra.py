@@ -1165,3 +1165,23 @@ def test_account_stack_keeps_the_admins_and_the_iam_defaults(templates):
         (default,) = settings[key]
         assert default["Principal"]["DataLakePrincipalIdentifier"] == "IAM_ALLOWED_PRINCIPALS"
         assert default["Permissions"] == ["ALL"]  # hybrid mode: the existing IAM paths stay open
+
+
+def test_opt_in_role_can_read_the_glue_catalog_of_the_edp_databases_only(templates):
+    """The opt-in call reads the database and tables first (a deploy failed without this)."""
+    _, role = named(templates, ACCOUNT_STACK, "AWS::IAM::Role", "RoleName", "edp-lf-optin")
+    (policy,) = role["Properties"]["Policies"]
+    statements = policy["PolicyDocument"]["Statement"]
+    glue = next(st for st in statements if st["Sid"] == "ReadGlueCatalog")
+    assert sorted(as_list(glue["Action"])) == [
+        "glue:GetDatabase",
+        "glue:GetTable",
+        "glue:GetTables",
+    ]
+    assert sorted(as_list(glue["Resource"])) == [
+        f"arn:aws:glue:us-east-1:{ACCOUNT}:catalog",
+        f"arn:aws:glue:us-east-1:{ACCOUNT}:database/edp_*",
+        f"arn:aws:glue:us-east-1:{ACCOUNT}:table/edp_*/*",
+    ]
+    actions = {a for st in policy["PolicyDocument"]["Statement"] for a in as_list(st["Action"])}
+    assert not [a for a in actions if a.startswith(("s3:", "iam:"))]
