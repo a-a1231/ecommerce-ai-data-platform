@@ -15,6 +15,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 
 import dq_alerts
+import iceberg_maintenance
 import silver_dq
 
 ACCOUNT = "496744632397"
@@ -430,6 +431,7 @@ def main(argv=None):
         )
         status = "success"
         print(f"{cfg['table']}: {counts}")
+        iceberg_maintenance.expire_snapshots(spark, target)  # last step; never fails the load
     finally:
         try:
             record_run(spark, db, run_row(cfg, args.as_of, run_time, counts, status))

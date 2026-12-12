@@ -29,7 +29,7 @@ Short rules for every table, file and resource in the platform. Examples are rea
 ## S6 Retention
 - Landing: 30 days, as built (`config/s3/landing-lifecycle.json`).
 - Bronze: kept forever.
-- Silver and Gold (Iceberg): snapshots expire after 7 days (Platform 3 task 7).
+- Iceberg tables (Bronze, Silver, Gold): snapshots kept 7 days, always at least the last 5. The Bronze and Silver jobs expire them as their last step (`glue/iceberg_maintenance.py`, Iceberg's `expire_snapshots`, in the job's own Spark; no Glue table optimizers, which bill per hour). A failure logs a warning and never fails the load. Gold tables are rebuilt by dbt, which does not run this yet.
 - `_dq_results` and `_quarantine` are kept, in every layer.
 
 ## S7 Tags

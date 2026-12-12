@@ -124,7 +124,7 @@ class LakehouseStack(Stack):
                 "--enable-continuous-cloudwatch-log": "true",
                 "--extra-py-files": ",".join(
                     f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}{module}"
-                    for module in ("bronze_dq.py", "dq_alerts.py")
+                    for module in ("bronze_dq.py", "dq_alerts.py", "iceberg_maintenance.py")
                 ),
             },
         )
@@ -169,7 +169,13 @@ class LakehouseStack(Stack):
             sources=[
                 s3deploy.Source.asset(
                     str(REPO_ROOT / "glue"),
-                    exclude=["*", "!bronze_load.py", "!bronze_dq.py", "!dq_alerts.py"],
+                    exclude=[
+                        "*",
+                        "!bronze_load.py",
+                        "!bronze_dq.py",
+                        "!dq_alerts.py",
+                        "!iceberg_maintenance.py",
+                    ],
                 )
             ],
             destination_bucket=bronze,
@@ -331,7 +337,7 @@ class LakehouseStack(Stack):
                 "--enable-continuous-cloudwatch-log": "true",
                 "--extra-py-files": ",".join(
                     f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}{module}"
-                    for module in ("silver_dq.py", "dq_alerts.py")
+                    for module in ("silver_dq.py", "dq_alerts.py", "iceberg_maintenance.py")
                 ),
                 "--extra-jars": ",".join(
                     f"s3://{stage.silver_bucket}/{JAR_PREFIX}{jar}" for jar in DEEQU_JARS
@@ -361,7 +367,13 @@ class LakehouseStack(Stack):
             sources=[
                 s3deploy.Source.asset(
                     str(REPO_ROOT / "glue"),
-                    exclude=["*", "!silver_load.py", "!silver_dq.py", "!dq_alerts.py"],
+                    exclude=[
+                        "*",
+                        "!silver_load.py",
+                        "!silver_dq.py",
+                        "!dq_alerts.py",
+                        "!iceberg_maintenance.py",
+                    ],
                 )
             ],
             destination_bucket=silver,
