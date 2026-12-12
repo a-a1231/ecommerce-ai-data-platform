@@ -33,3 +33,13 @@ def test_files_start_when_returns_start_and_carry_dms_columns():
         assert table.schema.equals(lr.returns_schema())
         assert table.num_rows == sum(counts)
         assert set(table.column("Op").to_pylist()) <= {"I", "U", "D"}
+
+
+def test_only_day_keeps_one_day_even_past_the_usual_range():
+    kw = dict(seed=42, scale="tiny", start=lr.DEFAULT_START, days=12, now=NOW)
+    allf = lr.day_files(3, **kw)
+    one = lr.day_files(3, only_day=allf[0][0], **kw)
+    assert [f[0] for f in one] == [allf[0][0]]
+    assert one[0][1] == allf[0][1] and one[0][2].equals(allf[0][2])  # same file as the full run
+    later = lr.day_files(3, only_day=8, **kw)  # base_day + 2 is 5; day 8 is still simulated
+    assert [f[0] for f in later] == [8]
