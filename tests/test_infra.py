@@ -353,7 +353,8 @@ def test_beta_glue_job_matches_the_live_job(templates):
         "--enable-continuous-cloudwatch-log": "true",
         "--extra-py-files": (
             "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_dq.py,"
-            "s3://edp-beta-bronze-496744632397/_jobs/glue/dq_alerts.py"
+            "s3://edp-beta-bronze-496744632397/_jobs/glue/dq_alerts.py,"
+            "s3://edp-beta-bronze-496744632397/_jobs/glue/iceberg_maintenance.py"
         ),
     }
 
@@ -373,7 +374,9 @@ def test_bronze_job_gets_its_dq_module_and_configs(templates, stage):
     _, job = named(templates, lake, "AWS::Glue::Job", "Name", stage.glue_job)
     args = job["Properties"]["DefaultArguments"]
     prefix = f"s3://{stage.bronze_bucket}/_jobs/glue/"
-    assert args["--extra-py-files"] == f"{prefix}bronze_dq.py,{prefix}dq_alerts.py"
+    assert args["--extra-py-files"] == (
+        f"{prefix}bronze_dq.py,{prefix}dq_alerts.py,{prefix}iceberg_maintenance.py"
+    )
 
     bucket_id, _ = named(templates, lake, "AWS::S3::Bucket", "BucketName", stage.bronze_bucket)
     prefixes = {
@@ -507,7 +510,8 @@ def test_silver_job_matches_the_brief(templates, stage):
         "--enable-continuous-cloudwatch-log": "true",
         "--extra-py-files": (
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_dq.py,"
-            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/dq_alerts.py"
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/dq_alerts.py,"
+            f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/iceberg_maintenance.py"
         ),
         "--extra-jars": (
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/jars/deequ-2.0.21-spark-3.5.jar,"

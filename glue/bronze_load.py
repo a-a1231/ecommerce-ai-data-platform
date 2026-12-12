@@ -7,6 +7,7 @@ from decimal import Decimal
 import boto3
 import bronze_dq  # shipped to the job with --extra-py-files
 import dq_alerts  # shipped the same way
+import iceberg_maintenance  # shipped the same way
 from awsglue.utils import getResolvedOptions
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
@@ -356,6 +357,8 @@ def main():
             print(f"{table} / {inp['system']}: {n} rows loaded")
             df.unpersist()
     record_run(config, batch_id, now, files_total, rows_total)
+    for table in new:  # last step: expire old snapshots of the tables just written; never fails
+        iceberg_maintenance.expire_snapshots(spark, f"{DB}.{table}")
 
 
 def record_run(config, batch_id, started, files_total, rows_total):
