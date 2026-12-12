@@ -1,5 +1,4 @@
-"""LakehouseStack: the Bronze, Silver and Gold buckets and databases, the two load jobs, and the
-three reader roles with their Lake Formation grants (stacks/access.py)."""
+"""LakehouseStack: the Bronze, Silver and Gold buckets and databases, plus the two load jobs."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3_deployment as s3deploy
 from constructs import Construct
 
-from stacks.access import add_access
 from stacks.common import (
     aws_managed,
     plain_bucket,
@@ -36,7 +34,6 @@ class LakehouseStack(Stack):
         super().__init__(scope, id, **kwargs)
         tag_component(self, "lakehouse")
 
-        self.databases: dict[str, glue.CfnDatabase] = {}  # layer -> database, for the access grants
         bronze = plain_bucket(self, "Bronze", name=stage.bronze_bucket, component="bronze")
 
         database = glue.CfnDatabase(
@@ -133,7 +130,6 @@ class LakehouseStack(Stack):
         )
         tag_component(job, "bronze")
 
-        self.databases["bronze"] = database
         retain(database, role, job)
 
         # Source configs and the job script, uploaded next to the data so every stage has what
@@ -184,7 +180,6 @@ class LakehouseStack(Stack):
 
         self._silver(stage)
         self._gold(stage)
-        add_access(self, stage, self.databases)
 
     def _gold(self, stage: Stage) -> None:
         """Gold: bucket, database and the Athena workgroup dbt uses. dbt runs from the laptop with
@@ -199,7 +194,6 @@ class LakehouseStack(Stack):
                 description="Gold layer: business facts, dimensions and aggregates (dbt)",
             ),
         )
-        self.databases["gold"] = database
         retain(database)
 
         # The primary workgroup uses managed query results, which cannot be combined with the
@@ -350,7 +344,6 @@ class LakehouseStack(Stack):
         )
         tag_component(job, "silver")
 
-        self.databases["silver"] = database
         retain(database, role, job)
 
         s3deploy.BucketDeployment(
