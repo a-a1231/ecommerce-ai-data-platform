@@ -2,8 +2,6 @@
 
 - GitHub OIDC: the identity provider, and the role the pipeline assumes (edp-github-deploy).
 - The deny policy as code, attached to the admins group and to the deploy role.
-- Lake Formation settings: who the data lake administrators are (the stage stacks grant and opt in
-  roles, so CloudFormation and the opt-in role must be administrators), and the opt-in role.
 
 Everything here is RETAIN: deleting this stack must never remove a guardrail.
 """
@@ -12,7 +10,6 @@ from __future__ import annotations
 
 from aws_cdk import Duration, Stack
 from aws_cdk import aws_iam as iam
-from aws_cdk import aws_lakeformation as lf
 from constructs import Construct
 
 from stacks.common import retain, tag_component
@@ -22,11 +19,6 @@ OIDC_HOST = "token.actions.githubusercontent.com"
 BOOTSTRAP_QUALIFIER = "hnb659fds"  # the default CDK bootstrap qualifier
 ECR_REPOSITORY = "edp-spark"
 DENY_POLICY_NAME = "deny-third-party-models-and-marketplace"
-ADMIN_USER = f"arn:aws:iam::{ACCOUNT}:user/akshay-admin"
-CFN_EXECUTION_ROLE = (
-    f"arn:aws:iam::{ACCOUNT}:role/cdk-{BOOTSTRAP_QUALIFIER}-cfn-exec-role-{ACCOUNT}-{REGION}"
-)
-OPT_IN_ROLE = "edp-lf-optin"  # used by the stage stacks' opt-in custom resources
 ADMINS_GROUP = "admins"  # exists already, outside CDK; we only attach the policy to it
 
 
@@ -203,75 +195,4 @@ class AccountStack(Stack):
             roles=[role],
         )
 
-        # --- Lake Formation: administrators (never remove one; add here) and the opt-in role ---
-        optin_role = iam.Role(
-            self,
-            "LakeFormationOptInRole",
-            role_name=OPT_IN_ROLE,
-            description="Runs the Lake Formation opt-in calls of the stage stacks",
-            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
-            inline_policies={
-                "edp-lf-optin": iam.PolicyDocument(
-                    statements=[
-                        iam.PolicyStatement(
-                            sid="OptInReaderRoles",
-                            actions=[
-                                "lakeformation:CreateLakeFormationOptIn",
-                                "lakeformation:DeleteLakeFormationOptIn",
-                                "lakeformation:ListLakeFormationOptIns",
-                            ],
-                            resources=["*"],  # no resource-level permissions for these actions
-                        ),
-                        iam.PolicyStatement(
-                            # The opt-in call reads the database and its tables first.
-                            sid="ReadGlueCatalog",
-                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables"],
-                            resources=[
-                                f"arn:aws:glue:{REGION}:{ACCOUNT}:catalog",
-                                f"arn:aws:glue:{REGION}:{ACCOUNT}:database/edp_*",
-                                f"arn:aws:glue:{REGION}:{ACCOUNT}:table/edp_*/*",
-                            ],
-                        ),
-                        iam.PolicyStatement(
-                            sid="Logs",
-                            actions=[
-                                "logs:CreateLogGroup",
-                                "logs:CreateLogStream",
-                                "logs:PutLogEvents",
-                            ],
-                            resources=[f"arn:aws:logs:{REGION}:{ACCOUNT}:*"],
-                        ),
-                    ]
-                )
-            },
-        )
-        tag_component(optin_role, "access")
-        settings = lf.CfnDataLakeSettings(
-            self,
-            "LakeFormationSettings",
-            admins=[
-                lf.CfnDataLakeSettings.DataLakePrincipalProperty(data_lake_principal_identifier=arn)
-                for arn in (ADMIN_USER, CFN_EXECUTION_ROLE, optin_role.role_arn)
-            ],
-            # Unchanged from today: new databases and tables stay open to IAM (hybrid mode relies
-            # on it, so Glue jobs, dbt and CD behave exactly as before).
-            create_database_default_permissions=[
-                lf.CfnDataLakeSettings.PrincipalPermissionsProperty(
-                    principal=lf.CfnDataLakeSettings.DataLakePrincipalProperty(
-                        data_lake_principal_identifier="IAM_ALLOWED_PRINCIPALS"
-                    ),
-                    permissions=["ALL"],
-                )
-            ],
-            create_table_default_permissions=[
-                lf.CfnDataLakeSettings.PrincipalPermissionsProperty(
-                    principal=lf.CfnDataLakeSettings.DataLakePrincipalProperty(
-                        data_lake_principal_identifier="IAM_ALLOWED_PRINCIPALS"
-                    ),
-                    permissions=["ALL"],
-                )
-            ],
-            parameters={"CROSS_ACCOUNT_VERSION": 4, "SET_CONTEXT": "TRUE"},
-        )
-
-        retain(provider, role, deny, optin_role, settings)
+        retain(provider, role, deny)

@@ -23,8 +23,7 @@ LANDING_LIFECYCLE = json.loads((REPO_ROOT / "config/s3/landing-lifecycle.json").
 COMPONENTS = ("ingestion", "lakehouse", "orchestration")
 
 # Every IAM statement we write or generate is checked for "*". These are the only wildcard
-# resources allowed, each with its reason. Empty on purpose: nothing needs one (the two statements
-# below are allowed by their exact content instead).
+# resources allowed, each with its reason. Empty on purpose: nothing needs one.
 ALLOWED_WILDCARD_RESOURCES: dict[str, str] = {}
 
 TAGGABLE = {
@@ -44,12 +43,6 @@ DQ_METRIC_STATEMENT = {
     "Effect": "Allow",
     "Resource": "*",  # PutMetricData has no resource-level permissions
     "Condition": {"StringEquals": {"cloudwatch:namespace": "EDP/DataQuality"}},
-}
-GET_DATA_ACCESS_STATEMENT = {  # the reader roles; this action has no resource-level permissions
-    "Sid": "LakeFormationDataAccess",
-    "Action": "lakeformation:GetDataAccess",
-    "Effect": "Allow",
-    "Resource": "*",
 }
 # Resources CDK adds for BucketDeployment: its helper function and role, no choice of ours.
 HELPER_PREFIX = "CustomCDKBucketDeployment"
@@ -164,9 +157,6 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-ddb-stream-lambda-role",
         f"edp-{n}-glue-role",
         f"edp-{n}-silver-role",
-        f"edp-{n}-engineer",
-        f"edp-{n}-analyst",
-        f"edp-{n}-bi",
     }
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rule = one(templates, orch, "AWS::Events::Rule")["Properties"]["Name"]
@@ -221,7 +211,7 @@ def test_everything_that_will_be_imported_is_retained(templates, stage):
 def test_no_wildcard_action_and_no_unexplained_wildcard_resource(templates, stack):
     for where, statement in statements(templates[stack]):
         assert "*" not in as_list(statement["Action"]), f"{stack}/{where}: Action *"
-        if statement in (DQ_METRIC_STATEMENT, GET_DATA_ACCESS_STATEMENT):  # explained above
+        if statement == DQ_METRIC_STATEMENT:  # limited by its condition instead
             continue
         for resource in as_list(statement.get("Resource", [])):
             if resource == "*":
@@ -261,7 +251,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         for name, res in resources(templates, lake, "AWS::IAM::Role").items()
         if "RoleName" in res["Properties"]
     }
-    assert len(ours) == 5  # the Bronze role, the Silver role and the 3 reader roles
+    assert len(ours) == 2  # the Bronze role and the Silver role
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -403,7 +393,9 @@ def test_bronze_job_gets_its_dq_module_and_configs(templates, stage):
 def test_glue_data_quality_needs_no_extra_statement_on_the_bronze_role(templates, stage):
     """AWSGlueServiceRole (checked above) already allows glue:*, which covers the DQ actions."""
     lake = f"edp-{stage.name}-lakehouse"
-    _, role = named(templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{stage.name}-glue-role")
+    _, role = named(
+        templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{stage.name}-glue-role"
+    )
     (inline,) = role["Properties"]["Policies"]
     actions = [a for s in inline["PolicyDocument"]["Statement"] for a in as_list(s["Action"])]
     assert not [a for a in actions if a.startswith("glue:")]
@@ -573,7 +565,9 @@ def test_gold_has_a_bucket_and_a_database_but_no_job_or_role(templates, stage):
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
 def test_dbt_workgroup_owns_its_results_and_caps_the_scan(templates, stage):
     lake = f"edp-{stage.name}-lakehouse"
-    _, wg = named(templates, lake, "AWS::Athena::WorkGroup", "Name", f"edp-{stage.name}-dbt")
+    _, wg = named(
+        templates, lake, "AWS::Athena::WorkGroup", "Name", f"edp-{stage.name}-dbt"
+    )
     assert stage.dbt_workgroup == f"edp-{stage.name}-dbt"
     config = wg["Properties"]["WorkGroupConfiguration"]
     assert config["ResultConfiguration"] == {
@@ -620,43 +614,27 @@ def test_silver_role_can_do_only_what_the_job_does(templates, stage):
         f"arn:aws:s3:::edp-{n}-bronze-{ACCOUNT}/*",
     ]
     assert set(silver_s3["Action"]) == {
-        "s3:GetObject",
-        "s3:PutObject",
-        "s3:DeleteObject",
-        "s3:ListBucket",
+        "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket",
     }
     assert silver_s3["Resource"] == [
         f"arn:aws:s3:::edp-{n}-silver-{ACCOUNT}",
         f"arn:aws:s3:::edp-{n}-silver-{ACCOUNT}/*",
     ]
     assert set(bronze_glue["Action"]) == {
-        "glue:GetDatabase",
-        "glue:GetTable",
-        "glue:GetTables",
-        "glue:GetPartitions",
+        "glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartitions",
     }
     assert bronze_glue["Resource"] == [
-        f"{g}:catalog",
-        f"{g}:database/edp_{n}_bronze",
-        f"{g}:table/edp_{n}_bronze/*",
+        f"{g}:catalog", f"{g}:database/edp_{n}_bronze", f"{g}:table/edp_{n}_bronze/*",
     ]
     assert set(silver_glue["Action"]) == {
-        "glue:GetDatabase",
-        "glue:GetTable",
-        "glue:GetTables",
-        "glue:GetPartitions",
-        "glue:CreateTable",
-        "glue:UpdateTable",
+        "glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartitions",
+        "glue:CreateTable", "glue:UpdateTable",
     }
     assert silver_glue["Resource"] == [
-        f"{g}:catalog",
-        f"{g}:database/edp_{n}_silver",
-        f"{g}:table/edp_{n}_silver/*",
+        f"{g}:catalog", f"{g}:database/edp_{n}_silver", f"{g}:table/edp_{n}_silver/*",
     ]
     assert set(logs["Action"]) == {
-        "logs:CreateLogGroup",
-        "logs:CreateLogStream",
-        "logs:PutLogEvents",
+        "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents",
     }
     assert logs["Resource"] == f"arn:aws:logs:us-east-1:{ACCOUNT}:log-group:/aws-glue/jobs/*"
     for st in policy["PolicyDocument"]["Statement"]:
@@ -727,11 +705,8 @@ def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates
 @pytest.mark.parametrize("level", ["critical", "warning"])
 def test_beta_has_one_alarm_per_dq_level(templates, level):
     _, alarm = named(
-        templates,
-        "edp-beta-orchestration",
-        "AWS::CloudWatch::Alarm",
-        "AlarmName",
-        f"edp-beta-dq-{level}",
+        templates, "edp-beta-orchestration", "AWS::CloudWatch::Alarm",
+        "AlarmName", f"edp-beta-dq-{level}",
     )
     props = alarm["Properties"]
     assert props["Threshold"] == 0
@@ -747,7 +722,8 @@ def test_beta_has_one_alarm_per_dq_level(templates, level):
     assert {m["Namespace"] for m in metrics} == {dq_alerts.NAMESPACE}
     assert {m["MetricName"] for m in metrics} == {dq_alerts.METRIC}
     got = sorted(tuple((d["Name"], d["Value"]) for d in m["Dimensions"]) for m in metrics)
-    assert got == [(("Layer", layer), ("Level", level)) for layer in ("bronze", "gold", "silver")]
+    assert got == [(("Layer", layer), ("Level", level))
+                   for layer in ("bronze", "gold", "silver")]
 
 
 def test_beta_dq_dashboard(templates):
@@ -810,20 +786,12 @@ REPO = "a-a1231@211587116/ecommerce-ai-data-platform@1482820522"
 
 
 def deploy_role(templates) -> dict:
-    return named(templates, ACCOUNT_STACK, "AWS::IAM::Role", "RoleName", "edp-github-deploy")[1][
-        "Properties"
-    ]
+    return one(templates, ACCOUNT_STACK, "AWS::IAM::Role")["Properties"]
 
 
 def test_account_stack_holds_only_the_oidc_provider_the_role_and_the_deny_policy(templates):
     types = sorted(r["Type"] for r in templates[ACCOUNT_STACK]["Resources"].values())
-    assert types == [
-        "AWS::IAM::ManagedPolicy",
-        "AWS::IAM::OIDCProvider",
-        "AWS::IAM::Role",  # the deploy role
-        "AWS::IAM::Role",  # the Lake Formation opt-in role
-        "AWS::LakeFormation::DataLakeSettings",
-    ]
+    assert types == ["AWS::IAM::ManagedPolicy", "AWS::IAM::OIDCProvider", "AWS::IAM::Role"]
     for res in templates[ACCOUNT_STACK]["Resources"].values():
         assert res["DeletionPolicy"] == "Retain", "deleting the stack must not remove a guardrail"
 
@@ -992,18 +960,13 @@ def test_deploy_role_gamma_silver_permissions_are_exactly_these(templates):
         ),
         "ReadGammaSilverCatalog": (
             ["glue:GetDatabase", "glue:GetPartitions", "glue:GetTable"],
-            [
-                f"arn:aws:glue:{p}:catalog",
-                f"arn:aws:glue:{p}:database/edp_gamma_silver",
-                f"arn:aws:glue:{p}:table/edp_gamma_silver/*",
-            ],
+            [f"arn:aws:glue:{p}:catalog", f"arn:aws:glue:{p}:database/edp_gamma_silver",
+             f"arn:aws:glue:{p}:table/edp_gamma_silver/*"],
         ),
         "ReadGammaSilver": (
             ["s3:GetBucketLocation", "s3:GetObject", "s3:ListBucket"],
-            [
-                f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}",
-                f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}/*",
-            ],
+            [f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}",
+             f"arn:aws:s3:::edp-gamma-silver-{ACCOUNT}/*"],
         ),
     }
     for sid, (actions, resources_) in expected.items():
@@ -1050,161 +1013,3 @@ def test_every_dbt_model_and_source_has_an_owner():
                 assert lines[i + 1].strip() == "meta:", f"{name}: {line.strip()}"
                 assert lines[i + 2].strip() == "owner: data-eng", f"{name}: {line.strip()}"
         assert found
-
-
-# ---------- reader access (Lake Formation hybrid mode) ----------
-READER_LAYERS = {
-    "engineer": ("bronze", "silver", "gold"),
-    "analyst": ("silver", "gold"),
-    "bi": ("gold",),
-}
-
-
-def reader_roles(templates, stage) -> dict[str, tuple[str, dict]]:
-    lake = f"edp-{stage.name}-lakehouse"
-    return {
-        suffix: named(templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{stage.name}-{suffix}")
-        for suffix in READER_LAYERS
-    }
-
-
-@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_reader_roles_are_assumable_only_by_akshay_admin(templates, stage):
-    for _, role in reader_roles(templates, stage).values():
-        trust = role["Properties"]["AssumeRolePolicyDocument"]["Statement"]
-        assert len(trust) == 1
-        assert trust[0]["Action"] == "sts:AssumeRole" and trust[0]["Effect"] == "Allow"
-        assert trust[0]["Principal"] == {"AWS": f"arn:aws:iam::{ACCOUNT}:user/akshay-admin"}
-        assert "Condition" not in trust[0]
-
-
-@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_reader_roles_have_athena_and_catalog_read_but_no_s3_and_no_writes(templates, stage):
-    for suffix, (_, role) in reader_roles(templates, stage).items():
-        (policy,) = role["Properties"]["Policies"]
-        actions = {a for st in policy["PolicyDocument"]["Statement"] for a in as_list(st["Action"])}
-        assert not [a for a in actions if a.startswith(("s3:", "kms:", "iam:"))], suffix
-        assert "athena:StartQueryExecution" in actions and "glue:GetTable" in actions
-        assert "lakeformation:GetDataAccess" in actions
-        assert not [a for a in actions if a.startswith("glue:") and not a.startswith("glue:Get")]
-        for st in policy["PolicyDocument"]["Statement"]:
-            if st["Action"] != "lakeformation:GetDataAccess":
-                assert "*" not in as_list(st["Resource"])
-        assert role["Properties"]["Tags"], suffix
-        assert as_dict(role["Properties"]["Tags"])["component"] == suffix
-
-
-@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_the_three_locations_are_registered_in_hybrid_mode(templates, stage):
-    lake = f"edp-{stage.name}-lakehouse"
-    locations = resources(templates, lake, "AWS::LakeFormation::Resource").values()
-    arns = {r["Properties"]["ResourceArn"] for r in locations}
-    assert arns == {
-        f"arn:aws:s3:::edp-{stage.name}-{layer}-{ACCOUNT}" for layer in READER_LAYERS["engineer"]
-    }
-    for r in locations:
-        assert r["Properties"]["HybridAccessEnabled"] is True
-        assert r["Properties"]["UseServiceLinkedRole"] is True
-        assert r["DeletionPolicy"] == "Delete"  # holds no data; see the DESTROY test
-
-
-@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_grants_follow_decision_a(templates, stage):
-    """engineer: all 3 databases; analyst: silver + gold; bi: gold. SELECT/DESCRIBE only, no grant
-    option, and a database DESCRIBE next to every table grant."""
-    lake = f"edp-{stage.name}-lakehouse"
-    roles = {name: suffix for suffix, (name, _) in reader_roles(templates, stage).items()}
-    seen: dict[str, dict[str, dict[str, set]]] = {s: {} for s in READER_LAYERS}
-    for res in resources(templates, lake, "AWS::LakeFormation::PrincipalPermissions").values():
-        props = res["Properties"]
-        suffix = roles[props["Principal"]["DataLakePrincipalIdentifier"]["Fn::GetAtt"][0]]
-        assert props["PermissionsWithGrantOption"] == []
-        resource = props["Resource"]
-        kind = "Table" if "Table" in resource else "Database"
-        database = (
-            resource["Table"]["DatabaseName"] if kind == "Table" else resource["Database"]["Name"]
-        )
-        if kind == "Table":
-            assert resource["Table"]["TableWildcard"] == {}
-        seen[suffix].setdefault(database, {})[kind] = set(props["Permissions"])
-    for suffix, layers in READER_LAYERS.items():
-        assert set(seen[suffix]) == {f"edp_{stage.name}_{layer}" for layer in layers}, suffix
-        for grants in seen[suffix].values():
-            assert grants == {"Database": {"DESCRIBE"}, "Table": {"SELECT", "DESCRIBE"}}
-
-
-@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_every_grant_has_a_matching_opt_in_run_by_the_account_role(templates, stage):
-    lake = f"edp-{stage.name}-lakehouse"
-    grants = resources(templates, lake, "AWS::LakeFormation::PrincipalPermissions")
-    optins = resources(templates, lake, "Custom::AWS")
-    assert len(optins) == len(grants) == 12  # (3 + 2 + 1 layers) x (database, tables)
-    for res in optins.values():
-        create = json.dumps(res["Properties"]["Create"])
-        assert (
-            "createLakeFormationOptIn" in create
-            and "TableWildcard" in create
-            or "Database" in create
-        )
-        assert "deleteLakeFormationOptIn" in json.dumps(res["Properties"]["Delete"])
-    # the helper Lambda runs as the account-level role, which is a data lake administrator
-    roles = [
-        f["Properties"]["Role"]
-        for f in resources(templates, lake, "AWS::Lambda::Function").values()
-    ]
-    assert f"arn:aws:iam::{ACCOUNT}:role/edp-lf-optin" in roles
-
-
-def test_account_stack_keeps_the_admins_and_the_iam_defaults(templates):
-    settings = one(templates, ACCOUNT_STACK, "AWS::LakeFormation::DataLakeSettings")["Properties"]
-    admins = [a["DataLakePrincipalIdentifier"] for a in settings["Admins"]]
-    assert f"arn:aws:iam::{ACCOUNT}:user/akshay-admin" in admins
-    assert f"arn:aws:iam::{ACCOUNT}:role/cdk-hnb659fds-cfn-exec-role-{ACCOUNT}-us-east-1" in admins
-    assert len(admins) == 3  # + the opt-in role
-    for key in ("CreateDatabaseDefaultPermissions", "CreateTableDefaultPermissions"):
-        (default,) = settings[key]
-        assert default["Principal"]["DataLakePrincipalIdentifier"] == "IAM_ALLOWED_PRINCIPALS"
-        assert default["Permissions"] == ["ALL"]  # hybrid mode: the existing IAM paths stay open
-
-
-def test_opt_in_role_can_read_the_glue_catalog_of_the_edp_databases_only(templates):
-    """The opt-in call reads the database and tables first (a deploy failed without this)."""
-    _, role = named(templates, ACCOUNT_STACK, "AWS::IAM::Role", "RoleName", "edp-lf-optin")
-    (policy,) = role["Properties"]["Policies"]
-    statements = policy["PolicyDocument"]["Statement"]
-    glue = next(st for st in statements if st["Sid"] == "ReadGlueCatalog")
-    assert sorted(as_list(glue["Action"])) == [
-        "glue:GetDatabase",
-        "glue:GetTable",
-        "glue:GetTables",
-    ]
-    assert sorted(as_list(glue["Resource"])) == [
-        f"arn:aws:glue:us-east-1:{ACCOUNT}:catalog",
-        f"arn:aws:glue:us-east-1:{ACCOUNT}:database/edp_*",
-        f"arn:aws:glue:us-east-1:{ACCOUNT}:table/edp_*/*",
-    ]
-    actions = {a for st in policy["PolicyDocument"]["Statement"] for a in as_list(st["Action"])}
-    assert not [a for a in actions if a.startswith(("s3:", "iam:"))]
-
-
-ACCESS_TYPES = (
-    "AWS::LakeFormation::Resource",
-    "AWS::LakeFormation::PrincipalPermissions",
-    "Custom::AWS",  # the opt-ins
-)
-
-
-@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_no_access_resource_is_retained_because_none_holds_data(templates, stage):
-    lake = f"edp-{stage.name}-lakehouse"
-    checked = 0
-    for type_ in ACCESS_TYPES:
-        for name, res in resources(templates, lake, type_).items():
-            assert res.get("DeletionPolicy", "Delete") == "Delete", f"{lake}/{name}"
-            assert res.get("UpdateReplacePolicy", "Delete") == "Delete", f"{lake}/{name}"
-            checked += 1
-    assert checked == 3 + 12 + 12  # locations + grants + opt-ins
-    for suffix in READER_LAYERS:
-        _, role = named(templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{stage.name}-{suffix}")
-        assert role.get("DeletionPolicy", "Delete") == "Delete", suffix
-        assert role.get("UpdateReplacePolicy", "Delete") == "Delete", suffix
