@@ -11,7 +11,7 @@ edp_alerts.py), no alarm.
 Alarm and event messages start with [HIGH] or [MEDIUM]. A CloudWatch alarm's email subject is
 fixed by AWS ('ALARM: "<alarm name>"'), so the new alarms carry the level in their name.
 The email address is not in git: set EDP_ALERT_EMAIL when deploying (beta from the laptop).
-Alarms exist only in stages with Stage.alarms (beta, gamma): the account keeps to 10.
+Alarms follow Stage.alarms and Stage.silver_nightly; the account keeps to 10.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ class OrchestrationStack(Stack):
         )
         tag_component(rule, "alerts")
 
-        if stage.alarms:
+        if stage.alarms or stage.silver_nightly:
             self._alarms(stage, topic)
 
         if stage.name != "beta":
@@ -137,17 +137,20 @@ class OrchestrationStack(Stack):
 
         # HIGH: Silver orders loaded within 26 h. One datapoint per success; 26 hourly periods
         # with none (missing counts as breaching) is more than 26 h.
-        alarm(
-            "SilverOrdersStale", "high-silver-orders-stale",
-            "[HIGH] Silver orders has not been loaded for more than 26 hours.",
-            cloudwatch.Metric(
-                namespace=DQ_NAMESPACE, metric_name=FRESHNESS_METRIC, statistic="Sum",
-                dimensions_map={"Stage": stage.name, "Table": FRESHNESS_TABLE},
-                period=Duration.hours(1),
-            ),
-            threshold=1, operator=cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
-            missing=cloudwatch.TreatMissingData.BREACHING, periods=26, datapoints=26,
-        )
+        if stage.silver_nightly:
+            alarm(
+                "SilverOrdersStale", "high-silver-orders-stale",
+                "[HIGH] Silver orders has not been loaded for more than 26 hours.",
+                cloudwatch.Metric(
+                    namespace=DQ_NAMESPACE, metric_name=FRESHNESS_METRIC, statistic="Sum",
+                    dimensions_map={"Stage": stage.name, "Table": FRESHNESS_TABLE},
+                    period=Duration.hours(1),
+                ),
+                threshold=1, operator=cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+                missing=cloudwatch.TreatMissingData.BREACHING, periods=26, datapoints=26,
+            )
+        if not stage.alarms:
+            return
         # MEDIUM: the DynamoDB stream function threw an error in the last 5 minutes.
         alarm(
             "StreamLambdaErrors", "medium-ddb-stream-errors",

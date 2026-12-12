@@ -733,11 +733,16 @@ def alarm_props(templates, stage, name):
 ALARM_STAGES = [s for s in STAGES if s.alarms]
 
 
-def test_only_beta_and_gamma_have_alarms():
-    assert [s.name for s in ALARM_STAGES] == ["beta", "gamma"]
+FRESH_STAGES = [s for s in STAGES if s.silver_nightly]
 
 
-@pytest.mark.parametrize("stage", ALARM_STAGES, ids=lambda s: s.name)
+def test_which_stages_have_which_alarms():
+    assert [s.name for s in ALARM_STAGES] == ["beta", "gamma"]  # Lambda errors (and DMS in beta)
+    # Freshness only where a nightly Silver load runs: gamma would sit in ALARM for nothing
+    assert [s.name for s in FRESH_STAGES] == ["beta", "prod"]
+
+
+@pytest.mark.parametrize("stage", FRESH_STAGES, ids=lambda s: s.name)
 def test_silver_orders_freshness_alarm_is_high_and_missing_data_breaches(templates, stage):
     props = alarm_props(templates, stage, "high-silver-orders-stale")
     assert props["AlarmDescription"].startswith("[HIGH]")
@@ -790,10 +795,14 @@ def test_dms_latency_alarm_and_failed_rule_are_medium_and_missing_is_fine(templa
     assert message_text(rule["Targets"][0]).startswith('"[MEDIUM] DMS task failed')
 
 
-def test_gamma_has_no_dms_alarm_without_dms_tasks(templates):
-    alarms = resources(templates, "edp-gamma-orchestration", "AWS::CloudWatch::Alarm")
-    assert {r["Properties"]["AlarmName"] for r in alarms.values()} == {
-        "edp-gamma-high-silver-orders-stale", "edp-gamma-medium-ddb-stream-errors"}
+def test_gamma_and_prod_alarms_are_only_what_their_stage_needs(templates):
+    def names(stage):
+        found = resources(templates, f"edp-{stage}-orchestration", "AWS::CloudWatch::Alarm")
+        return {r["Properties"]["AlarmName"] for r in found.values()}
+
+    # gamma: no nightly Silver, no DMS. prod: the freshness alarm only.
+    assert names("gamma") == {"edp-gamma-medium-ddb-stream-errors"}
+    assert names("prod") == {"edp-prod-high-silver-orders-stale"}
 
 
 def test_no_email_address_is_in_the_templates(templates):
@@ -870,7 +879,7 @@ def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
         res for template in templates.values() for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    # beta: dq critical, dq warning, freshness, lambda, dms; gamma: freshness, lambda
+    # beta: dq critical, dq warning, freshness, lambda, dms; gamma: lambda; prod: freshness
     assert len(alarms) == 7
     assert len(alarms) <= 10
     dashboards = sum(

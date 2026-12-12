@@ -64,4 +64,4 @@ Everything goes to the stage's SNS topic `edp-<stage>-alerts`, tagged in the mes
 | MEDIUM | DMS task failed | EventBridge rule `dms-task-failed` |
 | MEDIUM | Airflow task failed after its retries | `on_failure_callback` publishes to the topic (`airflow/dags/edp_alerts.py`), no alarm |
 
-A CloudWatch alarm's email subject is fixed by AWS, so the new alarms carry the level in their name. Alarms exist only in beta and gamma (`Stage.alarms`): the account keeps to 10 CloudWatch alarms (7 now).
+A CloudWatch alarm's email subject is fixed by AWS, so the new alarms carry the level in their name. Alarms are per stage (`Stage.alarms`, `Stage.silver_nightly`): freshness only where a nightly Silver load runs (beta, prod), Lambda and DMS in beta and gamma; the account keeps to 10 CloudWatch alarms (7 now). CD gets the email from the repository secret `EDP_ALERT_EMAIL`, read when its synth job builds the assembly.
