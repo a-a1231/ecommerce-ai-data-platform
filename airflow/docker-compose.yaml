@@ -8,7 +8,6 @@ services:
     command: >
       bash -c "airflow db migrate && airflow pools import /opt/airflow/pools.json && exec airflow standalone"
     ports: ["127.0.0.1:8080:8080"]
-    env_file: .env
     environment:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
@@ -17,7 +16,6 @@ services:
       EDP_STAGE: ${EDP_STAGE:-beta}
       AWS_DEFAULT_REGION: us-east-1
       AWS_REGION: us-east-1
-      AWS_SHARED_CREDENTIALS_FILE: /opt/airflow/.aws-credentials
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ./pools.json:/opt/airflow/pools.json:ro
@@ -25,4 +23,5 @@ services:
       - ../config/silver:/opt/airflow/edp_silver_config:ro
       - ../dbt:/opt/airflow/dbt:ro
       - ../glue:/opt/airflow/edp_lib:ro
-      - ./.env.aws-credentials:/opt/airflow/.aws-credentials:ro
+      # credentials come only from the host's ~/.aws (read-only); no key env vars
+      - ${HOME}/.aws:/home/airflow/.aws:ro
