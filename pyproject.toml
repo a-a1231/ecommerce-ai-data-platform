@@ -24,7 +24,7 @@ include = ["generator*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "infra", "glue"]  # glue: bronze_load imports bronze_dq
+pythonpath = [".", "infra", "glue", "lambdas"]  # glue: bronze_load imports bronze_dq
 
 [tool.ruff]
 line-length = 100

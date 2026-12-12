@@ -705,8 +705,15 @@ def message_text(target) -> str:
     return target["InputTransformer"]["InputTemplate"]
 
 
+def machine_definition(templates, stage) -> dict:
+    """The state machine's ASL, with every Ref/GetAtt shown as a placeholder."""
+    res = one(templates, f"edp-{stage.name}-orchestration", "AWS::StepFunctions::StateMachine")
+    parts = res["Properties"]["DefinitionString"]["Fn::Join"][1]
+    return json.loads("".join(p if isinstance(p, str) else "<ref>" for p in parts))
+
+
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_failure_rule_watches_every_stage_job_and_publishes_a_high_message(templates, stage):
+def test_failure_rule_watches_every_stage_job_and_calls_the_classifier(templates, stage):
     stack = f"edp-{stage.name}-orchestration"
     rule = rule_named(templates, stage, "load-failed")
     assert rule["EventPattern"] == {
@@ -717,12 +724,65 @@ def test_failure_rule_watches_every_stage_job_and_publishes_a_high_message(templ
             "state": ["FAILED", "TIMEOUT"],
         },
     }
+    # The target is the classifier Lambda, which publishes [HIGH] unless the state machine owns
+    # the run (--edp_managed); it, not the rule, writes to the topic.
     (target,) = rule["Targets"]
-    assert "Alerts" in target["Arn"]["Ref"]
-    assert message_text(target).startswith('"[HIGH] Glue job <')
-    events_statements = [s for _, s in statements(templates[stack])
-                         if s["Principal"] == {"Service": "events.amazonaws.com"}]
-    assert events_statements and all(s["Action"] == "sns:Publish" for s in events_statements)
+    fn_id, fn = named(templates, stack, "AWS::Lambda::Function", "FunctionName",
+                      f"edp-{stage.name}-classify-failure")
+    assert target["Arn"] == {"Fn::GetAtt": [fn_id, "Arn"]}
+    assert "TOPIC_ARN" in fn["Properties"]["Environment"]["Variables"]
+    permission = one(templates, stack, "AWS::Lambda::Permission")["Properties"]
+    assert permission["Principal"] == "events.amazonaws.com"
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_glue_run_state_machine_retries_only_in_the_machine(templates, stage):
+    states = machine_definition(templates, stage)["States"]
+    run = states["RunGlueJob"]
+    assert run["Resource"].endswith(":states:::glue:startJobRun.sync")  # waits for the run
+    assert run["Catch"] == [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.failure",
+                             "Next": "Classify failure"}]
+    assert "Retry" not in run  # no second retry layer
+    # every run it starts carries the marker the Glue-failed Lambda looks for
+    assert "--edp_managed" in states["MarkManaged"]["Parameters"]["arguments.$"]
+    (choice,) = states["Retry?"]["Choices"]
+    assert {"Variable": "$.classification.class", "StringEquals": "transient"} in choice["And"]
+    assert {"Variable": "$.tries", "NumericLessThanPath": "$.classification.max_tries"} \
+        in choice["And"]
+    assert choice["Next"] == "Wait before rerun" and states["Retry?"]["Default"] == "Build alert"
+    assert states["Wait before rerun"]["SecondsPath"] == "$.classification.wait_seconds"
+    assert states["Count the retry"]["Parameters"]["tries.$"] == "States.MathAdd($.tries, 1)"
+    assert states["Count the retry"]["Next"] == "RunGlueJob"
+    # a permanent, unknown or exhausted failure: one alert, then the execution fails
+    assert states["Build alert"]["Next"] == "Send alert"
+    assert states["Send alert"]["Resource"].endswith(":states:::sns:publish")
+    assert states["Send alert"]["Next"] == "Glue job failed"
+    assert states["Glue job failed"]["Type"] == "Fail"
+    assert states["Done"]["Type"] == "Succeed"
+
+
+def test_glue_run_role_can_start_the_stage_jobs(templates):
+    """CDK's own Glue statement names job/$.job_name (a path, not a job); this one is the real one."""
+    policy = one(templates, "edp-beta-orchestration", "AWS::IAM::Policy")["Properties"]
+    glue = [st for st in policy["PolicyDocument"]["Statement"]
+            if "glue:StartJobRun" in st["Action"]]
+    resources_ = {json.dumps(st["Resource"]) for st in glue}
+    assert any("job/edp-beta-*" in r for r in resources_)
+
+
+def test_glue_run_machine_and_classifier_roles_are_named_and_scoped(templates):
+    stack = "edp-beta-orchestration"
+    machine = one(templates, stack, "AWS::StepFunctions::StateMachine")["Properties"]
+    assert machine["StateMachineName"] == "edp-beta-glue-run"
+    roles = {r["Properties"]["RoleName"]
+             for r in resources(templates, stack, "AWS::IAM::Role").values()}
+    assert {"edp-beta-glue-run-role", "edp-beta-classify-role"} <= roles
+    _, classify_role = named(templates, stack, "AWS::IAM::Role", "RoleName",
+                             "edp-beta-classify-role")
+    actions = {a for p in classify_role["Properties"]["Policies"]
+               for st in p["PolicyDocument"]["Statement"]
+               for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])}
+    assert actions == {"glue:GetJobRun", "glue:GetJobRuns", "sns:Publish"}
 
 
 def alarm_props(templates, stage, name):

@@ -1,8 +1,8 @@
 {
   "glue_bronze": {
-    "description": "Glue loads run one at a time",
+    "description": "Glue loads run one at a time (a waiting state machine run keeps its slot)",
     "slots": 1,
-    "include_deferred": false
+    "include_deferred": true
   },
   "backfill": {
     "description": "Silver backfill chunks run one at a time",
