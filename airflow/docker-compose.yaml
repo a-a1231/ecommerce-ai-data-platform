@@ -23,5 +23,8 @@ services:
       - ../config/silver:/opt/airflow/edp_silver_config:ro
       - ../dbt:/opt/airflow/dbt:ro
       - ../glue:/opt/airflow/edp_lib:ro
-      # credentials come only from the host's ~/.aws (read-only); no key env vars
+      # credentials come only from the host's ~/.aws (read-only); no key env vars.
+      # The aws login token is short-lived and botocore rotates it by writing ~/.aws/login/cache,
+      # so that one folder is writable (the host's own `aws` CLI reads the same rotated token).
       - ${HOME}/.aws:/home/airflow/.aws:ro
+      - ${HOME}/.aws/login/cache:/home/airflow/.aws/login/cache
