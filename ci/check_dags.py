@@ -32,7 +32,8 @@ for dag_id in sorted({d for d in expected if expected.count(d) > 1}):
 for dag_id in sorted(set(expected) - set(bag.dag_ids)):
     problems.append(f"no DAG {dag_id} (its config was skipped or failed to load)")
 SILVER_GOLD = "silver_gold"  # not built from a config file
-for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD}):
+BACKFILL = "backfill_silver"  # nor this one
+for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL}):
     problems.append(f"DAG {dag_id} has no config file")
 
 stage = os.environ.get("EDP_STAGE", "beta")
@@ -118,7 +119,47 @@ def check_silver_gold(stage):
             problems.append(f"{dag_id}: outlets are {outlets}, want {want}")
 
 
+def check_backfill(stage):
+    """backfill_silver: manual, one chunk at a time in the backfill pool, then one Gold build."""
+    dag = bag.dags.get(BACKFILL)
+    if dag is None:
+        problems.append(f"no DAG {BACKFILL}")
+        return
+    if dag.timetable.summary != "None" or dag.catchup:
+        problems.append(f"{BACKFILL}: must be schedule=None and catchup False")
+    for need in ("start_date", "end_date", "tables"):
+        if need not in dag.params:
+            problems.append(f"{BACKFILL}: missing param {need}")
+    by_id = {t.task_id: t for t in dag.tasks}
+    load, dbt = by_id.get("silver_backfill"), by_id.get("dbt_build")
+    if load is None or dbt is None:
+        problems.append(f"{BACKFILL}: tasks are {sorted(by_id)}, want silver_backfill, dbt_build")
+        return
+    kw = getattr(load, "partial_kwargs", None)  # a mapped task keeps its fixed arguments here
+    if kw is None:
+        problems.append(f"{BACKFILL}/silver_backfill: must be mapped (one per table and day)")
+        return
+    if load.pool != "backfill" or kw.get("job_name") != f"edp-{stage}-silver-load":
+        job = kw.get("job_name")
+        problems.append(f"{BACKFILL}/silver_backfill: pool {load.pool!r}, job {job!r}")
+    if kw.get("retries", 0) < 10:  # chunks race for Glue's one run slot; see the DAG comment
+        problems.append(f"{BACKFILL}/silver_backfill: retries must be at least 10")
+    nightly = bag.dags[SILVER_GOLD].tasks[0].priority_weight if SILVER_GOLD in bag.dags else 1
+    if load.priority_weight >= nightly:
+        problems.append(f"{BACKFILL}/silver_backfill: priority_weight must be below the nightly's")
+    if not kw.get("stop_job_run_on_kill"):
+        problems.append(f"{BACKFILL}/silver_backfill: stop_job_run_on_kill is off")
+    if "bash /opt/airflow/dbt/gold_build.sh" not in dbt.bash_command:
+        problems.append(f"{BACKFILL}/dbt_build: command does not run dbt/gold_build.sh")
+    if set(dbt.upstream_task_ids) != {"silver_backfill"} or dbt.trigger_rule != "all_success":
+        problems.append(f"{BACKFILL}/dbt_build: must run only after all chunks passed")
+    pools = json.loads(Path("airflow/pools.json").read_text())
+    if pools.get("backfill", {}).get("slots") != 1:
+        problems.append("airflow/pools.json: the backfill pool must have 1 slot")
+
+
 check_silver_gold(stage)
+check_backfill(stage)
 
 # Glue allows one run per job and still counts a finished run for a few seconds, so every Glue task
 # needs a few quick retries (see the comment on the tasks).
@@ -131,4 +172,4 @@ if problems:
     print("\n".join(f"FAIL: {p}" for p in problems))
     sys.exit(1)
 print(f"OK: {len(expected)} DAGs, one per config file: {', '.join(sorted(expected))}; "
-      f"plus {SILVER_GOLD}")
+      f"plus {SILVER_GOLD} and {BACKFILL}")
