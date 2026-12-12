@@ -58,15 +58,31 @@ def check_against_real(s3: Any, bucket: str) -> str:
     return key
 
 
-def day_files(base_day: int, *, seed: int, scale: str, start: date, days: int, now: datetime):
-    """[(day, key, table, counts)] for every day 0..base_day+2 that has returns changes."""
+def day_files(
+    base_day: int,
+    *,
+    seed: int,
+    scale: str,
+    start: date,
+    days: int,
+    now: datetime,
+    only_day: int | None = None,
+):
+    """[(day, key, table, counts)] for every day 0..base_day+2 that has returns changes.
+
+    only_day: keep just that day (it may be past base_day+2; the simulation is the same one).
+    """
     cfg, last_day = ib.make_config(
         2, base_day, seed=seed, scale=scale, start=start, days=days, corrected=True
     )
+    if only_day is not None:
+        last_day = max(last_day, only_day)
     out = []
     for i, _, changesets in simulate(cfg):
         if i > last_day:
             break
+        if only_day is not None and i != only_day:
+            continue
         cs = next(c for c in changesets if c.table == TABLE)
         if sum(cs.counts()) == 0:
             continue
@@ -85,6 +101,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--scale", choices=sorted(SCALES), default="small")
     p.add_argument("--days", type=int, default=45)
+    p.add_argument("--day", type=int, help="land only this simulated day (one file)")
     p.add_argument("--start-date", type=date.fromisoformat, default=DEFAULT_START)
     args = p.parse_args(argv)
     if args.dry_run == args.write:
@@ -94,13 +111,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     bucket = ib.landing_bucket()
     last = ib.detect_last_day(s3, bucket, args.start_date)
     ref = check_against_real(s3, bucket)
-    if ib.list_keys(s3, bucket, PREFIX):
+    existing = ib.list_keys(s3, bucket, PREFIX)
+    if args.day is None and existing:
         print(f"{PREFIX} already has files; not writing again", file=sys.stderr)
+        return 1
+    if args.day is not None and any(f"-landed-day{args.day}.parquet" in o["Key"] for o in existing):
+        print(f"day {args.day} is already landed; not writing again", file=sys.stderr)
         return 1
     now = datetime.now(UTC).replace(tzinfo=None)
     files = day_files(
-        last, seed=args.seed, scale=args.scale, start=args.start_date, days=args.days, now=now
+        last,
+        seed=args.seed,
+        scale=args.scale,
+        start=args.start_date,
+        days=args.days,
+        now=now,
+        only_day=args.day,
     )
+    if args.day is not None and not files:
+        print(f"day {args.day} has no returns changes; nothing to land", file=sys.stderr)
+        return 1
     print(f"beta's newest day: {last}; layout checked against s3://{bucket}/{ref}")
     print(f"  {'day':>3}{'rows':>7}{'I':>6}{'U':>5}{'D':>4}  key")
     for day, key, table, (i, u, d) in files:
