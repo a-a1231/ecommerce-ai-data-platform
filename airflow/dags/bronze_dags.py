@@ -6,11 +6,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from edp_alerts import notify_failure
+from edp_glue_run import glue_run
 from edp_silver_config import bronze_sources
 
 from airflow import DAG
 from airflow.datasets import Dataset
-from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 
 log = logging.getLogger(__name__)
 CONFIG_DIR = Path(os.environ["EDP_CONFIG_DIR"])
@@ -49,26 +49,17 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
             default_args=DEFAULT_ARGS,
             tags=["bronze", source],
         ) as dag:
-            GlueJobOperator(
-                task_id="load_to_bronze",
-                job_name=JOB_NAME,
-                script_args={
+            glue_run(
+                "load_to_bronze",
+                JOB_NAME,
+                {
                     "--source": source,
                     "--stage": STAGE,
                     "--scheduled_at": "{{ data_interval_end }}",
                 },
                 priority_weight=10 if config["schedule"] == "every_15_min" else 1,
                 outlets=[bronze_dataset(source)] if source in SILVER_SOURCES else None,
-                wait_for_completion=True,
-                stop_job_run_on_kill=True,  # a killed task stops its Glue run; retries stay
                 pool="glue_bronze",
-                execution_timeout=timedelta(minutes=40),
-                # Glue allows one run per job and still counts a finished run for a few seconds,
-                # so a back-to-back start can be refused; a short retry clears it.
-                retries=3,
-                retry_delay=timedelta(minutes=1),
-                retry_exponential_backoff=True,
-                max_retry_delay=timedelta(minutes=5),
             )
 
         globals()[dag.dag_id] = dag

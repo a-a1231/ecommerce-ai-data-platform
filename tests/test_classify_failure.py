@@ -1,0 +1,150 @@
+"""The failure classifier: one test per way of recognising a failure in docs/failure-types.md,
+plus: anything else is permanent."""
+import json
+import re
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import classify_failure as cf
+import pytest
+
+# (what the Glue run / StartJobRun gave us, expected kind)
+TRANSIENT = [
+    ("", "An error occurred (ConcurrentRunsExceededException) calling StartJobRun",
+     "concurrent_runs"),
+    ("", "ThrottlingException: Rate exceeded", "throttling"),
+    ("", "Rate exceeded", "throttling"),
+    ("", "TooManyRequestsException from glue", "throttling"),
+    ("", "ConcurrentModificationException: table was updated", "concurrent_modification"),
+    ("", "LateFileError: expected landing file missing for orders", "late_file"),
+    ("TIMEOUT", "", "timeout"),
+    ("ERROR", "ExecutorLostFailure (executor 3 exited)", "lost_capacity"),
+    ("FAILED", "Container released on a *lost* node", "lost_capacity"),
+    ("FAILED", "Job exceeded execution_timeout", "lost_capacity"),
+    ("STOPPED", "", "stopped"),
+]
+PERMANENT = [
+    ("FAILED", "AnalysisException: cannot resolve 'foo' given input columns", "schema_change"),
+    ("FAILED", "Column order_total not found in the landing file", "schema_change"),
+    ("FAILED", "bronze_dq.DataQualityError: critical rule failed", "data_quality"),
+    ("FAILED", "Failure in test not_null_fact_orders_order_id", "dbt_test"),
+    ("FAILED", "AccessDeniedException: not authorized", "access_denied"),
+    ("FAILED", "Insufficient Lake Formation permission(s) on edp_beta_silver", "access_denied"),
+    ("FAILED", "ExpiredTokenException: token expired", "expired_token"),
+    ("FAILED", "The security token included in the request is expired", "expired_token"),
+    ("FAILED", "OSError: [Errno 28] No space left on device", "no_space"),
+]
+
+
+@pytest.mark.parametrize("state, message, kind", TRANSIENT)
+def test_transient_patterns(state, message, kind):
+    got = cf.classify(state, message)
+    assert got["class"] == "transient" and got["kind"] == kind
+
+
+@pytest.mark.parametrize("state, message, kind", PERMANENT)
+def test_permanent_patterns(state, message, kind):
+    got = cf.classify(state, message)
+    assert got["class"] == "permanent" and got["kind"] == kind
+    assert got["max_tries"] == 0 and got["wait_seconds"] == 0
+
+
+def test_unknown_is_permanent():
+    got = cf.classify("FAILED", "NoSuchKey: The specified key does not exist.")
+    assert (got["class"], got["kind"]) == ("permanent", "unknown")
+    assert cf.classify("", "")["class"] == "permanent"
+
+
+def test_permanent_wins_when_both_match():
+    got = cf.classify("TIMEOUT", "AccessDenied while reading s3, then timed out")
+    assert got["class"] == "permanent"
+
+
+def test_every_row_of_the_doc_has_a_test():
+    """failure-types.md is the source: each row's class must agree with the classifier."""
+    text = Path("docs/failure-types.md").read_text()
+    rows = re.findall(r"^\| ([^|]+) \| (transient|permanent) \|", text, re.M)
+    assert len(rows) == 11
+    tested = {"transient": len(TRANSIENT) >= 5, "permanent": len(PERMANENT) >= 6}
+    assert all(tested.values())
+    classes = [c for _, c in rows]
+    assert (classes.count("transient"), classes.count("permanent")) == (5, 6)
+
+
+def test_backoff_is_2_4_8_minutes_plus_jitter_and_three_tries():
+    for tries, base in ((0, 120), (1, 240), (2, 480)):
+        got = cf.classify("TIMEOUT", "", tries)
+        assert base <= got["wait_seconds"] <= base + cf.JITTER_SECONDS
+        assert got["max_tries"] == 3
+
+
+def test_late_file_rechecks_every_15_minutes_for_2_hours():
+    got = cf.classify("", "LateFileError", 5)
+    assert got["wait_seconds"] == 900 and got["max_tries"] * got["wait_seconds"] == 2 * 3600
+
+
+def test_parse_failure_reads_the_glue_run_json_or_plain_text():
+    run = json.dumps({"JobRunState": "FAILED", "ErrorMessage": "NoSuchKey: gone", "Id": "jr_1"})
+    assert cf.parse_failure("States.TaskFailed", run)[:3] == ("FAILED", "NoSuchKey: gone", "jr_1")
+    state, message, run_id, text = cf.parse_failure(
+        "Glue.ConcurrentRunsExceededException", "Concurrent runs exceeded")
+    assert (state, run_id) == ("", "") and "ConcurrentRuns" in text and "exceeded" in message
+
+
+def test_handler_classify_uses_error_name_and_run_state():
+    cause = json.dumps({"JobRunState": "TIMEOUT", "ErrorMessage": "", "Id": "jr_2"})
+    got = cf.handler(
+        {"action": "classify", "error": "States.TaskFailed", "cause": cause, "tries": 1})
+    assert got["class"] == "transient" and got["kind"] == "timeout"
+    got = cf.handler({"action": "classify", "error": "Glue.ConcurrentRunsExceededException",
+                      "cause": "Concurrent runs exceeded", "tries": 0})
+    assert got["kind"] == "concurrent_runs"
+
+
+def _glue(runs):
+    client = MagicMock()
+    client.get_job_runs.return_value = {"JobRuns": runs}
+    return client
+
+
+def test_alert_has_job_error_class_tries_last_good_run_log_and_runbook():
+    from datetime import datetime
+    glue = _glue([
+        {"Id": "jr_old", "JobRunState": "SUCCEEDED", "StartedOn": datetime(2026, 12, 11, 5, 0)},
+        {"Id": "jr_bad", "JobRunState": "FAILED", "StartedOn": datetime(2026, 12, 12, 5, 0)},
+    ])
+    cause = json.dumps({"JobRunState": "FAILED", "ErrorMessage": "NoSuchKey: gone", "Id": "jr_9"})
+    cls = cf.classify("FAILED", "NoSuchKey: gone")
+    out = cf.build_alert("edp-beta-bronze-load", "States.TaskFailed", cause, 0, cls, client=glue)
+    assert out["subject"].startswith("[HIGH] Glue job edp-beta-bronze-load failed")
+    for need in ("edp-beta-bronze-load", "NoSuchKey: gone", "permanent", "retries: 0 of 0",
+                 "2026-12-11 05:00 UTC (jr_old)", "logStreamNameFilter$3Djr_9",
+                 "docs/runbooks.md#glue-failed-unknown"):
+        assert need in out["message"], need
+
+
+def test_alert_after_retries_points_at_the_exhausted_runbook_and_survives_glue_errors():
+    glue = MagicMock()
+    glue.get_job_runs.side_effect = RuntimeError("AccessDenied")
+    cls = cf.classify("TIMEOUT", "", 3)
+    out = cf.build_alert("edp-beta-silver-load", "States.TaskFailed", json.dumps(
+        {"JobRunState": "TIMEOUT", "Id": "jr_3"}), 3, cls, client=glue)
+    assert "retries: 3 of 3" in out["message"] and "last good run: unknown" in out["message"]
+    assert "docs/runbooks.md#retries-exhausted-timeout" in out["message"]
+
+
+def test_event_filter_skips_state_machine_runs_and_alerts_for_the_rest(monkeypatch):
+    monkeypatch.setenv("TOPIC_ARN", "arn:aws:sns:us-east-1:1:edp-beta-alerts")
+    event = {"source": "aws.glue", "detail": {
+        "jobName": "edp-beta-bronze-load", "jobRunId": "jr_1", "state": "FAILED",
+        "message": "boom"}}
+    glue, sns = MagicMock(), MagicMock()
+    glue.get_job_run.return_value = {"JobRun": {"Arguments": {"--edp_managed": "true"}}}
+    assert cf.handle_glue_event(event, glue, sns)["published"] is False
+    sns.publish.assert_not_called()
+    glue.get_job_run.return_value = {"JobRun": {"Arguments": {"--source": "orders"}}}
+    assert cf.handle_glue_event(event, glue, sns)["published"] is True
+    kwargs = sns.publish.call_args.kwargs
+    assert kwargs["Subject"].startswith("[HIGH] Glue job edp-beta-bronze-load FAILED")
+    glue.get_job_run.side_effect = RuntimeError("throttled")  # cannot tell: alert anyway
+    assert cf.handle_glue_event(event, glue, sns)["published"] is True

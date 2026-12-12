@@ -34,6 +34,7 @@ from stacks.common import (
     FRESHNESS_TABLE,
     tag_component,
 )
+from stacks.glue_run import add_glue_run
 from stages import Stage
 
 LAYERS = ("bronze", "silver", "gold")
@@ -52,7 +53,7 @@ class OrchestrationStack(Stack):
         if email:
             topic.add_subscription(subscriptions.EmailSubscription(email))
 
-        field = events.EventField.from_path
+        classifier, _ = add_glue_run(self, stage, topic)
         rule = events.Rule(
             self,
             "LoadFailed",
@@ -67,15 +68,9 @@ class OrchestrationStack(Stack):
                 },
             ),
         )
-        rule.add_target(
-            targets.SnsTopic(
-                topic,
-                message=events.RuleTargetInput.from_text(
-                    f"[HIGH] Glue job {field('$.detail.jobName')} {field('$.detail.state')} "
-                    f"(run {field('$.detail.jobRunId')}): {field('$.detail.message')}"
-                ),
-            )
-        )
+        # The Lambda publishes the [HIGH] message, except for runs the state machine started
+        # (--edp_managed): it retries those and alerts for itself, so a transient blip is silent.
+        rule.add_target(targets.LambdaFunction(classifier))
         tag_component(rule, "alerts")
 
         if stage.alarms or stage.silver_nightly:

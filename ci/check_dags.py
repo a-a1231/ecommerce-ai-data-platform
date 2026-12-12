@@ -37,14 +37,31 @@ for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL})
     problems.append(f"DAG {dag_id} has no config file")
 
 stage = os.environ.get("EDP_STAGE", "beta")
+
+
+def glue_run_problems(where, task, job):
+    """A nightly Bronze or Silver load starts the stage's retry state machine and waits for it.
+    Retries live only in the state machine, so Airflow's are 0."""
+    out = []
+    if type(task).__name__ != "StepFunctionStartExecutionOperator":
+        return [f"{where}: is a {type(task).__name__}, want StepFunctionStartExecutionOperator"]
+    if not str(task.state_machine_arn).endswith(f":stateMachine:edp-{stage}-glue-run"):
+        out.append(f"{where}: state machine is {task.state_machine_arn!r}")
+    if (task.input or {}).get("job_name") != job:
+        out.append(f"{where}: job_name is {(task.input or {}).get('job_name')!r}, want {job!r}")
+    if not task.deferrable:
+        out.append(f"{where}: must be deferrable, so it waits for the execution")
+    if task.retries != 0:
+        out.append(f"{where}: retries is {task.retries}, must be 0 (the state machine retries)")
+    return out
+
 for dag_id in sorted(set(bag.dag_ids) & set(expected)):
     for task in bag.dags[dag_id].tasks:  # not get_dag(): that queries the (absent) metadata DB
-        if getattr(task, "job_name", None) != f"edp-{stage}-bronze-load":
-            problems.append(f"{dag_id}/{task.task_id}: job_name is {task.job_name!r}")
-        if (task.script_args or {}).get("--stage") != stage:
+        problems.extend(
+            glue_run_problems(f"{dag_id}/{task.task_id}", task, f"edp-{stage}-bronze-load")
+        )
+        if (task.input.get("arguments") or {}).get("--stage") != stage:
             problems.append(f"{dag_id}/{task.task_id}: --stage is not {stage!r}")
-        if not task.stop_job_run_on_kill:
-            problems.append(f"{dag_id}/{task.task_id}: stop_job_run_on_kill is off")
 
 
 def check_silver_gold(stage):
@@ -71,15 +88,11 @@ def check_silver_gold(stage):
         problems.append(f"{SILVER_GOLD}/dbt_build must run only after silver_{tables[-1]}")
     for table in tables:
         task = by_id[f"silver_{table}"]
-        args = task.script_args or {}
-        if task.job_name != f"edp-{stage}-silver-load":
-            problems.append(f"{SILVER_GOLD}/{task.task_id}: job_name is {task.job_name!r}")
+        problems.extend(glue_run_problems(f"{SILVER_GOLD}/{task.task_id}", task,
+                                          f"edp-{stage}-silver-load"))
+        args = (task.input or {}).get("arguments")
         if args != {"--table": table, "--stage": stage}:
-            problems.append(f"{SILVER_GOLD}/{task.task_id}: script_args are {args!r}")
-        if not task.wait_for_completion:
-            problems.append(f"{SILVER_GOLD}/{task.task_id}: does not wait for completion")
-        if not task.stop_job_run_on_kill:
-            problems.append(f"{SILVER_GOLD}/{task.task_id}: stop_job_run_on_kill is off")
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: arguments are {args!r}")
     dbt = by_id["dbt_build"]
     # blue-green Gold: the script builds into the idle colour and switches the views only if all pass
     if "bash /opt/airflow/dbt/gold_build.sh" not in dbt.bash_command:

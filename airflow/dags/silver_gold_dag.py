@@ -8,11 +8,11 @@ import os
 from datetime import datetime, timedelta
 
 from edp_alerts import notify_failure
+from edp_glue_run import glue_run
 from edp_silver_config import bronze_sources, silver_tables
 
 from airflow.datasets import Dataset
 from airflow.operators.bash import BashOperator
-from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 
 from airflow import DAG
 
@@ -48,20 +48,11 @@ with DAG(
 ) as dag:
     previous = None
     for table in SILVER_TABLES:
-        load = GlueJobOperator(
-            task_id=f"silver_{table}",
-            job_name=JOB_NAME,
-            script_args={"--table": table, "--stage": STAGE},
-            wait_for_completion=True,
-            stop_job_run_on_kill=True,  # a killed task stops its Glue run; retries stay
+        load = glue_run(
+            f"silver_{table}",
+            JOB_NAME,
+            {"--table": table, "--stage": STAGE},
             pool="glue_bronze",  # the one Glue pool that exists today; the loads run one at a time
-            execution_timeout=timedelta(minutes=40),
-            # Glue allows one run per job and still counts a finished run for a few seconds,
-            # so a back-to-back start can be refused; a short retry clears it.
-            retries=3,
-            retry_delay=timedelta(minutes=1),
-            retry_exponential_backoff=True,
-            max_retry_delay=timedelta(minutes=5),
         )
         if previous:
             previous >> load
