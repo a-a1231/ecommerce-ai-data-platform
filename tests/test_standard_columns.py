@@ -239,7 +239,8 @@ def test_load_one_checks_then_appends_then_records_history(bronze, monkeypatch):
     calls = []
     df = MagicMock()
     df.count.return_value = 3
-    monkeypatch.setattr(bronze, "files_already_in_bronze", lambda d, t: calls.append("check") or set())
+    monkeypatch.setattr(
+        bronze, "files_already_in_bronze", lambda d, t: calls.append("check") or set())
     monkeypatch.setattr(bronze, "append_to_bronze", lambda d, t: calls.append("append"))
     monkeypatch.setattr(bronze, "record_history", lambda *a: calls.append("history"))
     n = bronze.load_one(df, "src", "orders", {"system": "x"}, "b1", NOW)
@@ -277,7 +278,8 @@ def test_files_already_in_bronze_matches_files_against_snapshot_summaries(bronze
         {"_file": "s3://b/o'x"}, {"_file": "s3://b/a"}]
     assert bronze.files_already_in_bronze(df, "orders") == {"s3://b/o'x"}
     sql = fake.sql.call_args.args[0]
-    assert "FROM " + bronze.DB + ".orders.snapshots" in sql and "_file IN" not in sql  # never reads _file
+    assert f"FROM {bronze.DB}.orders.snapshots" in sql
+    assert "_file IN" not in sql  # never reads _file
 
 
 def test_append_stores_the_files_in_the_snapshot_summary(bronze, monkeypatch):
@@ -292,4 +294,5 @@ def test_append_stores_the_files_in_the_snapshot_summary(bronze, monkeypatch):
     df.select.return_value = df.select.return_value  # the final column select returns the same mock
     bronze.append_to_bronze(df, "orders")
     options = [c for c in df.select.return_value.writeTo.return_value.option.call_args_list]
-    assert options[0].args == ("snapshot-property.edp.files", ",".join(bronze.file_tags(["s3://b/a"])))
+    tags = ",".join(bronze.file_tags(["s3://b/a"]))
+    assert options[0].args == ("snapshot-property.edp.files", tags)

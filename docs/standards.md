@@ -39,3 +39,11 @@ Short rules for every table, file and resource in the platform. Examples are rea
 ## S8 Table descriptions and owners
 - Every table has a description and an owner.
 - dbt: `description` plus `meta: {owner: data-eng}` on every model and source in `dbt/models/schema.yml` and `dbt/models/sources.yml` (checked by `tests/test_infra.py`).
+
+## S9 Gold is built blue-green
+- dbt builds every Gold model into `edp_<stage>_gold_blue` or `edp_<stage>_gold_green`, whichever is not live, and runs all tests there (`dbt/gold_build.sh`). Only if the whole build passes (warnings are fine) are the thin views in `edp_<stage>_gold` repointed to the new colour (`dbt run-operation switch_gold_views`). A failed build leaves the views on the old colour, so a bad build never reaches dashboards or Text-to-SQL.
+- Readers use `edp_<stage>_gold.<table>` only, never a colour database. The view names are the model names, so queries do not change.
+- Fixed, not coloured, in `edp_<stage>_gold`: the snapshot `snap_customers`, `_dq_results`, `dq_history` and `dq_daily` (history must survive a switch).
+- The live colour is read from the view `fact_orders` (`dbt/gold_colour.py`); there is no extra state to keep in step. The first build after the old layout drops each old table just before its view is created.
+- The colour databases are created in CDK (`edp-<stage>-lakehouse`, tagged like the Gold database); the Airflow `dbt_build` task runs the script. The Silver rollback (`glue/silver_dq.py`) and the Bronze snapshot-summary check protect the layers below in the same spirit: a failed run leaves the last good state.
+- The old colour is kept as the instant rollback (repoint the views) until the next build overwrites it. It costs storage for one extra copy of Gold.

@@ -70,13 +70,16 @@ with DAG(
         # The old results file goes first, so a build that writes none publishes nothing.
         bash_command=(
             f"rm -f {RUN_RESULTS}; "
-            f"{DBT} build --project-dir {DBT_DIR} --profiles-dir {DBT_DIR}; rc=$?; "
+            f"bash {DBT_DIR}/gold_build.sh; rc=$?; "
             f"python {DQ_ALERTS} {RUN_RESULTS}; exit $rc"
         ),
         # append_env keeps the AWS variables the Glue tasks use; the paths keep the mount untouched
         append_env=True,
         env={
             "EDP_STAGE": STAGE,
+            # gold_build.sh: build into the colour that is not live, switch only if all pass
+            "DBT": DBT,
+            "PY": "/home/airflow/dbt-venv/bin/python",
             "DBT_TARGET_PATH": "/tmp/dbt/target",
             "DBT_LOG_PATH": "/tmp/dbt/logs",
             "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",

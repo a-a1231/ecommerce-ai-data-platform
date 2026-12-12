@@ -521,4 +521,5 @@ def test_rollback_and_snapshot_sql_and_per_run_metrics_path(silver):
     cfg = {"table": "orders"}
     a = silver.metrics_path("b", cfg, datetime(2026, 12, 12, 5, 0, 0, tzinfo=UTC))
     b = silver.metrics_path("b", cfg, datetime(2026, 12, 13, 5, 0, 0, tzinfo=UTC))
-    assert a == "s3://b/_dq_metrics/orders/orders-20261212T050000Z.json" and a != b  # one file per run
+    assert a == "s3://b/_dq_metrics/orders/orders-20261212T050000Z.json"
+    assert a != b  # one file per run

@@ -202,6 +202,20 @@ class LakehouseStack(Stack):
         )
         retain(database)
 
+        # Blue-green: dbt builds every Gold model into the colour that is not live and repoints
+        # the views in the database above only when all its tests pass (docs/standards.md).
+        for colour in ("blue", "green"):
+            coloured = glue.CfnDatabase(
+                self,
+                f"Gold{colour.capitalize()}Database",
+                catalog_id=self.account,
+                database_input=glue.CfnDatabase.DatabaseInputProperty(
+                    name=stage.gold_colour_database(colour),
+                    description=f"Gold layer, {colour} copy: the real tables behind the views",
+                ),
+            )
+            retain(coloured)
+
         # The primary workgroup uses managed query results, which cannot be combined with the
         # result location dbt-athena sends. This workgroup owns its result location instead.
         workgroup = athena.CfnWorkGroup(

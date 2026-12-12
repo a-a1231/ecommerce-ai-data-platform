@@ -12,6 +12,10 @@ snapshot-paths: ["snapshots"]
 vars:
   dim_date_start: "2024-01-01"
   dim_date_end: "2027-12-31"
+  # Blue-green Gold (macros/blue_green.sql, gold_build.sh): the colour this run builds into.
+  # gold_build.sh sets it to the colour that is not live; blue is only the default for parse/compile.
+  gold_colour: blue
+  gold_fail_probe: false  # true enables tests/gold_probe_always_fails.sql (the blue-green proof)
 
 # Gold test results go to <gold database>._dq_results (macros/dq_results.sql).
 on-run-start: ["{{ create_gold_dq_results() }}"]
