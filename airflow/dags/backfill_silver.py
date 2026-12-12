@@ -16,6 +16,7 @@ from airflow.decorators import task
 from airflow.models.param import Param
 from airflow.operators.bash import BashOperator
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
+from edp_alerts import notify_failure
 from edp_silver_config import silver_tables
 
 from airflow import DAG
@@ -30,10 +31,6 @@ DQ_ALERTS = "/opt/airflow/edp_lib/dq_alerts.py"
 RUN_RESULTS = "/tmp/dbt/target/run_results.json"
 
 
-def alert(context):
-    ti = context["task_instance"]
-    print(f"ALERT: {ti.dag_id}/{ti.task_id} failed (run {context['run_id']}, "
-          f"map index {ti.map_index}, try {ti.try_number}). Log: {ti.log_url}")
 
 
 def chunks(start, end, tables, stage=STAGE, known=SILVER_TABLES):
@@ -53,6 +50,12 @@ def chunks(start, end, tables, stage=STAGE, known=SILVER_TABLES):
     ]
 
 
+DEFAULT_ARGS = {
+    "retries": 1,
+    "retry_delay": timedelta(minutes=5),
+    "on_failure_callback": notify_failure,  # after the last retry: [MEDIUM] to SNS
+}
+
 with DAG(
     dag_id="backfill_silver",
     schedule=None,  # manual only
@@ -65,7 +68,7 @@ with DAG(
         "tables": Param(SILVER_TABLES, type="array",
                         items={"type": "string", "enum": SILVER_TABLES}),
     },
-    default_args={"retries": 1, "retry_delay": timedelta(minutes=5), "on_failure_callback": alert},
+    default_args=DEFAULT_ARGS,
     tags=["silver", "gold", "backfill"],
 ) as dag:
 

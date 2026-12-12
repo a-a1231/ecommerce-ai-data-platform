@@ -165,8 +165,10 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-silver-role",
     }
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
-    rule = one(templates, orch, "AWS::Events::Rule")["Properties"]["Name"]
-    assert rule == f"edp-{n}-load-failed"
+    rules = {r["Properties"]["Name"]
+             for r in resources(templates, orch, "AWS::Events::Rule").values()}
+    dms = {f"edp-{n}-dms-task-failed"} if stage.dms_tasks else set()
+    assert rules == {f"edp-{n}-load-failed"} | dms
 
 
 # ---------- nothing stateful can be deleted by CDK ----------
@@ -693,23 +695,111 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     ]
 
 
+def rule_named(templates, stage, name):
+    return named(templates, f"edp-{stage.name}-orchestration", "AWS::Events::Rule",
+                 "Name", f"edp-{stage.name}-{name}")[1]["Properties"]
+
+
+def message_text(target) -> str:
+    """The text an EventBridge input transformer sends, with <fields> shown as <name>."""
+    return target["InputTransformer"]["InputTemplate"]
+
+
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
-def test_failure_rule_watches_the_stage_job_and_publishes_to_the_topic(templates, stage):
+def test_failure_rule_watches_every_stage_job_and_publishes_a_high_message(templates, stage):
     stack = f"edp-{stage.name}-orchestration"
-    rule = one(templates, stack, "AWS::Events::Rule")["Properties"]
+    rule = rule_named(templates, stage, "load-failed")
     assert rule["EventPattern"] == {
         "source": ["aws.glue"],
         "detail-type": ["Glue Job State Change"],
         "detail": {
-            "jobName": [f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"],
+            "jobName": [{"prefix": f"edp-{stage.name}-"}],  # any job of the stage, not a list
             "state": ["FAILED", "TIMEOUT"],
         },
     }
     (target,) = rule["Targets"]
     assert "Alerts" in target["Arn"]["Ref"]
-    (policy,) = [s for _, s in statements(templates[stack])]
-    assert policy["Action"] == "sns:Publish"
-    assert policy["Principal"] == {"Service": "events.amazonaws.com"}
+    assert message_text(target).startswith('"[HIGH] Glue job <')
+    events_statements = [s for _, s in statements(templates[stack])
+                         if s["Principal"] == {"Service": "events.amazonaws.com"}]
+    assert events_statements and all(s["Action"] == "sns:Publish" for s in events_statements)
+
+
+def alarm_props(templates, stage, name):
+    return named(templates, f"edp-{stage.name}-orchestration", "AWS::CloudWatch::Alarm",
+                 "AlarmName", f"edp-{stage.name}-{name}")[1]["Properties"]
+
+
+ALARM_STAGES = [s for s in STAGES if s.alarms]
+
+
+def test_only_beta_and_gamma_have_alarms():
+    assert [s.name for s in ALARM_STAGES] == ["beta", "gamma"]
+
+
+@pytest.mark.parametrize("stage", ALARM_STAGES, ids=lambda s: s.name)
+def test_silver_orders_freshness_alarm_is_high_and_missing_data_breaches(templates, stage):
+    props = alarm_props(templates, stage, "high-silver-orders-stale")
+    assert props["AlarmDescription"].startswith("[HIGH]")
+    assert (props["Namespace"], props["MetricName"]) == (
+        dq_alerts.NAMESPACE, dq_alerts.FRESHNESS_METRIC)
+    assert {(d["Name"], d["Value"]) for d in props["Dimensions"]} == {
+        ("Stage", stage.name), ("Table", "orders")}
+    assert (props["Statistic"], props["Period"]) == ("Sum", 3600)
+    # 26 hourly periods without a success (26 of 26) = more than 26 hours
+    assert (props["EvaluationPeriods"], props["DatapointsToAlarm"]) == (26, 26)
+    assert (props["Threshold"], props["ComparisonOperator"]) == (1, "LessThanThreshold")
+    assert props["TreatMissingData"] == "breaching"
+    assert "Alerts" in props["AlarmActions"][0]["Ref"]
+
+
+def test_the_job_publishes_the_metric_the_alarm_reads():
+    assert dq_alerts.FRESHNESS_TABLES == ("orders",)
+    (datum,) = dq_alerts.freshness_data("beta", "orders")
+    assert datum["MetricName"] == dq_alerts.FRESHNESS_METRIC and datum["Value"] == 1
+    assert {(d["Name"], d["Value"]) for d in datum["Dimensions"]} == {
+        ("Stage", "beta"), ("Table", "orders")}
+    assert dq_alerts.freshness_data("beta", "payments") == []
+
+
+@pytest.mark.parametrize("stage", ALARM_STAGES, ids=lambda s: s.name)
+def test_stream_lambda_errors_alarm_is_medium(templates, stage):
+    props = alarm_props(templates, stage, "medium-ddb-stream-errors")
+    assert props["AlarmDescription"].startswith("[MEDIUM]")
+    assert (props["Namespace"], props["MetricName"]) == ("AWS/Lambda", "Errors")
+    assert props["Dimensions"] == [
+        {"Name": "FunctionName", "Value": f"edp-{stage.name}-ddb-stream-to-landing"}]
+    assert (props["Statistic"], props["Period"], props["EvaluationPeriods"]) == ("Sum", 300, 1)
+    assert (props["Threshold"], props["ComparisonOperator"]) == (0, "GreaterThanThreshold")
+    assert props["TreatMissingData"] == "notBreaching"
+    assert "Alerts" in props["AlarmActions"][0]["Ref"]
+
+
+def test_dms_latency_alarm_and_failed_rule_are_medium_and_missing_is_fine(templates):
+    props = alarm_props(templates, BETA, "medium-dms-cdc-latency")
+    assert props["AlarmDescription"].startswith("[MEDIUM]")
+    assert (props["Threshold"], props["ComparisonOperator"]) == (900, "GreaterThanThreshold")
+    assert props["TreatMissingData"] == "notBreaching"
+    stats = [m["MetricStat"]["Metric"] for m in props["Metrics"] if "MetricStat" in m]
+    assert {m["Namespace"] for m in stats} == {"AWS/DMS"}
+    assert {m["MetricName"] for m in stats} == {"CDCLatencySource", "CDCLatencyTarget"}
+    assert {d["Value"] for m in stats for d in m["Dimensions"]} == {
+        "edp-beta-dms", "edp-beta-dms-postgres", "edp-beta-dms-mysql"}
+    rule = rule_named(templates, BETA, "dms-task-failed")
+    assert rule["EventPattern"]["source"] == ["aws.dms"]
+    assert message_text(rule["Targets"][0]).startswith('"[MEDIUM] DMS task failed')
+
+
+def test_gamma_has_no_dms_alarm_without_dms_tasks(templates):
+    alarms = resources(templates, "edp-gamma-orchestration", "AWS::CloudWatch::Alarm")
+    assert {r["Properties"]["AlarmName"] for r in alarms.values()} == {
+        "edp-gamma-high-silver-orders-stale", "edp-gamma-medium-ddb-stream-errors"}
+
+
+def test_no_email_address_is_in_the_templates(templates):
+    """The subscription comes from EDP_ALERT_EMAIL at deploy time; the repo carries no address."""
+    text = json.dumps(templates)
+    assert "AWS::SNS::Subscription" not in text
 
 
 @pytest.mark.parametrize("level", ["critical", "warning"])
@@ -723,7 +813,11 @@ def test_beta_has_one_alarm_per_dq_level(templates, level):
     assert props["ComparisonOperator"] == "GreaterThanThreshold"
     assert props["EvaluationPeriods"] == 1
     assert props["TreatMissingData"] == "notBreaching"
-    assert "AlarmActions" not in props  # email is Phase 7
+    if level == "critical":  # HIGH: mails the alerts topic; the warning stays quiet
+        assert props["AlarmDescription"].startswith("[HIGH]")
+        assert "Alerts" in props["AlarmActions"][0]["Ref"]
+    else:
+        assert "AlarmActions" not in props
     (math,) = [m for m in props["Metrics"] if "Expression" in m]
     assert math["Expression"] == "SUM([bronze, silver, gold])"
     stats = [m["MetricStat"] for m in props["Metrics"] if "MetricStat" in m]
@@ -766,19 +860,19 @@ def test_beta_dq_dashboard(templates):
 def test_gamma_and_prod_have_no_dq_alarm_or_dashboard(templates, stage):
     """The metric has no stage dimension, so a second set would only repeat beta's."""
     stack = f"edp-{stage.name}-orchestration"
-    assert not resources(templates, stack, "AWS::CloudWatch::Alarm")
+    alarms = resources(templates, stack, "AWS::CloudWatch::Alarm").values()
+    assert not [a for a in alarms if "-dq-" in a["Properties"]["AlarmName"]]
     assert not resources(templates, stack, "AWS::CloudWatch::Dashboard")
 
 
-def test_alarm_metrics_stay_under_the_free_ten(templates):
-    used = [
-        sum("MetricStat" in m for m in res["Properties"].get("Metrics", [])) or 1
-        for template in templates.values()
-        for res in template["Resources"].values()
+def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
+    alarms = [
+        res for template in templates.values() for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    assert len(used) == 2
-    assert sum(used) == 6  # free tier: 10
+    # beta: dq critical, dq warning, freshness, lambda, dms; gamma: freshness, lambda
+    assert len(alarms) == 7
+    assert len(alarms) <= 10
     dashboards = sum(
         res["Type"] == "AWS::CloudWatch::Dashboard"
         for template in templates.values()

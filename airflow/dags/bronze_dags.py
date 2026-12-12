@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from edp_alerts import notify_failure
 from edp_silver_config import bronze_sources
 
 from airflow import DAG
@@ -21,13 +22,17 @@ JOB_NAME = f"edp-{STAGE}-bronze-load"
 SILVER_SOURCES = bronze_sources()
 
 
+DEFAULT_ARGS = {
+    "retries": 1,
+    "retry_delay": timedelta(minutes=5),
+    "on_failure_callback": notify_failure,  # after the last retry: [MEDIUM] to SNS
+}
+
+
 def bronze_dataset(source):
     return Dataset(f"edp://{STAGE}/bronze/{source}")
 
 
-def alert(context):
-    ti = context["task_instance"]
-    print(f"ALERT: {ti.dag_id} failed (run {context['run_id']}, try {ti.try_number}). Log: {ti.log_url}")
 
 
 for path in sorted(CONFIG_DIR.glob("*.json")):
@@ -41,7 +46,7 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
             start_date=datetime(2026, 12, 1),
             catchup=False,
             max_active_runs=1,
-            default_args={"retries": 1, "retry_delay": timedelta(minutes=5), "on_failure_callback": alert},
+            default_args=DEFAULT_ARGS,
             tags=["bronze", source],
         ) as dag:
             GlueJobOperator(

@@ -11,7 +11,7 @@ MAX_DAYS = int(re.search(r"MAX_DAYS = (\d+)", SRC).group(1))
 # take chunks() as written, without importing airflow
 ns = {"date": date, "timedelta": timedelta, "MAX_DAYS": MAX_DAYS, "STAGE": "beta",
       "SILVER_TABLES": ["orders", "payments"]}
-exec(re.search(r"def chunks\(.*?(?=\n\nwith DAG)", SRC, re.S).group(0), ns)  # noqa: S102
+exec(re.search(r"def chunks\(.*?(?=\n\nDEFAULT_ARGS)", SRC, re.S).group(0), ns)  # noqa: S102
 chunks = ns["chunks"]
 
 

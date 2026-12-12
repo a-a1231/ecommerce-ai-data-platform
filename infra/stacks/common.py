@@ -9,6 +9,8 @@ from constructs import Construct
 
 DQ_NAMESPACE = "EDP/DataQuality"  # glue/dq_alerts.py
 DQ_METRIC = "DQIssues"
+FRESHNESS_METRIC = "SilverLoadSuccess"  # glue/dq_alerts.py
+FRESHNESS_TABLE = "orders"
 
 
 def put_dq_metric_statement() -> iam.PolicyStatement:

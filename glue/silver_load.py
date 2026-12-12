@@ -483,6 +483,8 @@ def main(argv=None):
         )
         status = backfill_status(args.backfill_day) if args.backfill_day else "success"
         print(f"{cfg['table']}: {counts}")
+        if not args.backfill_day:  # a replayed old day says nothing about how fresh Silver is
+            dq_alerts.publish_fresh(args.stage, cfg["table"])
         iceberg_maintenance.expire_snapshots(spark, target)  # last step; never fails the load
     finally:
         try:

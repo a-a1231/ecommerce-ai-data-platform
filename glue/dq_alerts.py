@@ -16,6 +16,12 @@ REGION = "us-east-1"
 CRITICAL = "critical"
 WARNING = "warning"
 PASSED = "Passed"
+# Freshness: the Silver job puts a 1 here when a nightly load of one of these tables succeeds; the
+# alarm (infra/stacks/orchestration.py) fires when none arrives for 26 h. Same namespace as the DQ
+# metric, so the job role needs nothing new. One metric per stage and table, so only the tables
+# someone alarms on.
+FRESHNESS_METRIC = "SilverLoadSuccess"
+FRESHNESS_TABLES = ("orders",)
 
 
 def count_issues(results):
@@ -55,6 +61,30 @@ def publish(layer, critical, warning, client=None):
         client.put_metric_data(Namespace=NAMESPACE, MetricData=data)
     except Exception as err:
         print(f"DQ metric not sent ({layer}: {critical} critical, {warning} warning): {err}")
+
+
+def freshness_data(stage, table):
+    """The success datum, or [] for a table nobody alarms on."""
+    if table not in FRESHNESS_TABLES:
+        return []
+    return [{"MetricName": FRESHNESS_METRIC,
+             "Dimensions": [{"Name": "Stage", "Value": stage}, {"Name": "Table", "Value": table}],
+             "Value": 1, "Unit": "Count"}]
+
+
+def publish_fresh(stage, table, client=None):
+    """Never raises, like publish: a metric that cannot be sent must not fail a good load."""
+    data = freshness_data(stage, table)
+    if not data:
+        return
+    try:
+        if client is None:
+            import boto3
+
+            client = boto3.client("cloudwatch", region_name=REGION)
+        client.put_metric_data(Namespace=NAMESPACE, MetricData=data)
+    except Exception as err:
+        print(f"freshness metric not sent ({stage} {table}): {err}")
 
 
 def main(argv):
