@@ -1105,7 +1105,7 @@ def test_the_three_locations_are_registered_in_hybrid_mode(templates, stage):
     for r in locations:
         assert r["Properties"]["HybridAccessEnabled"] is True
         assert r["Properties"]["UseServiceLinkedRole"] is True
-        assert r["DeletionPolicy"] == "Retain"
+        assert r["DeletionPolicy"] == "Delete"  # holds no data; see the DESTROY test
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -1185,3 +1185,26 @@ def test_opt_in_role_can_read_the_glue_catalog_of_the_edp_databases_only(templat
     ]
     actions = {a for st in policy["PolicyDocument"]["Statement"] for a in as_list(st["Action"])}
     assert not [a for a in actions if a.startswith(("s3:", "iam:"))]
+
+
+ACCESS_TYPES = (
+    "AWS::LakeFormation::Resource",
+    "AWS::LakeFormation::PrincipalPermissions",
+    "Custom::AWS",  # the opt-ins
+)
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_no_access_resource_is_retained_because_none_holds_data(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    checked = 0
+    for type_ in ACCESS_TYPES:
+        for name, res in resources(templates, lake, type_).items():
+            assert res.get("DeletionPolicy", "Delete") == "Delete", f"{lake}/{name}"
+            assert res.get("UpdateReplacePolicy", "Delete") == "Delete", f"{lake}/{name}"
+            checked += 1
+    assert checked == 3 + 12 + 12  # locations + grants + opt-ins
+    for suffix in READER_LAYERS:
+        _, role = named(templates, lake, "AWS::IAM::Role", "RoleName", f"edp-{stage.name}-{suffix}")
+        assert role.get("DeletionPolicy", "Delete") == "Delete", suffix
+        assert role.get("UpdateReplacePolicy", "Delete") == "Delete", suffix
