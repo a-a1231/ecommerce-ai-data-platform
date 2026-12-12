@@ -234,14 +234,14 @@ def check_table(table, batch, cfg, metrics_path, run_ms):
     return results
 
 
-def raise_if_critical(table, results, when):
+def raise_if_critical(table, results, when, note=""):
     failed = [f"{rule} ({detail})" for rule, level, outcome, detail in results
               if level == CRITICAL and outcome != PASSED]
     for rule, level, outcome, detail in results:
         if outcome != PASSED:
             print(f"DQ {level.upper()} {table}: {rule} -> {outcome} ({detail})")
     if failed:
-        raise DataQualityError(f"{table} {when}: " + "; ".join(failed))
+        raise DataQualityError(f"{table} {when}: " + "; ".join(failed) + note)
 
 
 def _key_text(keys):
@@ -304,23 +304,44 @@ def _quarantine(quarantine, frames, rules, results, keys):
 
 
 def checked_merge(cleaned, cfg, *, merge, read_table, save, metrics_path, run_ms,
-                  quarantine=None):
+                  quarantine=None, snapshot=None, rollback=None):
     """Check the batch, MERGE, check the table. Results are saved before any raise.
 
     merge() writes the batch, read_table() returns the Silver table after it, save(results)
     stores [(rule, level, outcome, detail)], quarantine(rows) stores the offending rows of a
     critical failure (OFFENDER_DDL).
+
+    snapshot() returns the table's current snapshot id (None if it has none yet); it is called
+    just before the MERGE. If a critical check of the merged table fails, rollback(id) puts the
+    table back to that snapshot before the error is raised, so a bad MERGE is not left in Silver.
     """
     results = check_batch(cleaned, cfg, metrics_path, run_ms)
     save(results)
     _quarantine(quarantine, batch_frames(cleaned), batch_rules(cfg), results, cfg["keys"])
     raise_if_critical(cfg["table"], results, "batch not merged")
+    before = snapshot() if snapshot else None
     merge()
     table = read_table()
     results = check_table(table, cleaned, cfg, metrics_path, run_ms)
     save(results)
     _quarantine(quarantine, {"table": table}, {"table": table_rules(cfg)}, results, cfg["keys"])
-    raise_if_critical(cfg["table"], results, "merged, but the table fails")
+    note = ""
+    if rollback and any(lv == CRITICAL and out != PASSED for _, lv, out, _ in results):
+        note = _roll_back(cfg["table"], before, rollback)
+    raise_if_critical(cfg["table"], results, "merged, but the table fails", note)
+
+
+def _roll_back(table, snapshot_id, rollback):
+    """Undo the MERGE; the DQ error must be raised either way, so a failed rollback is only told."""
+    if snapshot_id is None:
+        return "; no snapshot before the MERGE, nothing to roll back to"
+    try:
+        rollback(snapshot_id)
+    except Exception as err:  # noqa: BLE001
+        print(f"ROLLBACK FAILED {table} to snapshot {snapshot_id}: {type(err).__name__}: {err}")
+        return f"; ROLLBACK to snapshot {snapshot_id} FAILED ({type(err).__name__})"
+    print(f"ROLLED BACK {table} to snapshot {snapshot_id}")
+    return f"; rolled back to snapshot {snapshot_id}"
 
 
 def stop_spark(spark):

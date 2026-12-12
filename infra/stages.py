@@ -74,6 +74,10 @@ class Stage:
     def gold_database(self) -> str:
         return f"edp_{self.name}_gold"
 
+    def gold_colour_database(self, colour: str) -> str:
+        """Blue-green Gold: dbt builds into one of these, the views in gold_database point at it."""
+        return f"{self.gold_database}_{colour}"
+
     @property
     def dbt_workgroup(self) -> str:
         return self.resource("dbt")

@@ -232,3 +232,67 @@ def test_stage_argument_picks_the_bronze_database(stage):
     assert module.STAGE == stage
     assert module.DB == f"glue.edp_{stage}_bronze"
     assert module.HISTORY == f"glue.edp_{stage}_bronze._load_history"
+
+
+# ---------- crash window: check what is in Bronze, append the rest, then _load_history ----------
+def test_load_one_checks_then_appends_then_records_history(bronze, monkeypatch):
+    calls = []
+    df = MagicMock()
+    df.count.return_value = 3
+    monkeypatch.setattr(
+        bronze, "files_already_in_bronze", lambda d, t: calls.append("check") or set())
+    monkeypatch.setattr(bronze, "append_to_bronze", lambda d, t: calls.append("append"))
+    monkeypatch.setattr(bronze, "record_history", lambda *a: calls.append("history"))
+    n = bronze.load_one(df, "src", "orders", {"system": "x"}, "b1", NOW)
+    assert calls == ["check", "append", "history"] and n == 3
+
+
+def test_a_file_already_in_bronze_is_recorded_but_not_appended_again(bronze, monkeypatch):
+    calls = []
+    df = MagicMock()
+    df.count.return_value = 3
+    df.where.return_value.isEmpty.return_value = True  # nothing left after dropping that file
+    monkeypatch.setattr(bronze, "files_already_in_bronze", lambda d, t: {"s3://b/a"})
+    monkeypatch.setattr(bronze, "append_to_bronze", lambda d, t: calls.append("append"))
+    monkeypatch.setattr(bronze, "record_history", lambda *a: calls.append("history"))
+    bronze.load_one(df, "src", "orders", {"system": "x"}, "b1", NOW)
+    assert calls == ["history"]
+
+
+def test_files_already_in_bronze_skips_a_table_that_does_not_exist_yet(bronze, monkeypatch):
+    monkeypatch.setattr(bronze, "table_exists", lambda t: False)
+    fake = MagicMock()
+    monkeypatch.setattr(bronze, "spark", fake)
+    assert bronze.files_already_in_bronze(MagicMock(), "orders") == set()
+    fake.sql.assert_not_called()
+
+
+def test_files_already_in_bronze_matches_files_against_snapshot_summaries(bronze, monkeypatch):
+    monkeypatch.setattr(bronze, "table_exists", lambda t: True)
+    fake = MagicMock()
+    written = bronze.file_tags(["s3://b/o'x"])[0]
+    fake.sql.return_value.collect.return_value = [{"tags": f"{written},aaaaaaaaaaaa"}]
+    monkeypatch.setattr(bronze, "spark", fake)
+    df = MagicMock()
+    df.select.return_value.distinct.return_value.collect.return_value = [
+        {"_file": "s3://b/o'x"}, {"_file": "s3://b/a"}]
+    assert bronze.files_already_in_bronze(df, "orders") == {"s3://b/o'x"}
+    sql = fake.sql.call_args.args[0]
+    assert f"FROM {bronze.DB}.orders.snapshots" in sql
+    assert "_file IN" not in sql  # never reads _file
+
+
+def test_append_stores_the_files_in_the_snapshot_summary(bronze, monkeypatch):
+    monkeypatch.setattr(bronze, "table_exists", lambda t: True)
+    fake = MagicMock()
+    fake.table.return_value.columns = ["_file"]
+    fake.table.return_value.schema = []
+    monkeypatch.setattr(bronze, "spark", fake)
+    df = MagicMock()
+    df.schema = []
+    df.select.return_value.distinct.return_value.collect.return_value = [{"_file": "s3://b/a"}]
+    df.select.return_value = df.select.return_value  # the final column select returns the same mock
+    bronze.append_to_bronze(df, "orders")
+    options = [c for c in df.select.return_value.writeTo.return_value.option.call_args_list]
+    tags = ",".join(bronze.file_tags(["s3://b/a"]))
+    assert options[0].args == ("snapshot-property.edp.files", tags)

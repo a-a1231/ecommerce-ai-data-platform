@@ -142,7 +142,13 @@ def test_names_carry_the_stage(templates, stage):
         r["Properties"]["DatabaseInput"]["Name"]
         for r in resources(templates, lake, "AWS::Glue::Database").values()
     }
-    assert dbs == {f"edp_{n}_bronze", f"edp_{n}_silver", f"edp_{n}_gold"}
+    assert dbs == {
+        f"edp_{n}_bronze",
+        f"edp_{n}_silver",
+        f"edp_{n}_gold",
+        f"edp_{n}_gold_blue",  # blue-green Gold: dbt builds into one, the views in edp_<n>_gold
+        f"edp_{n}_gold_green",  # point at the other
+    }
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"}
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]

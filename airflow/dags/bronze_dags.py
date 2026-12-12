@@ -55,6 +55,7 @@ for path in sorted(CONFIG_DIR.glob("*.json")):
                 priority_weight=10 if config["schedule"] == "every_15_min" else 1,
                 outlets=[bronze_dataset(source)] if source in SILVER_SOURCES else None,
                 wait_for_completion=True,
+                stop_job_run_on_kill=True,  # a killed task stops its Glue run; retries stay
                 pool="glue_bronze",
                 execution_timeout=timedelta(minutes=40),
                 # Glue allows one run per job and still counts a finished run for a few seconds,

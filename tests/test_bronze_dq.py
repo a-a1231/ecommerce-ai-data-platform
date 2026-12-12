@@ -184,6 +184,7 @@ def load_job(monkeypatch, mock_pyspark, options=None):
     for name in ("append_to_bronze", "record_history", "record_run", "write_dq_results"):
         monkeypatch.setattr(module, name, getattr(module.calls, name))
     monkeypatch.setattr(module, "ensure_history", MagicMock())
+    monkeypatch.setattr(module, "files_already_in_bronze", lambda df, table: set())
     monkeypatch.setattr(
         module, "check_freshness", lambda *_: ("Freshness <= 26h", "warning", "Failed", "old")
     )

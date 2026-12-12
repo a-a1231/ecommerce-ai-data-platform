@@ -282,6 +282,26 @@ def merge(spark, cleaned, cfg, db):
     spark.sql(merge_sql(cfg, db, "_silver_merge_src"))
 
 
+def current_snapshot(spark, target):
+    """Newest snapshot id of the table, or None for a table that has none yet."""
+    rows = spark.sql(
+        f"SELECT snapshot_id FROM {target}.snapshots ORDER BY committed_at DESC LIMIT 1"
+    ).collect()
+    return rows[0][0] if rows else None
+
+
+def rollback_sql(target, snapshot_id):
+    """target is catalog.database.table; the procedure wants database.table."""
+    catalog, _, name = target.partition(".")
+    return f"CALL {catalog}.system.rollback_to_snapshot('{name}', {int(snapshot_id)})"
+
+
+def metrics_path(bucket, cfg, run_time):
+    """One Deequ metrics file per run, so no run rewrites another's (the repository file is
+    read, extended and written back whole). Read the history with spark.read.json on the folder."""
+    return f"s3://{bucket}/_dq_metrics/{cfg['table']}/{dq_run_id(cfg, run_time)}.json"
+
+
 # --- data quality results ---------------------------------------------------
 def dq_run_id(cfg, run_time):
     return f"{cfg['table']}-{run_time:%Y%m%dT%H%M%SZ}"
@@ -426,7 +446,9 @@ def main(argv=None):
             save=lambda results: write_dq_results(
                 spark, db, cfg, args.stage, run_time, results, args.dq_metrics),
             quarantine=lambda rows: write_quarantine(spark, db, cfg, run_time, rows),
-            metrics_path=f"s3://{args.silver_bucket}/_dq_metrics/{cfg['table']}.json",
+            metrics_path=metrics_path(args.silver_bucket, cfg, run_time),
+            snapshot=lambda: current_snapshot(spark, target),
+            rollback=lambda snap: spark.sql(rollback_sql(target, snap)).collect(),
             run_ms=int(run_time.timestamp() * 1000),
         )
         status = "success"

@@ -1,4 +1,5 @@
 """Landing -> Bronze: one generic Glue job, driven by one config per source."""
+import hashlib
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -137,10 +138,43 @@ def table_exists(table):
     return spark.sql(f"SHOW TABLES IN {DB} LIKE '{table}'").count() > 0
 
 
+FILES_PROPERTY = "edp.files"  # snapshot summary key: the landing files an append wrote
+
+
+def file_tags(files):
+    """Short stable ids of landing files (a summary value stays small even for many files)."""
+    return sorted(hashlib.sha1(f.encode()).hexdigest()[:12] for f in files)
+
+
+def landing_files(df):
+    return [row["_file"] for row in df.select("_file").distinct().collect()]
+
+
+def files_already_in_bronze(df, table):
+    """Landing files of df that an earlier append already wrote to this Bronze table.
+
+    Crash window: a run that died after the append but before _load_history leaves the rows in
+    Bronze and the file unrecorded, so the next run would append it again. Each append stores its
+    files' tags in its snapshot summary (append_to_bronze), and one append is one atomic commit.
+    Row-level DELETE ... WHERE _file = ... and even a SELECT of _file cannot be used here: Iceberg
+    reserves the metadata column _file and Bronze has a data column of that name ("multiple fields
+    for name _file"). In a normal run nothing is found."""
+    if not table_exists(table):
+        return set()
+    files = landing_files(df)
+    rows = spark.sql(
+        f"SELECT summary['{FILES_PROPERTY}'] AS tags FROM {DB}.{table}.snapshots "
+        f"WHERE summary['{FILES_PROPERTY}'] IS NOT NULL").collect()
+    written = {tag for row in rows for tag in row["tags"].split(",")}
+    return {f for f in files if file_tags([f])[0] in written}
+
+
 def append_to_bronze(df, table):
     full = f"{DB}.{table}"
+    tags = ",".join(file_tags(landing_files(df)))
     if not table_exists(table):
-        df.writeTo(full).using("iceberg").create()
+        (df.writeTo(full).using("iceberg")
+           .option(f"snapshot-property.{FILES_PROPERTY}", tags).create())
         return
     have = set(spark.table(full).columns)
     for field in df.schema:
@@ -149,7 +183,7 @@ def append_to_bronze(df, table):
     target = spark.table(full).schema
     df = df.select([F.col(f.name).cast(f.dataType) if f.name in df.columns
                     else F.lit(None).cast(f.dataType).alias(f.name) for f in target])
-    df.writeTo(full).append()
+    df.writeTo(full).option(f"snapshot-property.{FILES_PROPERTY}", tags).append()
 
 
 def record_history(df, source, table, inp, batch_id, now):
@@ -350,15 +384,26 @@ def main():
 
     for table, loaded in new.items():
         for inp, df in loaded:
-            append_to_bronze(df, table)
-            record_history(df, config["source"], table, inp, batch_id, now)
-            n = df.count()
-            rows_total += n
-            print(f"{table} / {inp['system']}: {n} rows loaded")
-            df.unpersist()
+            rows_total += load_one(df, config["source"], table, inp, batch_id, now)
     record_run(config, batch_id, now, files_total, rows_total)
     for table in new:  # last step: expire old snapshots of the tables just written; never fails
         iceberg_maintenance.expire_snapshots(spark, f"{DB}.{table}")
+
+
+def load_one(df, source, table, inp, batch_id, now):
+    """check what is already in Bronze, append the rest, then _load_history (so a rerun is safe)."""
+    present = files_already_in_bronze(df, table)
+    todo = df.where(~F.col("_file").isin(*present)) if present else df
+    if present:
+        print(f"{table} / {inp['system']}: {len(present)} file(s) already in Bronze "
+              f"(crash after the append), recording them without appending again")
+    if not (present and todo.isEmpty()):
+        append_to_bronze(todo, table)
+    record_history(df, source, table, inp, batch_id, now)
+    n = df.count()
+    print(f"{table} / {inp['system']}: {n} rows loaded")
+    df.unpersist()
+    return n
 
 
 def record_run(config, batch_id, started, files_total, rows_total):

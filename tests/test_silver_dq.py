@@ -257,6 +257,70 @@ def test_a_duplicate_key_in_the_table_after_merge_fails(silver, deequ, tmp_path)
     assert run.failed() == {'IsUnique "order_id" in table': "critical"}
 
 
+def merge_with_rollback(batch, cfg, tmp_path, table, snapshot=7):
+    """checked_merge with a recorded snapshot; returns (steps in order, error text)."""
+    steps = []
+
+    def run_checked():
+        silver_dq.checked_merge(
+            batch, cfg, merge=lambda: steps.append("merge"),
+            read_table=lambda: table, save=lambda _r: None,
+            metrics_path=str(tmp_path / "m.json"), run_ms=RUN_MS,
+            snapshot=lambda: steps.append("snapshot") or snapshot,
+            rollback=lambda snap: steps.append(f"rollback {snap}"),
+        )
+
+    try:
+        run_checked()
+    except silver_dq.DataQualityError as err:
+        return steps, str(err)
+    return steps, None
+
+
+def test_a_critical_table_failure_rolls_back_to_the_snapshot_taken_before_the_merge(
+        silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20)
+    table = batch.unionByName(batch.where("order_id = 1"))
+    steps, error = merge_with_rollback(batch, config(silver, "orders"), tmp_path, table)
+    assert steps == ["snapshot", "merge", "rollback 7"]  # recorded first, undone after the merge
+    assert "the table fails" in error and "rolled back to snapshot 7" in error
+
+
+def test_a_clean_merge_is_not_rolled_back(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20)
+    steps, error = merge_with_rollback(batch, config(silver, "orders"), tmp_path, batch)
+    assert steps == ["snapshot", "merge"] and error is None
+
+
+def test_a_failed_batch_check_never_reaches_the_merge_or_the_rollback(
+        silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20, **{"4": {"total_amount": None}})
+    steps, error = merge_with_rollback(batch, config(silver, "orders"), tmp_path, batch)
+    assert steps == [] and "batch not merged" in error
+
+
+def test_a_failed_rollback_still_raises_the_dq_error(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20)
+    table = batch.unionByName(batch.where("order_id = 1"))
+
+    def boom(_snap):
+        raise RuntimeError("no such snapshot")
+
+    with pytest.raises(silver_dq.DataQualityError, match="ROLLBACK to snapshot 7 FAILED"):
+        silver_dq.checked_merge(
+            batch, config(silver, "orders"), merge=lambda: None, read_table=lambda: table,
+            save=lambda _r: None, metrics_path=str(tmp_path / "m.json"), run_ms=RUN_MS,
+            snapshot=lambda: 7, rollback=boom)
+
+
+def test_a_table_with_no_snapshot_yet_has_nothing_to_roll_back_to(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, n=20)
+    table = batch.unionByName(batch.where("order_id = 1"))
+    steps, error = merge_with_rollback(batch, config(silver, "orders"), tmp_path, table,
+                                       snapshot=None)
+    assert steps == ["snapshot", "merge"] and "nothing to roll back to" in error
+
+
 # --- rule 11: rows per business day --------------------------------------------
 
 
