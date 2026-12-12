@@ -9,17 +9,20 @@ the Glue jobs, dbt, CD and the stage check keep using IAM exactly as before. Onl
 are opted in; for them Lake Formation decides, and the roles carry no S3 data permissions at all
 (Lake Formation hands Athena temporary credentials for what was granted). Account-level settings
 (who administers Lake Formation) are in AccountStack, which CD does not deploy.
+
+Nothing here holds data, so every resource is DESTROY (not RETAIN): a deploy that rolls back must
+not leave orphan roles, grants or registrations behind (they block the next create: AlreadyExists).
 """
 
 from __future__ import annotations
 
-from aws_cdk import Stack
+from aws_cdk import RemovalPolicy, Stack
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lakeformation as lf
 from aws_cdk import custom_resources as cr
 
-from stacks.common import retain, tag_component
+from stacks.common import tag_component
 from stages import ACCOUNT, REGION, Stage
 
 ADMIN_USER = f"arn:aws:iam::{ACCOUNT}:user/akshay-admin"
@@ -87,7 +90,8 @@ def add_access(stack: Stack, stage: Stage, databases: dict[str, glue.CfnDatabase
             hybrid_access_enabled=True,
         )
         locations.append(location)
-    retain(*locations)
+    for location in locations:
+        location.apply_removal_policy(RemovalPolicy.DESTROY)
 
     optin_role = iam.Role.from_role_arn(
         stack, "OptInRole", f"arn:aws:iam::{ACCOUNT}:role/{OPT_IN_ROLE}", mutable=False
@@ -102,7 +106,7 @@ def add_access(stack: Stack, stage: Stage, databases: dict[str, glue.CfnDatabase
             inline_policies={stage.resource(f"{suffix}-read"): _reader_policy(stage)},
         )
         tag_component(role, suffix)
-        retain(role)
+        role.apply_removal_policy(RemovalPolicy.DESTROY)
         principal = lf.CfnPrincipalPermissions.DataLakePrincipalProperty(
             data_lake_principal_identifier=role.role_arn
         )
@@ -140,7 +144,7 @@ def add_access(stack: Stack, stage: Stage, databases: dict[str, glue.CfnDatabase
                 )
                 grant.node.add_dependency(database)
                 grant.node.add_dependency(role)
-                retain(grant)
+                grant.apply_removal_policy(RemovalPolicy.DESTROY)
                 # Opt the role in for the same resource: only then does Lake Formation (and not
                 # IAM) decide what it can read. CloudFormation has no resource for this.
                 optin = cr.AwsCustomResource(
@@ -148,6 +152,7 @@ def add_access(stack: Stack, stage: Stage, databases: dict[str, glue.CfnDatabase
                     f"OptIn{suffix.title()}{layer.title()}{kind}",
                     role=optin_role,
                     install_latest_aws_sdk=False,
+                    removal_policy=RemovalPolicy.DESTROY,
                     on_create=_opt_in_call("createLakeFormationOptIn", role, name, kind),
                     on_delete=_opt_in_call("deleteLakeFormationOptIn", role, name, kind),
                 )
