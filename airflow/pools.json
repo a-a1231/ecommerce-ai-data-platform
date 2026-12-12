@@ -3,5 +3,10 @@
     "description": "Glue loads run one at a time",
     "slots": 1,
     "include_deferred": false
+  },
+  "backfill": {
+    "description": "Silver backfill chunks run one at a time",
+    "slots": 1,
+    "include_deferred": false
   }
 }

@@ -434,6 +434,45 @@ def test_read_window_new_rows_plus_last_30_days(silver, spark):
     assert silver.read_window(bronze, None, date(2026, 12, 9)).count() == 4  # first run: all
 
 
+def test_read_day_is_one_whole_day_by_change_time(silver, spark):
+    rows = [
+        {"order_id": 1, "_change_ts": datetime(2026, 12, 2, 23, 59, 59)},
+        {"order_id": 2, "_change_ts": datetime(2026, 12, 3, 0, 0, 0)},
+        {"order_id": 3, "_change_ts": datetime(2026, 12, 3, 23, 59, 59)},
+        {"order_id": 4, "_change_ts": datetime(2026, 12, 4, 0, 0, 0)},
+    ]
+    kept = silver.read_day(bronze_orders(spark, rows), config(silver, "orders"), date(2026, 12, 3))
+    assert sorted(r["order_id"] for r in kept.collect()) == [2, 3]
+
+
+def test_read_day_skips_keys_that_changed_again_later(silver, spark):
+    """Order 5 is inserted on the 3rd and deleted on the 4th: replaying the 3rd must not bring it
+    back. Order 6 changed only on the 3rd (and earlier): it is read."""
+    rows = [
+        {"order_id": 5, "_op": "I", "_change_ts": datetime(2026, 12, 3, 9)},
+        {"order_id": 5, "_op": "D", "_change_ts": datetime(2026, 12, 4, 9)},
+        {"order_id": 6, "_op": "U", "_change_ts": datetime(2026, 12, 3, 9)},
+        {"order_id": 6, "_op": "I", "_change_ts": datetime(2026, 12, 1, 9)},
+    ]
+    kept = silver.read_day(bronze_orders(spark, rows), config(silver, "orders"), date(2026, 12, 3))
+    assert [(r["order_id"], r["_op"]) for r in kept.collect()] == [(6, "U")]
+
+
+def test_backfill_args_status_and_merge_guard(silver):
+    args = silver.parse_args(["--table", "orders", "--backfill_day", "2026-12-03"])
+    assert args.backfill_day == date(2026, 12, 3)
+    assert silver.parse_args(["--table", "orders"]).backfill_day is None
+    # The nightly read start is max(run_time) where status = 'success'; a backfill is logged
+    # under another status, so it can never move that marker.
+    assert silver.backfill_status(args.backfill_day) == "backfill 2026-12-03"
+    assert silver.backfill_status(args.backfill_day) != "success"
+    cfg = config(silver, "orders")
+    nightly = silver.merge_sql(cfg, "db", "src")
+    assert "_change_ts" not in nightly
+    fresh = silver.merge_sql(cfg, "db", "src", newest_wins=True)
+    assert fresh.count("s._change_ts >= t._change_ts") == 2  # delete and update, not insert
+
+
 def test_dedupe_keeps_the_latest_record(silver, spark):
     """One order changes three times and the changes arrive out of order, plus a retry copy:
     only the latest change survives, however late an older one is ingested."""

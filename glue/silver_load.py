@@ -114,6 +114,21 @@ def read_window(bronze, last_run_ts, as_of):
     return _run_sql(bronze, f"SELECT * FROM {{v}} WHERE {cond}")
 
 
+def read_day(bronze, cfg, day):
+    """Backfill: the Bronze rows whose _change_ts falls on this one day [day, day+1), except keys
+    that changed again after the day. Their latest change is a later day's job; replaying the old
+    one would put back a row that a later change updated or deleted."""
+    start = datetime(day.year, day.month, day.day)
+    end = start + timedelta(days=1)
+    same_key = " AND ".join(f"later.{k} = b.{k}" for k in cfg["keys"])
+    return _run_sql(
+        bronze,
+        f"SELECT * FROM {{v}} b WHERE b._change_ts >= {_ts(start)} AND b._change_ts < {_ts(end)} "
+        f"AND NOT EXISTS (SELECT 1 FROM {{v}} later WHERE {same_key} "
+        f"AND later._change_ts >= {_ts(end)})",
+    )
+
+
 # --- step 2: rows without a usable key ------------------------------------
 def split_rejects(df, cfg, run_time):
     """Return (good rows, rejects). A key that is null or will not cast to its type is a reject."""
@@ -267,19 +282,22 @@ def table_exists(spark, db, table):
 
 
 # --- step 7: MERGE ---------------------------------------------------------
-def merge_sql(cfg, db, source_view):
+def merge_sql(cfg, db, source_view, newest_wins=False):
+    """newest_wins (backfill): a matched row is only touched by a change that is not older than
+    the one Silver holds, so replaying an old day can never undo a later change."""
     on = " AND ".join(f"t.{k} = s.{k}" for k in cfg["keys"])
+    fresh = " AND s._change_ts >= t._change_ts" if newest_wins else ""
     return (
         f"MERGE INTO {db}.{cfg['table']} t USING {source_view} s ON {on} "
-        f"WHEN MATCHED AND s._op = 'D' THEN DELETE "
-        f"WHEN MATCHED AND s._op <> 'D' THEN UPDATE SET * "
+        f"WHEN MATCHED AND s._op = 'D'{fresh} THEN DELETE "
+        f"WHEN MATCHED AND s._op <> 'D'{fresh} THEN UPDATE SET * "
         f"WHEN NOT MATCHED AND s._op <> 'D' THEN INSERT *"
     )
 
 
-def merge(spark, cleaned, cfg, db):
+def merge(spark, cleaned, cfg, db, newest_wins=False):
     cleaned.createOrReplaceTempView("_silver_merge_src")
-    spark.sql(merge_sql(cfg, db, "_silver_merge_src"))
+    spark.sql(merge_sql(cfg, db, "_silver_merge_src", newest_wins))
 
 
 def current_snapshot(spark, target):
@@ -334,6 +352,12 @@ def run_row(cfg, as_of, run_time, counts, status):
             counts.get("flagged", 0), counts.get("rows_in_silver", 0), status)
 
 
+def backfill_status(day):
+    """A backfill run is logged but is not 'success', so last_success (the nightly read start) is
+    unchanged by it."""
+    return f"backfill {day.isoformat()}"
+
+
 def record_run(spark, db, row):
     spark.createDataFrame([row], RUNS_DDL).writeTo(f"{db}._silver_runs").append()
 
@@ -355,6 +379,8 @@ def parse_args(argv):
     parser.add_argument("--table", required=True)
     parser.add_argument("--stage", default="beta", choices=["beta", "gamma", "prod"])
     parser.add_argument("--as_of", type=date.fromisoformat, default=None)
+    # Re-run one past day from Bronze (_change_ts on that day). Never moves the nightly marker.
+    parser.add_argument("--backfill_day", type=date.fromisoformat, default=None)
     parser.add_argument("--silver_bucket", default=None)
     # CDK: true in beta only. Without it, the stage decides.
     parser.add_argument("--dq_metrics", choices=["true", "false"], default=None)
@@ -421,7 +447,11 @@ def main(argv=None):
         first_run = not table_exists(spark, db, cfg["table"])
         ensure_tables(spark, cfg, db, args.silver_bucket)
         last = None if first_run else last_success(spark, db, cfg["table"])
-        raw = read_window(select_bronze(spark.table(bronze), cfg), last, args.as_of).cache()
+        source = select_bronze(spark.table(bronze), cfg)
+        if args.backfill_day:
+            raw = read_day(source, cfg, args.backfill_day).cache()
+        else:
+            raw = read_window(source, last, args.as_of).cache()
         counts["rows_read"] = raw.count()
         good, rejects = split_rejects(raw, cfg, run_time)
         counts["rejects"] = rejects.count()
@@ -436,7 +466,7 @@ def main(argv=None):
         target = f"{db}.{cfg['table']}"
 
         def merge_batch():
-            merge(spark, cleaned, cfg, db)
+            merge(spark, cleaned, cfg, db, newest_wins=bool(args.backfill_day))
             counts["rows_in_silver"] = spark.table(target).count()
 
         silver_dq.checked_merge(
@@ -451,7 +481,7 @@ def main(argv=None):
             rollback=lambda snap: spark.sql(rollback_sql(target, snap)).collect(),
             run_ms=int(run_time.timestamp() * 1000),
         )
-        status = "success"
+        status = backfill_status(args.backfill_day) if args.backfill_day else "success"
         print(f"{cfg['table']}: {counts}")
         iceberg_maintenance.expire_snapshots(spark, target)  # last step; never fails the load
     finally:
