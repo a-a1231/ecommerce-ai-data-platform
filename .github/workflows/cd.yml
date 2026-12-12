@@ -25,6 +25,10 @@ env:
   AWS_REGION: us-east-1
   DEPLOY_ROLE: arn:aws:iam::496744632397:role/edp-github-deploy
   ACCOUNT: "496744632397"
+  # The alerts topic's email subscription (infra/stacks/orchestration.py). The deploy jobs deploy the
+  # cdk.out the synth job built, so the address is read at synth; keeping it set everywhere is harmless.
+  # It is a repository secret: nothing personal in git.
+  EDP_ALERT_EMAIL: ${{ secrets.EDP_ALERT_EMAIL }}
 
 jobs:
   # Synthesizes once. The deploy jobs deploy this exact cdk.out, so all three stages get the same assembly.

@@ -7,6 +7,7 @@ failed task skips everything after it; a failed dbt test fails dbt_build, which 
 import os
 from datetime import datetime, timedelta
 
+from edp_alerts import notify_failure
 from edp_silver_config import bronze_sources, silver_tables
 
 from airflow.datasets import Dataset
@@ -28,11 +29,13 @@ DQ_ALERTS = "/opt/airflow/edp_lib/dq_alerts.py"
 RUN_RESULTS = "/tmp/dbt/target/run_results.json"
 
 
-def alert(context):
-    ti = context["task_instance"]
-    run_id = context["run_id"]
-    print(f"ALERT: {ti.dag_id} failed (run {run_id}, try {ti.try_number}). Log: {ti.log_url}")
 
+
+DEFAULT_ARGS = {
+    "retries": 1,
+    "retry_delay": timedelta(minutes=5),
+    "on_failure_callback": notify_failure,  # after the last retry: [MEDIUM] to SNS
+}
 
 with DAG(
     dag_id="silver_gold",
@@ -40,7 +43,7 @@ with DAG(
     start_date=datetime(2026, 12, 1),
     catchup=False,
     max_active_runs=1,
-    default_args={"retries": 1, "retry_delay": timedelta(minutes=5), "on_failure_callback": alert},
+    default_args=DEFAULT_ARGS,
     tags=["silver", "gold"],
 ) as dag:
     previous = None

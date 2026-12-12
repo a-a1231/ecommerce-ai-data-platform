@@ -50,3 +50,18 @@ Short rules for every table, file and resource in the platform. Examples are rea
 
 ## S10 Silver backfill
 Re-running a past day is the manual DAG `backfill_silver` (params `start_date`, `end_date`, `tables`), never an edit of the nightly run. Each (table, day) is one Glue run of `silver_load.py --backfill_day YYYY-MM-DD`: it reads only the Bronze rows whose `_change_ts` is on that day, skips keys that changed again later (their latest change belongs to a later day), and then runs the same clean, DQ, MERGE and rollback as the nightly. The MERGE only touches a row for a change that is not older than the one Silver holds. A backfill is logged in `_silver_runs` with status `backfill <day>`, so it never moves the nightly's read start (`max(run_time)` where status is `success`). Chunks run one at a time (pool `backfill`, 1 slot, priority below the nightly) and one blue-green Gold build (S9) follows when all have passed. The nightly Silver load and a backfill chunk share one Glue job, which allows one run at a time; the one that starts second is refused and retried.
+
+## S11 Alerts
+Everything goes to the stage's SNS topic `edp-<stage>-alerts`, tagged in the message: **[HIGH]** a person acts now, **[MEDIUM]** look today. Email subscription: set `EDP_ALERT_EMAIL` when deploying (the address is not in git) and confirm AWS's mail once.
+
+| Level | What | How |
+|---|---|---|
+| HIGH | any `edp-<stage>-*` Glue job FAILED or TIMEOUT | EventBridge rule `load-failed` (no alarm) |
+| HIGH | critical DQ issue | alarm `edp-beta-dq-critical` (beta only) |
+| HIGH | Silver orders not loaded for 26 h | the Silver job puts `SilverLoadSuccess` (Stage, Table=orders) on a nightly success; alarm `high-silver-orders-stale`, missing data breaches |
+| MEDIUM | DynamoDB stream Lambda errors > 0 in 5 min | alarm `medium-ddb-stream-errors` |
+| MEDIUM | DMS CDC latency > 15 min | alarm `medium-dms-cdc-latency` (missing is fine: DMS runs in sessions); needs the names `edp-<stage>-dms` and `edp-<stage>-dms-<source>` (`stages.py`) |
+| MEDIUM | DMS task failed | EventBridge rule `dms-task-failed` |
+| MEDIUM | Airflow task failed after its retries | `on_failure_callback` publishes to the topic (`airflow/dags/edp_alerts.py`), no alarm |
+
+A CloudWatch alarm's email subject is fixed by AWS, so the new alarms carry the level in their name. Alarms are per stage (`Stage.alarms`, `Stage.silver_nightly`): freshness only where a nightly Silver load runs (beta, prod), Lambda and DMS in beta and gamma; the account keeps to 10 CloudWatch alarms (7 now). CD gets the email from the repository secret `EDP_ALERT_EMAIL`, read when its synth job builds the assembly.

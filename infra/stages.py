@@ -26,6 +26,15 @@ class Stage:
     # DynamoDB tables stay outside CDK, so their stream ARNs are written here: (table, stream ARN).
     # A stream ARN changes if the stream is turned off and on again; update it then.
     ddb_streams: tuple[tuple[str, str], ...] = ()
+    # Alarms on the alerts topic (infra/stacks/orchestration.py). CloudWatch alarms are few (the
+    # account keeps to 10), so only the stages that need them have any.
+    alarms: bool = False
+    # The nightly Silver load runs here, so "orders not loaded for 26 h" is a real alarm. Gamma only
+    # runs it in a pipeline check, which would leave the alarm on for no reason.
+    silver_nightly: bool = False
+    # DMS is made by hand: (replication instance id, task id) pairs the CDC latency alarm watches.
+    # The names are the convention edp-<stage>-dms and edp-<stage>-dms-<source>.
+    dms_tasks: tuple[tuple[str, str], ...] = ()
 
     @property
     def dq_metrics(self) -> str:
@@ -89,6 +98,12 @@ def _stream(table: str, label: str) -> tuple[str, str]:
 
 BETA = Stage(
     "beta",
+    alarms=True,
+    silver_nightly=True,
+    dms_tasks=(
+        ("edp-beta-dms", "edp-beta-dms-postgres"),
+        ("edp-beta-dms", "edp-beta-dms-mysql"),
+    ),
     ddb_streams=(
         _stream("carts", "2026-12-05T19:10:14.330"),
         _stream("order-status", "2026-12-05T19:10:14.931"),
@@ -97,8 +112,8 @@ BETA = Stage(
     ),
 )
 # gamma and prod have no source tables yet, so no event source mappings.
-GAMMA = Stage("gamma")
-PROD = Stage("prod")
+GAMMA = Stage("gamma", alarms=True)
+PROD = Stage("prod", silver_nightly=True)
 
 STAGES = (BETA, GAMMA, PROD)
 
