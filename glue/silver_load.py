@@ -99,18 +99,18 @@ def select_bronze(bronze, cfg):
 
 # --- step 1: the read window ----------------------------------------------
 def read_window(bronze, last_run_ts, as_of):
-    """New since the last successful run, plus every change in the 30 days before as_of.
+    """New since the last successful run, plus every change in the 30 days up to now.
 
-    last_run_ts None (first run) reads all of Bronze.
+    last_run_ts None (first run) reads all of Bronze. last_run_ts is the START time of the last
+    successful run (run_time), so a row ingested while that run was going is read again.
+    The window has no upper bound: with one (a change before as_of only) a delete that happened
+    on the as_of day was left out while the insert before it was read, and the MERGE put the
+    deleted row back until the next day's run (orders 6137, 6295, 6614, 7749 on beta).
     """
     if last_run_ts is None:
         return bronze
     start = datetime(as_of.year, as_of.month, as_of.day) - timedelta(days=WINDOW_DAYS)
-    end = datetime(as_of.year, as_of.month, as_of.day)
-    cond = (
-        f"_ingested_at > {_ts(last_run_ts)} "
-        f"OR (_change_ts >= {_ts(start)} AND _change_ts < {_ts(end)})"
-    )
+    cond = f"_ingested_at > {_ts(last_run_ts)} OR _change_ts >= {_ts(start)}"
     return _run_sql(bronze, f"SELECT * FROM {{v}} WHERE {cond}")
 
 
