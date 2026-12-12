@@ -512,3 +512,13 @@ def test_silver_results_are_written_with_or_without_the_metric(silver, monkeypat
                             [("Rule", "warning", "Failed", "why")], sent)
     spark.createDataFrame.return_value.writeTo.assert_called_once_with("db._dq_results")
     assert publish.called is sent
+
+
+def test_rollback_and_snapshot_sql_and_per_run_metrics_path(silver):
+    assert silver.rollback_sql("glue.edp_beta_silver.orders", 123) == (
+        "CALL glue.system.rollback_to_snapshot('edp_beta_silver.orders', 123)"
+    )
+    cfg = {"table": "orders"}
+    a = silver.metrics_path("b", cfg, datetime(2026, 12, 12, 5, 0, 0, tzinfo=UTC))
+    b = silver.metrics_path("b", cfg, datetime(2026, 12, 13, 5, 0, 0, tzinfo=UTC))
+    assert a == "s3://b/_dq_metrics/orders/orders-20261212T050000Z.json" and a != b  # one file per run

@@ -50,6 +50,7 @@ with DAG(
             job_name=JOB_NAME,
             script_args={"--table": table, "--stage": STAGE},
             wait_for_completion=True,
+            stop_job_run_on_kill=True,  # a killed task stops its Glue run; retries stay
             pool="glue_bronze",  # the one Glue pool that exists today; the loads run one at a time
             execution_timeout=timedelta(minutes=40),
             # Glue allows one run per job and still counts a finished run for a few seconds,
