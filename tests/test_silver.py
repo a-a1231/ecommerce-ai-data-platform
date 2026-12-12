@@ -473,6 +473,24 @@ def test_backfill_args_status_and_merge_guard(silver):
     assert fresh.count("s._change_ts >= t._change_ts") == 2  # delete and update, not insert
 
 
+def test_window_keeps_a_delete_on_the_as_of_day_with_its_insert(silver, spark):
+    """Beta, 11 Dec: order 6137 inserted on the 7th, deleted on the 11th (the as_of day), delete
+    ingested before the last run. The window used to end before as_of, so the insert was read
+    without its delete and the MERGE re-inserted the order. Both rows must be read."""
+    rows = [
+        {"order_id": 6137, "_op": "I", "_change_ts": datetime(2026, 12, 7, 23, 51),
+         "_ingested_at": datetime(2026, 12, 7, 23, 56)},
+        {"order_id": 6137, "_op": "D", "_change_ts": datetime(2026, 12, 11, 19, 26),
+         "_ingested_at": datetime(2026, 12, 11, 19, 57)},
+    ]
+    kept = silver.read_window(bronze_orders(spark, rows), datetime(2026, 12, 11, 20, 47),
+                              date(2026, 12, 11))
+    cfg = config(silver, "orders")
+    assert sorted(r["_op"] for r in kept.collect()) == ["D", "I"]
+    latest = silver.latest_per_key(silver.drop_retry_duplicates(kept, cfg), cfg).collect()
+    assert [r["_op"] for r in latest] == ["D"]  # so the MERGE deletes, never re-inserts
+
+
 def test_dedupe_keeps_the_latest_record(silver, spark):
     """One order changes three times and the changes arrive out of order, plus a retry copy:
     only the latest change survives, however late an older one is ingested."""
