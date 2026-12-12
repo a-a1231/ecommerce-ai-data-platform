@@ -28,8 +28,9 @@
             {%- if existing is not none and existing.type == 'table' -%}
                 {%- do run_query('drop table if exists `' ~ live ~ '`.`' ~ node.name ~ '`') -%}
             {%- endif -%}
-            {%- do run_query('create or replace view `' ~ live ~ '`.`' ~ node.name
-                             ~ '` as select * from `' ~ built ~ '`.`' ~ node.name ~ '`') -%}
+            {#- views use double quotes: Athena rejects backticks in view DDL -#}
+            {%- do run_query('create or replace view "' ~ live ~ '"."' ~ node.name
+                             ~ '" as select * from "' ~ built ~ '"."' ~ node.name ~ '"') -%}
             {{ log('view ' ~ live ~ '.' ~ node.name ~ ' -> ' ~ built, info=True) }}
         {%- endfor -%}
     {%- endif -%}

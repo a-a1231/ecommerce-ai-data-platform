@@ -45,3 +45,8 @@ def test_the_build_script_switches_only_after_a_passing_build():
     guard = script.index('if [ "$rc" -ne 0 ]')
     assert build < guard < switch  # a failed build exits before the switch
     assert 'exit "$rc"' in script[guard:switch]
+
+
+def test_extra_vars_are_merged_into_the_one_vars_argument():
+    script = (Path(gc.__file__).parent / "gold_build.sh").read_text()
+    assert '--vars "{gold_colour: $next${EXTRA_VARS:+, $EXTRA_VARS}}" "$@"' in script
