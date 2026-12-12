@@ -42,6 +42,8 @@ for dag_id in sorted(set(bag.dag_ids) & set(expected)):
             problems.append(f"{dag_id}/{task.task_id}: job_name is {task.job_name!r}")
         if (task.script_args or {}).get("--stage") != stage:
             problems.append(f"{dag_id}/{task.task_id}: --stage is not {stage!r}")
+        if not task.stop_job_run_on_kill:
+            problems.append(f"{dag_id}/{task.task_id}: stop_job_run_on_kill is off")
 
 
 def check_silver_gold(stage):
@@ -75,10 +77,14 @@ def check_silver_gold(stage):
             problems.append(f"{SILVER_GOLD}/{task.task_id}: script_args are {args!r}")
         if not task.wait_for_completion:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: does not wait for completion")
+        if not task.stop_job_run_on_kill:
+            problems.append(f"{SILVER_GOLD}/{task.task_id}: stop_job_run_on_kill is off")
     dbt = by_id["dbt_build"]
-    for want in ("dbt build", "--project-dir /opt/airflow/dbt", "--profiles-dir /opt/airflow/dbt"):
-        if want not in dbt.bash_command:
-            problems.append(f"{SILVER_GOLD}/dbt_build: command lacks {want!r}")
+    # blue-green Gold: the script builds into the idle colour and switches the views only if all pass
+    if "bash /opt/airflow/dbt/gold_build.sh" not in dbt.bash_command:
+        problems.append(f"{SILVER_GOLD}/dbt_build: command does not run dbt/gold_build.sh")
+    if not str((dbt.env or {}).get("DBT", "")).endswith("/dbt-venv/bin/dbt"):
+        problems.append(f"{SILVER_GOLD}/dbt_build: DBT is not the dbt virtualenv's dbt")
     if (dbt.env or {}).get("EDP_STAGE") != stage:
         problems.append(f"{SILVER_GOLD}/dbt_build: EDP_STAGE is not {stage!r}")
     if not dbt.append_env:
