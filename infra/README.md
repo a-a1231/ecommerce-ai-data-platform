@@ -97,3 +97,24 @@ Push to `main` (or a manual run) synthesizes once, then deploys that same `cdk.o
 - **Environments** `beta`, `gamma`, `prod` accept deployments from `main` only. The OIDC trust matches the environment name, so without this a feature branch run by hand could use the role.
 - The role's permissions for the stage check live in `stacks/account.py`. Deploying them is a manual step: `cdk deploy edp-account`.
 - The first pipeline run needs beta imported (see above), or `cdk deploy edp-beta-*` fails because the buckets exist.
+
+## Reader access (Lake Formation, hybrid mode)
+
+Three roles per stage, assumable by `akshay-admin` only: `edp-<stage>-engineer` (Bronze, Silver, Gold),
+`-analyst` (Silver, Gold), `-bi` (Gold). They have Athena and Glue catalog read and no S3 permissions:
+Lake Formation hands Athena the data access for what is granted (SELECT and DESCRIBE on every table
+of the database, including tables dbt adds later). The three data locations are registered with
+hybrid access and only these roles are opted in, so Glue jobs, dbt, CD and the stage check keep using
+IAM as before. The code is in `stacks/access.py` (stage stacks) and `stacks/account.py` (the data
+lake administrators and the opt-in role).
+
+Deploy by hand, in this order (CD does not deploy `edp-account`):
+
+1. `cd infra && cdk deploy edp-account` (adds the administrators `akshay-admin`, the CDK
+   CloudFormation execution role and `edp-lf-optin`; keeps the IAM_ALLOWED_PRINCIPALS defaults).
+2. `cdk deploy edp-beta-lakehouse` (roles, location registration, grants, opt-ins).
+3. gamma and prod get the same through CD, but only after step 1 (CloudFormation grants as a data
+   lake administrator).
+
+Check: assume `edp-beta-analyst` and run `select count(*) from edp_beta_gold.fact_orders` (works) and
+`... from edp_beta_bronze.orders` (denied).
