@@ -264,3 +264,33 @@ def test_main_passes_the_layer(monkeypatch):
     monkeypatch.setattr(sc, "run_check", check)
     sc.main(["--stage", "gamma", "--layer", "silver"])
     assert check.call_args.kwargs["layer"] == "silver"
+
+
+def test_bronze_table_follows_the_source_config():
+    assert sc.bronze_table("orders") == "orders"  # has a table of that name (and order_items)
+    assert sc.bronze_table("returns") == "returns_refunds"  # the source's only table
+    assert sc.bronze_table("catalog") == "products"
+    assert sc.bronze_table("no_such_source") == "no_such_source"
+
+
+def test_the_count_uses_the_given_table(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        sc, "count_rows", lambda athena, db, table, **kw: seen.append((db, table)) or 5
+    )
+    result = sc.run_check(
+        "gamma", "returns", glue("SUCCEEDED"), athena(), table="returns_refunds",
+        sleep=Clock().sleep, clock=Clock(),
+    )
+    assert seen == [("edp_gamma_bronze", "returns_refunds")]
+    assert result["table"] == "edp_gamma_bronze.returns_refunds"
+
+
+def test_main_resolves_the_bronze_table(monkeypatch):
+    monkeypatch.setattr(sc.boto3, "client", lambda *a, **k: MagicMock())
+    check = MagicMock(side_effect=sc.CheckFailed("nope"))
+    monkeypatch.setattr(sc, "run_check", check)
+    sc.main(["--stage", "beta", "--source", "returns"])
+    assert check.call_args.kwargs["table"] == "returns_refunds"
+    sc.main(["--stage", "beta", "--layer", "silver", "--source", "returns_refunds"])
+    assert check.call_args.kwargs["table"] is None

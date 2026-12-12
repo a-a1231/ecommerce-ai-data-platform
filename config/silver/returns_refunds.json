@@ -1,0 +1,98 @@
+{
+  "table": "returns_refunds",
+  "bronze_table": "returns_refunds",
+  "keys": [
+    "return_id"
+  ],
+  "columns": [
+    {
+      "name": "return_id",
+      "type": "bigint"
+    },
+    {
+      "name": "order_id",
+      "type": "bigint"
+    },
+    {
+      "name": "order_item_id",
+      "type": "bigint"
+    },
+    {
+      "name": "product_id",
+      "type": "bigint"
+    },
+    {
+      "name": "customer_id",
+      "type": "string"
+    },
+    {
+      "name": "return_ts",
+      "type": "timestamp"
+    },
+    {
+      "name": "return_reason",
+      "type": "string"
+    },
+    {
+      "name": "return_type",
+      "type": "string"
+    },
+    {
+      "name": "refund_amount",
+      "type": "decimal(12,2)"
+    },
+    {
+      "name": "refund_ts",
+      "type": "timestamp"
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamp"
+    }
+  ],
+  "partition": "return_ts",
+  "renames": {},
+  "status_map": {},
+  "constants": {},
+  "validity": {
+    "non_negative": [
+      "refund_amount"
+    ],
+    "accepted": {
+      "return_type": [
+        "damaged",
+        "exchange",
+        "return"
+      ],
+      "return_reason": [
+        "arrived_late",
+        "changed_mind",
+        "damaged_in_transit",
+        "defective",
+        "not_as_described",
+        "too_large",
+        "too_small"
+      ]
+    }
+  },
+  "dq": {
+    "source": "returns",
+    "_note": "Profiled on Bronze 12 Dec 2026: only 14 returns over 2 days (1 and 13 a day; refund_amount and refund_ts are NULL until the refund is processed, so they are optional). Returns grow with the order volume (about 50 a day within two weeks in the generator), so low-volume checks are off (0 never fires) and warning_max 300 guards against a bulk change. rtn_cond_cd and rtn_flg_1 are left out of Silver: no Gold question uses them.",
+    "required": [
+      "order_id",
+      "order_item_id",
+      "return_ts",
+      "return_type"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "return_ts",
+      "critical_min": 0,
+      "warning_min": 0,
+      "warning_max": 300
+    }
+  }
+}

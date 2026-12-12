@@ -64,23 +64,28 @@ SEQ_COUNTER_DIGITS = 19
 # ---------- file layout ----------
 
 
-def _dms_type(t: pa.DataType) -> pa.DataType:
-    """How DMS lands a source type in Parquet (copied from the real files)."""
+def _dms_type(t: pa.DataType, engine: str = "postgres") -> pa.DataType:
+    """How DMS lands a source type in Parquet (copied from the real files).
+
+    PostgreSQL smallint becomes int16; MySQL tinyint stays int8 (checked on dms/accounts/customers).
+    """
     if pa.types.is_boolean(t):
         return pa.string()  # 'true' / 'false'
     if pa.types.is_int8(t):
-        return pa.int16()
+        return pa.int8() if engine == "mysql" else pa.int16()
     if pa.types.is_timestamp(t):
         return pa.timestamp("us", tz="UTC")
     return t
 
 
-def dms_schema(table: str, renamed: tuple[str, str] | None = None) -> pa.Schema:
+def dms_schema(
+    table: str, renamed: tuple[str, str] | None = None, engine: str = "postgres"
+) -> pa.Schema:
     """Op, _dms_change_ts, the table's columns, _dms_change_seq: the DMS CDC file schema."""
     fields = [pa.field("Op", pa.string()), pa.field("_dms_change_ts", pa.string(), nullable=False)]
     for f in SCHEMAS[table]:
         name = renamed[1] if renamed and f.name == renamed[0] else f.name
-        fields.append(pa.field(name, _dms_type(f.type)))
+        fields.append(pa.field(name, _dms_type(f.type, engine)))
     fields.append(pa.field("_dms_change_seq", pa.string()))
     return pa.schema(fields)
 

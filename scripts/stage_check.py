@@ -8,7 +8,9 @@
    edp_<stage>_<layer>._dq_results and write them to $GITHUB_STEP_SUMMARY (or stdout), whether
    the run succeeded or not.
 3. Fail unless the run SUCCEEDED and no critical rule failed. Warnings are only listed.
-4. SELECT count(*) FROM edp_<stage>_<layer>.<source>, fail unless the count is above 0.
+4. SELECT count(*) FROM edp_<stage>_<layer>.<table>, fail unless the count is above 0.
+   <table> is the source, unless --table says otherwise or (Bronze) the source's config has one
+   other table (returns -> returns_refunds).
 
 Exit code 0 only if all pass. Uses the AWS credentials in the environment.
 """
@@ -16,16 +18,19 @@ Exit code 0 only if all pass. Uses the AWS credentials in the environment.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 import time
 from datetime import UTC
+from pathlib import Path
 
 import boto3
 from botocore.exceptions import ClientError
 
 STAGES = ("beta", "gamma", "prod")
+SOURCES_DIR = Path(__file__).resolve().parent.parent / "config" / "sources"
 LAYERS = {"bronze": "--source", "silver": "--table"}  # layer -> the job's argument for the name
 DONE = {"SUCCEEDED", "FAILED", "STOPPED", "ERROR", "TIMEOUT", "EXPIRED"}
 QUERY_DONE = {"SUCCEEDED", "FAILED", "CANCELLED"}
@@ -143,8 +148,20 @@ def write_summary(text: str) -> None:
         handle.write(text)
 
 
+def bronze_table(source: str, config_dir: Path = SOURCES_DIR) -> str:
+    """The Bronze table of a source: the source's own name if it has such a table, else its only
+    table (returns -> returns_refunds), else the source name."""
+    path = config_dir / f"{source}.json"
+    if not path.exists():
+        return source
+    names = [t["table"] for t in json.loads(path.read_text())["tables"]]
+    if source in names or len(names) != 1:
+        return source
+    return names[0]
+
+
 def run_check(
-    stage: str, source: str, glue, athena, *, layer: str = "bronze",
+    stage: str, source: str, glue, athena, *, layer: str = "bronze", table: str | None = None,
     sleep=time.sleep, clock=time.monotonic,
 ) -> dict:
     job = f"edp-{stage}-{layer}-load"
@@ -172,15 +189,16 @@ def run_check(
     if not results:  # every run writes results, so none means the checks did not run
         raise CheckFailed(f"{job} run {run_id} wrote no data quality results")
     database = f"edp_{stage}_{layer}"
-    rows = count_rows(athena, database, source, **waiting)
+    table = table or source
+    rows = count_rows(athena, database, table, **waiting)
     if rows <= 0:
-        raise CheckFailed(f"{database}.{source} has {rows} rows")
+        raise CheckFailed(f"{database}.{table} has {rows} rows")
     return {
         "stage": stage,
         "job": job,
         "run_id": run_id,
         "seconds": run.get("ExecutionTime"),
-        "table": f"{database}.{source}",
+        "table": f"{database}.{table}",
         "rows": rows,
     }
 
@@ -190,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage", required=True, choices=STAGES)
     parser.add_argument("--layer", default="bronze", choices=list(LAYERS))
     parser.add_argument("--source", default="orders", help="the source (Bronze) or table (Silver)")
+    parser.add_argument("--table", help="the table to count, when it is not named like the source")
     args = parser.parse_args(argv)
+    table = args.table or (bronze_table(args.source) if args.layer == "bronze" else None)
     try:
         result = run_check(
             args.stage,
@@ -198,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             boto3.client("glue", region_name="us-east-1"),
             boto3.client("athena", region_name="us-east-1"),
             layer=args.layer,
+            table=table,
         )
     except CheckFailed as err:
         print(f"FAIL: {err}")

@@ -1,0 +1,21 @@
+version: 2
+
+snapshots:
+  - name: snap_customers
+    meta:
+      owner: data-eng
+    description: >
+      SCD2 history of Silver customers (timestamp strategy on updated_at): one row per customer per
+      version, with dbt_valid_from and dbt_valid_to (null for the current version). Holds PII.
+    columns:
+      - name: customer_id
+        description: Customer id.
+        data_tests: [not_null]
+      - name: dbt_scd_id
+        description: Row key dbt builds from customer_id and updated_at.
+        data_tests: [unique, not_null]
+      - name: dbt_valid_from
+        description: Start of this version (the customer's updated_at when it was captured).
+        data_tests: [not_null]
+      - name: dbt_valid_to
+        description: End of this version; null for the current version.

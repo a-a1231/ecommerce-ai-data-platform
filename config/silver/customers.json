@@ -1,0 +1,94 @@
+{
+  "table": "customers",
+  "bronze_table": "customers",
+  "keys": [
+    "customer_id"
+  ],
+  "columns": [
+    {
+      "name": "customer_id",
+      "type": "string"
+    },
+    {
+      "name": "full_name",
+      "type": "string"
+    },
+    {
+      "name": "email",
+      "type": "string"
+    },
+    {
+      "name": "region",
+      "type": "string"
+    },
+    {
+      "name": "segment",
+      "type": "string"
+    },
+    {
+      "name": "account_status",
+      "type": "string"
+    },
+    {
+      "name": "created_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "updated_at",
+      "type": "timestamp"
+    },
+    {
+      "name": "cust_flg_2",
+      "type": "int"
+    },
+    {
+      "name": "cust_src_cd",
+      "type": "string"
+    }
+  ],
+  "partition": null,
+  "renames": {},
+  "status_map": {},
+  "constants": {},
+  "validity": {
+    "non_negative": [],
+    "accepted": {
+      "region": [
+        "midwest",
+        "northeast",
+        "southeast",
+        "southwest",
+        "west"
+      ],
+      "segment": [
+        "at_risk",
+        "new",
+        "regular",
+        "vip"
+      ],
+      "account_status": [
+        "closed",
+        "open"
+      ]
+    }
+  },
+  "dq": {
+    "source": "accounts",
+    "_note": "Dimension (8,129 customers, profiled on Bronze 12 Dec 2026): 2-46 new per business day, no deletes (a closed account keeps its row but its name, email, phone and address become NULL, so they are not required). PII: full_name and email are kept (Gold dim_customer feeds masked views); phone and address are left out of Silver because no Gold question needs them. Low-volume checks do not fit a dimension (0 never fires); warning_max 100 is about 2x the busiest day.",
+    "required": [
+      "region",
+      "segment",
+      "account_status"
+    ],
+    "invalid_share": {
+      "warning": 0.01,
+      "critical": 0.05
+    },
+    "volume": {
+      "day_column": "created_at",
+      "critical_min": 0,
+      "warning_min": 0,
+      "warning_max": 100
+    }
+  }
+}

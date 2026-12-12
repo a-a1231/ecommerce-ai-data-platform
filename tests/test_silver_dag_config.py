@@ -23,12 +23,27 @@ def test_tables_are_the_config_files_sorted(real):
     assert (
         cfg.silver_tables()
         == sorted(files)
-        == ["order_items", "order_status", "orders", "payments", "products"]
+        == [
+            "customers",
+            "order_items",
+            "order_status",
+            "orders",
+            "payments",
+            "products",
+            "returns_refunds",
+        ]
     )
 
 
 def test_bronze_sources_come_from_dq_source(real):
-    assert cfg.bronze_sources() == ["catalog", "order_status", "orders", "payments"]
+    assert cfg.bronze_sources() == [
+        "accounts",
+        "catalog",
+        "order_status",
+        "orders",
+        "payments",
+        "returns",
+    ]
 
 
 def test_every_bronze_source_has_a_source_config(real):

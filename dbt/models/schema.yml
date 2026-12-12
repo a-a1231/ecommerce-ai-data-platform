@@ -136,3 +136,463 @@ models:
         description: Number of check results that did not pass.
       - name: pass_rate
         description: Share of check results that passed, 0 to 1.
+
+  - name: dim_date
+    meta:
+      owner: data-eng
+    description: >
+      One row per calendar day (America/New_York business day) from 2024-01-01 to 2027-12-31. Monday to Friday are business days; there is no holiday calendar.
+    columns:
+      - name: calendar_date
+        description: The day.
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: Calendar year.
+        data_tests:
+          - not_null
+      - name: quarter
+        description: Calendar quarter, 1 to 4.
+        data_tests:
+          - not_null
+      - name: month
+        description: Month number, 1 to 12.
+        data_tests:
+          - not_null
+      - name: month_name
+        description: Month name.
+        data_tests:
+          - not_null
+      - name: month_start_date
+        description: First day of the month.
+        data_tests:
+          - not_null
+      - name: week_start_date
+        description: Monday of the week.
+        data_tests:
+          - not_null
+      - name: week_of_year
+        description: ISO week number.
+        data_tests:
+          - not_null
+      - name: day_of_week
+        description: Day number, 1 (Monday) to 7 (Sunday).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 6, 7]
+                quote: false
+      - name: day_name
+        description: Day name.
+        data_tests:
+          - not_null
+      - name: is_weekend
+        description: True on Saturday and Sunday.
+        data_tests:
+          - not_null
+      - name: is_business_day
+        description: True Monday to Friday.
+        data_tests:
+          - not_null
+      - name: is_month_end
+        description: True on the last day of the month.
+      - name: business_day_of_month
+        description: Count of business days in the month up to and including this day.
+        data_tests:
+          - not_null
+
+  - name: dim_product
+    meta:
+      owner: data-eng
+    description: >
+      One row per product, current state of Silver products (deleted products are not here), plus the unknown member (product_key = unknown, product_id = -1) that facts use for a product that is not here. product_key is a surrogate key.
+    columns:
+      - name: product_key
+        description: Surrogate key (md5 of product_id).
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: Product id from the catalog.
+        data_tests:
+          - unique
+          - not_null
+      - name: product_name
+        description: Product name.
+        data_tests:
+          - not_null
+      - name: category
+        description: Product category.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [apparel, beauty, books, electronics, grocery, home, sports, toys, unknown]
+      - name: price_amount
+        description: List price (USD); null for the unknown member.
+        data_tests:
+          - not_null:
+              config:
+                where: "product_key <> 'unknown'"
+      - name: brand_code
+        description: Brand code (source column prod_attr_1).
+      - name: is_active
+        description: True if the product is active (source prod_flg_2 = 1).
+      - name: weight_g
+        description: Weight in grams.
+      - name: created_ts
+        description: When the product was created, in UTC.
+      - name: updated_ts
+        description: When the product last changed, in UTC.
+
+  - name: dim_customer
+    meta:
+      owner: data-eng
+    description: >
+      One row per customer per version (SCD2 from snap_customers). customer_key is a surrogate key of one version; use the version with valid_from <= t < valid_to. The first version is valid from 1970, the current one to 9999-12-31. No PII (name and email stay in Silver and the snapshot). The row customer_key = unknown is the unknown member: customer_id and the descriptive columns are unknown.
+    columns:
+      - name: customer_key
+        description: Surrogate key (md5 of customer_id and the version start).
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: Customer id.
+        data_tests:
+          - not_null
+      - name: region
+        description: Sales region.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [midwest, northeast, southeast, southwest, west, unknown]
+      - name: segment
+        description: Customer segment.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [at_risk, new, regular, vip, unknown]
+      - name: account_status
+        description: Account status.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [closed, open, unknown]
+      - name: acquisition_channel
+        description: How the customer was acquired (source cust_src_cd).
+      - name: is_marketing_opt_in
+        description: True if the customer opted in to marketing.
+      - name: signup_ts
+        description: When the customer was created, in UTC.
+      - name: valid_from
+        description: Start of this version (UTC); 1970-01-01 for the first version.
+        data_tests:
+          - not_null
+      - name: valid_to
+        description: End of this version, exclusive (UTC); 9999-12-31 for the current version.
+        data_tests:
+          - not_null
+      - name: is_current
+        description: True for the latest version of the customer.
+        data_tests:
+          - not_null
+
+  - name: fact_orders
+    meta:
+      owner: data-eng
+    description: >
+      One row per order. customer_key is the customer version valid when the order was placed ('unknown' for a blank or unknown customer_id). Revenue fields come from order_revenue. is_first_order marks the customer's earliest non-test order.
+    columns:
+      - name: order_id
+        description: Order id.
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_key
+        description: dim_customer version valid at order_ts ('unknown' if the customer is blank or unknown).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+          - not_null
+      - name: customer_id
+        description: Customer id as on the order (blank for some orders).
+      - name: order_ts
+        description: When the order was placed, in UTC.
+        data_tests:
+          - not_null
+      - name: order_date
+        description: Business day of the order in America/New_York.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: calendar_date
+      - name: order_state
+        description: Order status on the orders table (open, complete, cancelled, refunded).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, complete, cancelled, refunded]
+      - name: fulfillment_status
+        description: Status from order_status (placed, shipped, delivered, cancelled, refunded).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [placed, shipped, delivered, cancelled, refunded]
+      - name: channel_code
+        description: "Sales channel: W web, M mobile."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [W, M]
+      - name: total_amount
+        description: Gross item amount before discount (USD).
+        data_tests:
+          - not_null
+      - name: discount_amount
+        description: Discount on the order (USD).
+        data_tests:
+          - not_null
+      - name: tax_amount
+        description: Tax (USD).
+      - name: shipping_amount
+        description: Shipping (USD).
+      - name: net_revenue_amount
+        description: Net revenue from order_revenue (USD, no tax or shipping).
+      - name: counts_for_revenue
+        description: True if the order counts for revenue (not cancelled, not test, has a captured payment).
+        data_tests:
+          - not_null
+      - name: has_captured_payment
+        description: True if the order has a captured, partially refunded or refunded payment.
+        data_tests:
+          - not_null
+      - name: is_test
+        description: True for test orders.
+        data_tests:
+          - not_null
+      - name: is_cancelled
+        description: True if either status source says cancelled.
+        data_tests:
+          - not_null
+      - name: is_shipped
+        description: True if the order has a shipped time.
+        data_tests:
+          - not_null
+      - name: is_delivered
+        description: True if the order has a delivered time.
+        data_tests:
+          - not_null
+      - name: placed_date
+        description: Business day the order was placed, from order_status.
+      - name: shipped_date
+        description: Business day the order shipped.
+      - name: delivered_date
+        description: Business day the order was delivered.
+      - name: cancelled_date
+        description: Business day the order was cancelled.
+      - name: days_to_deliver
+        description: Days from placed_date to delivered_date.
+      - name: is_first_order
+        description: True for the customer's earliest non-test order.
+        data_tests:
+          - not_null
+
+  - name: fact_order_items
+    meta:
+      owner: data-eng
+    description: >
+      One row per order line, for lines whose order is in Silver. product_key is 'unknown' for a product no longer in dim_product; customer_key is the customer version valid when the order was placed.
+    columns:
+      - name: order_item_id
+        description: Order line id.
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: Order the line belongs to.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fact_orders')
+                field: order_id
+      - name: product_key
+        description: dim_product key ('unknown' for a deleted product).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+          - not_null
+      - name: customer_key
+        description: dim_customer version valid at the order time ('unknown' if none).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+          - not_null
+      - name: product_id
+        description: Product id on the line.
+      - name: quantity
+        description: Units on the line.
+        data_tests:
+          - not_null
+      - name: unit_price_amount
+        description: Price per unit (USD).
+        data_tests:
+          - not_null
+      - name: line_discount_amount
+        description: Discount on the line (USD).
+      - name: line_amount
+        description: quantity * unit_price_amount - line_discount_amount (USD).
+        data_tests:
+          - not_null
+      - name: order_date
+        description: Business day of the order in America/New_York.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: calendar_date
+      - name: is_test_order
+        description: True if the order is a test order.
+
+  - name: fact_payments
+    meta:
+      owner: data-eng
+    description: >
+      One row per payment.
+    columns:
+      - name: payment_id
+        description: Payment id.
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: Order the payment is for.
+        data_tests:
+          - not_null
+      - name: payment_method_code
+        description: "Payment method: CC, DC, PP, GC or AP."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [CC, DC, PP, GC, AP]
+      - name: payment_status
+        description: captured, failed, partially_refunded or refunded.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [captured, failed, partially_refunded, refunded]
+      - name: payment_amount
+        description: Payment amount (USD).
+        data_tests:
+          - not_null
+      - name: refund_amount
+        description: Amount refunded on the payment (USD); 0 if none.
+      - name: payment_ts
+        description: When the payment was made, in UTC.
+        data_tests:
+          - not_null
+      - name: payment_date
+        description: Business day of the payment in America/New_York.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: calendar_date
+      - name: is_failed
+        description: True if the payment failed.
+        data_tests:
+          - not_null
+      - name: response_code
+        description: Payment processor response code.
+
+  - name: fact_returns
+    meta:
+      owner: data-eng
+    description: >
+      One row per return of an order line. customer_key is the customer version valid when the return was made; product_key is 'unknown' for a product no longer in dim_product. refund_amount and refund_date stay null until the refund is paid.
+    columns:
+      - name: return_id
+        description: Return id.
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: Order of the returned line.
+        data_tests:
+          - not_null
+      - name: order_item_id
+        description: Returned order line.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fact_order_items')
+                field: order_item_id
+      - name: product_key
+        description: dim_product key ('unknown' for a deleted product).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+          - not_null
+      - name: customer_key
+        description: dim_customer version valid at return_ts ('unknown' if none).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+          - not_null
+      - name: product_id
+        description: Product returned.
+      - name: customer_id
+        description: Customer who returned it.
+      - name: return_ts
+        description: When the return was made, in UTC.
+        data_tests:
+          - not_null
+      - name: return_date
+        description: Business day of the return in America/New_York.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: calendar_date
+      - name: return_type
+        description: return, exchange or damaged.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [return, exchange, damaged]
+      - name: return_reason
+        description: Reason given.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [arrived_late, changed_mind, damaged_in_transit, defective, not_as_described, too_large, too_small]
+      - name: refund_amount
+        description: Refunded amount (USD); null until paid.
+      - name: refund_ts
+        description: When the refund was paid, in UTC.
+      - name: refund_date
+        description: Business day of the refund in America/New_York.
