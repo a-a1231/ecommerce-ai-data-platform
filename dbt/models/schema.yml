@@ -596,3 +596,73 @@ models:
         description: When the refund was paid, in UTC.
       - name: refund_date
         description: Business day of the refund in America/New_York.
+
+  - name: agg_daily_sales_by_category
+    meta:
+      owner: data-eng
+    description: >
+      One row per order_date x category: orders, units and revenue_amount (sum of line_amount) of non-test order lines, by product category. Lines whose product is not in dim_product are in the category unknown. Not the net revenue of order_revenue (no refunds removed).
+    columns:
+      - name: order_date
+        description: Business day of the order in America/New_York.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: calendar_date
+      - name: category
+        description: Product category, or unknown for a product not in dim_product.
+        data_tests:
+          - not_null
+      - name: orders
+        description: Distinct orders with a line in this category on this day.
+        data_tests:
+          - not_null
+      - name: units
+        description: Units sold (sum of quantity).
+        data_tests:
+          - not_null
+      - name: revenue_amount
+        description: Sum of line_amount (USD), before tax and shipping.
+        data_tests:
+          - not_null
+
+  - name: agg_weekly_returns_by_product
+    meta:
+      owner: data-eng
+    description: >
+      One row per week_start_date x product, as a cohort by sales week: units sold in the week, units of those lines that have a return (any time, so late returns raise old weeks) and return_rate = units_returned / units_sold (always 0 to 1; null when nothing was sold). A return counts its whole order line, once.
+    columns:
+      - name: week_start_date
+        description: Monday of the week (America/New_York).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: calendar_date
+      - name: product_key
+        description: dim_product key (unknown for a product not in dim_product).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+      - name: product_id
+        description: Product id (-1 for unknown).
+      - name: product_name
+        description: Product name.
+      - name: category
+        description: Product category.
+      - name: units_sold
+        description: Units on non-test order lines, by the week of the order.
+        data_tests:
+          - not_null
+      - name: units_returned
+        description: Units on lines sold in this week that have a return (any time).
+        data_tests:
+          - not_null
+      - name: return_rate
+        description: units_returned / units_sold; null when units_sold is 0.
