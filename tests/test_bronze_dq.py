@@ -88,6 +88,8 @@ def test_required_columns_are_rule_2():
         "payments": ["order_id", "amount", "payment_status", "payment_ts"],
         "order_status": ["status"],
         "products": ["name", "category", "price"],
+        "customers": ["region", "segment", "account_status"],
+        "returns_refunds": ["order_id", "order_item_id", "return_ts", "return_type"],
     }
 
 

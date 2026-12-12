@@ -6,6 +6,12 @@ profile: edp
 model-paths: ["models"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
+snapshot-paths: ["snapshots"]
+
+# Range of dim_date (the data starts 2024-11-01; a year of room after the last order).
+vars:
+  dim_date_start: "2024-01-01"
+  dim_date_end: "2027-12-31"
 
 # Gold test results go to <gold database>._dq_results (macros/dq_results.sql).
 on-run-start: ["{{ create_gold_dq_results() }}"]

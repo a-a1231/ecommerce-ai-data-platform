@@ -67,6 +67,18 @@ sources:
                     field: order_id
                   config:
                     severity: warn
+      - name: customers
+        meta:
+          owner: data-eng
+        description: One row per customer (MySQL), cleaned. Holds PII (full_name, email); phone and address are not loaded.
+      - name: products
+        meta:
+          owner: data-eng
+        description: One row per product (Postgres), cleaned; deleted products are removed.
+      - name: returns_refunds
+        meta:
+          owner: data-eng
+        description: One row per return of an order line (MySQL), with the refund once it is paid.
   - name: bronze
     meta:
       owner: data-eng

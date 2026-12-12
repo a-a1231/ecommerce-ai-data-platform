@@ -20,7 +20,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "glue" / "silver_load.py"
 CONFIG_DIR = ROOT / "config" / "silver"
-TABLES = ("orders", "order_items", "payments", "order_status", "products")
+TABLES = (
+    "orders", "order_items", "payments", "order_status", "products", "customers", "returns_refunds"
+)
 
 
 @pytest.fixture(scope="module")
@@ -52,6 +54,19 @@ def test_partitions_follow_the_brief(silver):
     assert config(silver, "payments")["partition"] == "payment_ts"
     assert config(silver, "order_items")["partition"] is None
     assert config(silver, "order_status")["partition"] is None
+
+
+def test_returns_refunds_is_partitioned_by_business_date_and_customers_is_a_dimension(silver):
+    assert config(silver, "returns_refunds")["partition"] == "return_ts"
+    assert config(silver, "returns_refunds")["keys"] == ["return_id"]
+    assert config(silver, "customers")["partition"] is None
+    assert config(silver, "customers")["keys"] == ["customer_id"]
+
+
+def test_customers_keeps_only_the_pii_gold_needs(silver):
+    names = {c["name"] for c in config(silver, "customers")["columns"]}
+    assert {"full_name", "email"} <= names  # kept for dim_customer and its masked views
+    assert not names & {"phone", "address"}  # no Gold question needs them
 
 
 def test_products_is_a_config_only_dimension(silver):
