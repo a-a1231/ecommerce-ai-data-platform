@@ -1,13 +1,15 @@
-"""Job cost alarms: "a Glue job's runtime or cost jumps well above its usual".
+"""Job cost alarm: "a Glue job's runtime or cost jumps well above its usual".
 
-A Lambda (lambdas/job_metrics.py) puts the DPU-seconds of each finished run of the tracked jobs on
-a CloudWatch metric (one metric per job); one alarm per job fires [MEDIUM] if a run used more than
-its limit. DPU-seconds are runtime x DPUs, and cost is DPU-hours x $0.44, so a longer run and a
-bigger run both raise it. Perf jobs are not tracked. Free tier: 3 custom metrics + 3 alarms, which
-brings the account to exactly 10 and 10; nothing here is a paid service.
+A Lambda (lambdas/job_metrics.py) puts ONE metric per finished run of a tracked job: its DPU-seconds
+divided by the job's usual (config/jobs/usual_dpu_seconds.json). ONE alarm fires [MEDIUM] when the
+ratio is above the config's limit (2.0). DPU-seconds are runtime x DPUs, and cost is DPU-hours x
+$0.44, so a longer run and a bigger run both raise it. Perf jobs are not tracked.
+Free tier: 1 custom metric and 1 alarm; nothing here is a paid service.
 """
 
 from __future__ import annotations
+
+import json
 
 from aws_cdk import Duration
 from aws_cdk import aws_cloudwatch as cloudwatch
@@ -28,22 +30,20 @@ from stacks.common import (
 )
 from stages import REPO_ROOT, Stage
 
-# job suffix -> (most DPU-seconds a run may use, what a normal run uses). The limits are 2.5 to 5
-# times the normal runs of 13 Dec (docs/numbers/p5-baseline.md): Bronze 133-295 (one 483), Silver
-# 243-390; the maintenance job has no history yet, so its limit is a first guess (15 minutes).
-LIMITS = {
-    "bronze-load": (1000, "about 200"),
-    "silver-load": (1200, "about 310"),
-    "maintenance": (1800, "not known yet"),
-}
+USUAL_FILE = REPO_ROOT / "config" / "jobs" / "usual_dpu_seconds.json"
 
 
-def tracked_jobs(stage: Stage) -> list[str]:
-    return [stage.resource(suffix) for suffix in LIMITS]
+def load_usual(stage: Stage) -> tuple[dict[str, float], float]:
+    """({job name: usual DPU-seconds}, ratio limit) from the config file. The usual values are the
+    normal runs of 13 Dec (docs/numbers/p5-baseline.md); the maintenance job has no history yet."""
+    cfg = json.loads(USUAL_FILE.read_text())
+    usual = {stage.resource(suffix): float(v) for suffix, v in cfg["usual_dpu_seconds"].items()}
+    return usual, float(cfg["ratio_limit"])
 
 
 def add_job_metrics(scope: Construct, stage: Stage, topic: sns.ITopic) -> None:
-    jobs = tracked_jobs(stage)
+    usual, ratio_limit = load_usual(stage)
+    jobs = list(usual)
     job_arns = [f"arn:aws:glue:{stage.region}:{stage.account}:job/{job}" for job in jobs]
     role = iam.Role(
         scope,
@@ -74,7 +74,7 @@ def add_job_metrics(scope: Construct, stage: Stage, topic: sns.ITopic) -> None:
         role=role,
         memory_size=128,
         timeout=Duration.seconds(30),
-        environment={"TRACKED_JOBS": ",".join(jobs)},
+        environment={"USUAL_DPU_SECONDS": json.dumps(usual, sort_keys=True)},
     )
     tag_component(function, "alerts")
 
@@ -93,27 +93,25 @@ def add_job_metrics(scope: Construct, stage: Stage, topic: sns.ITopic) -> None:
     rule.add_target(targets.LambdaFunction(function))
     tag_component(rule, "alerts")
 
-    for suffix, (limit, usual) in LIMITS.items():
-        job = stage.resource(suffix)
-        alarm = cloudwatch.Alarm(
-            scope,
-            "JobDpu" + "".join(part.capitalize() for part in suffix.split("-")),
-            alarm_name=stage.resource(f"medium-job-{suffix}-dpu"),
-            alarm_description=(
-                f"[MEDIUM] A run of {job} used more than {limit} DPU-seconds "
-                f"(usual: {usual}): its runtime or cost jumped. See the run in Glue."
-            ),
-            metric=cloudwatch.Metric(
-                namespace=JOBS_NAMESPACE,
-                metric_name=JOBS_METRIC,
-                dimensions_map={"JobName": job},
-                statistic="Maximum",
-                period=Duration.hours(1),
-            ),
-            threshold=limit,
-            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
-            evaluation_periods=1,
-            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
-        )
-        alarm.add_alarm_action(cw_actions.SnsAction(topic))
-        tag_component(alarm, "alerts")
+    alarm = cloudwatch.Alarm(
+        scope,
+        "JobDpuRatio",
+        alarm_name=stage.resource("medium-job-dpu-ratio"),
+        alarm_description=(
+            f"[MEDIUM] A Glue run of {', '.join(jobs)} used more than {ratio_limit:g} times its "
+            "usual DPU-seconds: its runtime or cost jumped. The job and run are in the log of "
+            f"{stage.resource('job-metrics')}."
+        ),
+        metric=cloudwatch.Metric(
+            namespace=JOBS_NAMESPACE,
+            metric_name=JOBS_METRIC,
+            statistic="Maximum",
+            period=Duration.hours(1),
+        ),
+        threshold=ratio_limit,
+        comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        evaluation_periods=1,
+        treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+    )
+    alarm.add_alarm_action(cw_actions.SnsAction(topic))
+    tag_component(alarm, "alerts")

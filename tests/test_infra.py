@@ -964,9 +964,9 @@ def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
         res for template in templates.values() for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    # beta: dq critical, dq warning, freshness, lambda, dms, 3 job DPU alarms; gamma: lambda;
+    # beta: dq critical, dq warning, freshness, lambda, dms, job DPU ratio; gamma: lambda;
     # prod: freshness
-    assert len(alarms) == 10
+    assert len(alarms) == 8
     assert len(alarms) <= 10
     dashboards = sum(
         res["Type"] == "AWS::CloudWatch::Dashboard"
@@ -1304,12 +1304,9 @@ def test_the_state_machine_can_start_the_maintenance_job(templates):
     assert "job/edp-beta-*" in text
 
 
-# ---------- P5 job cost alarms ----------
-JOB_ALARMS = {
-    "edp-beta-medium-job-bronze-load-dpu": ("edp-beta-bronze-load", 1000),
-    "edp-beta-medium-job-silver-load-dpu": ("edp-beta-silver-load", 1200),
-    "edp-beta-medium-job-maintenance-dpu": ("edp-beta-maintenance", 1800),
-}
+# ---------- P5 job cost alarm: one metric, one alarm ----------
+TRACKED = ("edp-beta-bronze-load", "edp-beta-silver-load", "edp-beta-maintenance")
+USUAL = json.loads((REPO_ROOT / "config/jobs/usual_dpu_seconds.json").read_text())
 
 
 def alarms_named(templates, stage_name):
@@ -1317,49 +1314,50 @@ def alarms_named(templates, stage_name):
     return {r["Properties"]["AlarmName"]: r["Properties"] for r in found.values()}
 
 
-def test_three_job_alarms_in_beta_and_none_elsewhere(templates):
+def test_one_job_alarm_in_beta_and_none_elsewhere(templates):
     beta = alarms_named(templates, "beta")
-    job_alarms = {k: v for k, v in beta.items() if "-medium-job-" in k}
-    assert sorted(job_alarms) == sorted(JOB_ALARMS)  # at most 3 new alarms
+    assert [k for k in beta if "-job-" in k] == ["edp-beta-medium-job-dpu-ratio"]  # one alarm
     for stage in ("gamma", "prod"):
         assert not [k for k in alarms_named(templates, stage) if "-job-" in k]
-        assert f"edp-{stage}-job-metrics" not in json.dumps(templates[f"edp-{stage}-orchestration"])
+        assert f"edp-{stage}-job-metrics" not in json.dumps(
+            templates[f"edp-{stage}-orchestration"])
 
 
-def test_each_job_alarm_watches_one_jobs_dpu_seconds_and_tells_medium(templates):
-    beta = alarms_named(templates, "beta")
+def test_the_alarm_fires_medium_when_the_ratio_is_above_2(templates):
+    alarm = alarms_named(templates, "beta")["edp-beta-medium-job-dpu-ratio"]
     topic_id, _ = named(templates, "edp-beta-orchestration", "AWS::SNS::Topic", "TopicName",
                         "edp-beta-alerts")
-    for name, (job, limit) in JOB_ALARMS.items():
-        alarm = beta[name]
-        assert alarm["AlarmDescription"].startswith("[MEDIUM] ")
-        assert job in alarm["AlarmDescription"]
-        assert (alarm["Namespace"], alarm["MetricName"]) == ("EDP/Jobs", "JobDpuSeconds")
-        assert alarm["Dimensions"] == [{"Name": "JobName", "Value": job}]  # no math, one metric
-        assert alarm["Statistic"] == "Maximum" and alarm["Period"] == 3600
-        assert (alarm["Threshold"], alarm["ComparisonOperator"]) == (
-            limit, "GreaterThanThreshold")
-        assert alarm["TreatMissingData"] == "notBreaching"
-        assert alarm["AlarmActions"] == [{"Ref": topic_id}]
+    assert alarm["AlarmDescription"].startswith("[MEDIUM] ")
+    assert (alarm["Namespace"], alarm["MetricName"]) == ("EDP/Jobs", "JobDpuRatio")
+    assert "Dimensions" not in alarm  # the one metric has no dimension
+    assert alarm["Statistic"] == "Maximum" and alarm["Period"] == 3600
+    assert (alarm["Threshold"], alarm["ComparisonOperator"]) == (2.0, "GreaterThanThreshold")
+    assert alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"] == [{"Ref": topic_id}]
+    assert USUAL["ratio_limit"] == 2.0
 
 
-def test_the_limits_are_well_above_the_normal_runs_of_the_baseline():
-    # DPU-seconds of the normal runs (docs/numbers/p5-baseline.md): Bronze up to 295 (one 483),
-    # Silver up to 390. "Well above": at least 2x the worst normal run.
-    assert 1000 >= 2 * 483 and 1200 >= 2 * 390
+def test_the_usual_values_come_from_the_config_file_and_cover_the_three_jobs(templates):
+    assert sorted(USUAL["usual_dpu_seconds"]) == ["bronze-load", "maintenance", "silver-load"]
+    _, fn = named(templates, "edp-beta-orchestration", "AWS::Lambda::Function", "FunctionName",
+                  "edp-beta-job-metrics")
+    env = json.loads(fn["Properties"]["Environment"]["Variables"]["USUAL_DPU_SECONDS"])
+    assert env == {f"edp-beta-{k}": float(v) for k, v in USUAL["usual_dpu_seconds"].items()}
+    # normal runs of 13 Dec (docs/numbers/p5-baseline.md): Bronze 133-295, Silver 243-390
+    assert 133 <= USUAL["usual_dpu_seconds"]["bronze-load"] <= 295
+    assert 243 <= USUAL["usual_dpu_seconds"]["silver-load"] <= 390
 
 
 def test_the_job_succeeded_rule_sends_only_the_tracked_jobs_to_the_metrics_lambda(templates):
     stack = "edp-beta-orchestration"
     rule = rule_named(templates, BETA, "job-succeeded")
     jobs = rule["EventPattern"]["detail"]["jobName"]
-    assert sorted(jobs) == sorted(job for job, _ in JOB_ALARMS.values())  # exact names
+    assert sorted(jobs) == sorted(TRACKED)  # exact names
     assert not [j for j in jobs if "perf" in j]  # perf jobs never reach it
     assert rule["EventPattern"]["detail"]["state"] == ["SUCCEEDED"]
-    fn_id, fn = named(templates, stack, "AWS::Lambda::Function", "FunctionName",
-                      "edp-beta-job-metrics")
+    fn_id, _ = named(templates, stack, "AWS::Lambda::Function", "FunctionName",
+                     "edp-beta-job-metrics")
     assert rule["Targets"][0]["Arn"] == {"Fn::GetAtt": [fn_id, "Arn"]}
-    assert fn["Properties"]["Environment"]["Variables"]["TRACKED_JOBS"] == ",".join(jobs)
 
 
 def test_the_job_metrics_role_reads_only_the_tracked_runs_and_writes_one_namespace(templates):
@@ -1369,5 +1367,13 @@ def test_the_job_metrics_role_reads_only_the_tracked_runs_and_writes_one_namespa
     glue, put = policy["PolicyDocument"]["Statement"]
     assert glue["Action"] == "glue:GetJobRun"
     assert sorted(glue["Resource"]) == sorted(
-        f"arn:aws:glue:us-east-1:{ACCOUNT}:job/{job}" for job, _ in JOB_ALARMS.values())
+        f"arn:aws:glue:us-east-1:{ACCOUNT}:job/{job}" for job in TRACKED)
     assert put == JOBS_METRIC_STATEMENT
+
+
+def test_after_this_change_the_account_uses_8_of_10_alarms(templates):
+    alarms = [r for t in templates.values() for r in t["Resources"].values()
+              if r["Type"] == "AWS::CloudWatch::Alarm"]
+    assert len(alarms) == 8  # room for 2 more (Day 12)
+    # Custom metrics: the 7 data quality ones live in beta today (6 layer/level pairs and the
+    # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`) + this one = 8.

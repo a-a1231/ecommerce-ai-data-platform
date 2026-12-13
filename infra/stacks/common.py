@@ -12,7 +12,7 @@ DQ_METRIC = "DQIssues"
 FRESHNESS_METRIC = "SilverLoadSuccess"  # glue/dq_alerts.py
 FRESHNESS_TABLE = "orders"
 JOBS_NAMESPACE = "EDP/Jobs"  # lambdas/job_metrics.py
-JOBS_METRIC = "JobDpuSeconds"
+JOBS_METRIC = "JobDpuRatio"
 
 
 def put_dq_metric_statement() -> iam.PolicyStatement:
