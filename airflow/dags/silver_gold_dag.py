@@ -1,8 +1,8 @@
-"""silver_gold: Bronze -> Silver (four Glue loads, in order) -> Gold (dbt build).
+"""silver_gold: Bronze -> Silver (the Glue loads, 4 at a time) -> Gold (dbt build).
 
 The Silver tables and the Bronze sources come from config/silver/*.json (sorted). Runs when every
 one of those Bronze loads has produced fresh data (Datasets, not a clock). Fail closed: every task keeps the default trigger rule (all_success), so a
-failed task skips everything after it; a failed dbt test fails dbt_build, which alerts.
+failed Silver load skips dbt_build (it needs all four to succeed); a failed dbt test fails dbt_build, which alerts.
 """
 import os
 from datetime import datetime, timedelta
@@ -20,7 +20,7 @@ STAGE = os.environ.get("EDP_STAGE", "beta")  # beta | gamma | prod
 JOB_NAME = f"edp-{STAGE}-silver-load"
 # Same URIs as the outlets in bronze_dags.py.
 BRONZE_DATASETS = [Dataset(f"edp://{STAGE}/bronze/{source}") for source in bronze_sources()]
-SILVER_TABLES = silver_tables()  # sorted; the loads run one after the other
+SILVER_TABLES = silver_tables()  # sorted; the loads run side by side (pool glue_silver: 4 at a time)
 # dbt has its own virtualenv (built in airflow/Dockerfile), never Airflow's own Python
 DBT = "/home/airflow/dbt-venv/bin/dbt"
 DBT_DIR = "/opt/airflow/dbt"
@@ -46,17 +46,16 @@ with DAG(
     default_args=DEFAULT_ARGS,
     tags=["silver", "gold"],
 ) as dag:
-    previous = None
-    for table in SILVER_TABLES:
-        load = glue_run(
+    loads = [
+        glue_run(
             f"silver_{table}",
             JOB_NAME,
             {"--table": table, "--stage": STAGE},
-            pool="glue_bronze",  # the one Glue pool that exists today; the loads run one at a time
+            # 4 slots = the job's max concurrent runs (infra SILVER_CONCURRENT_RUNS)
+            pool="glue_silver",
         )
-        if previous:
-            previous >> load
-        previous = load
+        for table in SILVER_TABLES
+    ]
 
     dbt_build = BashOperator(
         task_id="dbt_build",
@@ -80,4 +79,4 @@ with DAG(
         },
         execution_timeout=timedelta(minutes=60),
     )
-    previous >> dbt_build
+    loads >> dbt_build  # all_success: one failed load and dbt never runs

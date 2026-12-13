@@ -40,7 +40,7 @@ for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL, 
 stage = os.environ.get("EDP_STAGE", "beta")
 
 
-def glue_run_problems(where, task, job):
+def glue_run_problems(where, task, job, pool=None):
     """A nightly Bronze or Silver load starts the stage's retry state machine and waits for it.
     Retries live only in the state machine, so Airflow's are 0."""
     out = []
@@ -54,6 +54,8 @@ def glue_run_problems(where, task, job):
         out.append(f"{where}: must be deferrable, so it waits for the execution")
     if task.retries != 0:
         out.append(f"{where}: retries is {task.retries}, must be 0 (the state machine retries)")
+    if pool and task.pool != pool:
+        out.append(f"{where}: pool is {task.pool!r}, want {pool!r}")
     return out
 
 for dag_id in sorted(set(bag.dag_ids) & set(expected)):
@@ -66,7 +68,8 @@ for dag_id in sorted(set(bag.dag_ids) & set(expected)):
 
 
 def check_silver_gold(stage):
-    """silver_gold: a Silver load per config (sorted), dbt_build last, on their Bronze Datasets."""
+    """silver_gold: a Silver load per config (sorted) side by side in glue_silver, then dbt_build
+    only after all of them, on their Bronze Datasets."""
     dag = bag.dags.get(SILVER_GOLD)
     if dag is None:
         problems.append(f"no DAG {SILVER_GOLD}")
@@ -80,17 +83,27 @@ def check_silver_gold(stage):
         problems.append(f"{SILVER_GOLD}: tasks are {got}, want {ids}")
         return
     by_id = {t.task_id: t for t in dag.tasks}
-    for here, after in zip(ids, ids[1:] + [None], strict=True):  # a straight chain, dbt_build last
-        want = {after} if after else set()
-        if set(by_id[here].downstream_task_ids) != want:
+    silver_ids = ids[:-1]
+    for here in silver_ids:  # side by side: each load feeds dbt_build and nothing else
+        if set(by_id[here].downstream_task_ids) != {"dbt_build"}:
             got = sorted(by_id[here].downstream_task_ids)
-            problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}")
-    if set(by_id["dbt_build"].upstream_task_ids) != {f"silver_{tables[-1]}"}:
-        problems.append(f"{SILVER_GOLD}/dbt_build must run only after silver_{tables[-1]}")
+            problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want ['dbt_build']")
+        if by_id[here].upstream_task_ids:
+            problems.append(f"{SILVER_GOLD}/{here}: must not wait for another Silver load")
+    if by_id["dbt_build"].downstream_task_ids:
+        problems.append(f"{SILVER_GOLD}/dbt_build must be last")
+    if set(by_id["dbt_build"].upstream_task_ids) != set(silver_ids):
+        problems.append(
+            f"{SILVER_GOLD}/dbt_build must run only after all {len(silver_ids)} Silver loads")
+    pools = json.loads(Path("airflow/pools.json").read_text())
+    if pools.get("glue_silver", {}).get("slots") != 4 or not pools[
+            "glue_silver"].get("include_deferred"):
+        problems.append("airflow/pools.json: glue_silver needs 4 slots (the silver-load job's "
+                        "concurrent runs), counting deferred tasks")
     for table in tables:
         task = by_id[f"silver_{table}"]
         problems.extend(glue_run_problems(f"{SILVER_GOLD}/{task.task_id}", task,
-                                          f"edp-{stage}-silver-load"))
+                                          f"edp-{stage}-silver-load", pool="glue_silver"))
         args = (task.input or {}).get("arguments")
         if args != {"--table": table, "--stage": stage}:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: arguments are {args!r}")

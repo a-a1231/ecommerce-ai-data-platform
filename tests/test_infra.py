@@ -361,6 +361,7 @@ def test_beta_glue_job_matches_the_live_job(templates):
     assert props["GlueVersion"] == "5.0"
     assert (props["WorkerType"], props["NumberOfWorkers"]) == ("G.1X", 2)
     assert (props["Timeout"], props["MaxRetries"]) == (30, 0)
+    assert props["ExecutionClass"] == "FLEX"
     assert props["ExecutionProperty"] == {"MaxConcurrentRuns": 1}
     assert props["DefaultArguments"] == {
         "--datalake-formats": "iceberg",
@@ -525,6 +526,8 @@ def test_silver_job_matches_the_brief(templates, stage):
     assert props["GlueVersion"] == "5.0"
     assert (props["WorkerType"], props["NumberOfWorkers"]) == ("G.1X", 2)
     assert (props["Timeout"], props["MaxRetries"]) == (30, 0)
+    assert props["ExecutionClass"] == "FLEX"
+    assert props["ExecutionProperty"] == {"MaxConcurrentRuns": 4}  # one run per Silver table
     assert props["DefaultArguments"] == {
         "--datalake-formats": "iceberg",
         "--silver_bucket": f"edp-{n}-silver-{ACCOUNT}",
@@ -1377,3 +1380,36 @@ def test_after_this_change_the_account_uses_8_of_10_alarms(templates):
     assert len(alarms) == 8  # room for 2 more (Day 12)
     # Custom metrics: the 7 data quality ones live in beta today (6 layer/level pairs and the
     # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`) + this one = 8.
+
+
+# ---------- P5 Task 5: Flex for the nightly jobs, perf jobs stay STANDARD ----------
+def glue_jobs(templates, stage_name):
+    found = resources(templates, f"edp-{stage_name}-lakehouse", "AWS::Glue::Job")
+    return {r["Properties"]["Name"]: r["Properties"] for r in found.values()}
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
+    jobs = glue_jobs(templates, stage.name)
+    assert jobs  # bronze, silver (and in beta maintenance, perf)
+    for name, props in jobs.items():
+        assert (props["WorkerType"], props["NumberOfWorkers"]) == ("G.1X", 2), name
+        want = "STANDARD" if "-perf-" in name else "FLEX"
+        assert props["ExecutionClass"] == want, name
+    nightly = {n for n in jobs if "-perf-" not in n}
+    assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
+        n for n in jobs if n.endswith("-maintenance")}
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_only_silver_allows_four_concurrent_runs(templates, stage):
+    for name, props in glue_jobs(templates, stage.name).items():
+        want = 4 if name.endswith("-silver-load") else 1
+        assert props["ExecutionProperty"] == {"MaxConcurrentRuns": want}, name
+
+
+def test_a_busy_job_is_still_a_transient_failure_the_machine_retries():
+    classifier = (REPO_ROOT / "lambdas/classify_failure.py").read_text()
+    docs = (REPO_ROOT / "docs/failure-types.md").read_text()
+    assert "ConcurrentRunsExceededException" in classifier
+    assert "| Glue concurrent runs | transient |" in docs
