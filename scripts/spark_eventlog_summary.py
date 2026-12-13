@@ -84,7 +84,8 @@ def plan_facts(lines):
             latest[event["executionId"]] = event["physicalPlanDescription"]
     out = []
     for execution, text in sorted(latest.items()):
-        joins = Counter(m for m in re.findall("|".join(JOINS), text))
+        text = text.split("== Initial Plan ==")[0]  # an AQE plan lists the plan twice
+        joins = Counter(re.findall("|".join(JOINS), text))
         if not joins:
             continue
         out.append({

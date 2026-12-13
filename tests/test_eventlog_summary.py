@@ -46,7 +46,7 @@ def test_plan_facts_use_the_latest_plan_of_each_execution():
              physicalPlanDescription="SortMergeJoin a, SortMergeJoin b"),
         line(Event=update, executionId=1,
              physicalPlanDescription="isFinalPlan=true BroadcastHashJoin x, SortMergeJoin y, "
-                                     "dynamicpruning#1"),
+                                     "dynamicpruning#1 == Initial Plan == SortMergeJoin z"),
         line(Event=start, executionId=2, physicalPlanDescription="no joins here"),
     ]
     (plan,) = summary.plan_facts(lines)
