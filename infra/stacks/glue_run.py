@@ -18,7 +18,7 @@ from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as tasks
 from constructs import Construct
 
-from stacks.common import aws_managed, tag_component
+from stacks.common import aws_managed, tag_component, tag_workload
 from stages import REPO_ROOT, Stage
 
 # the arguments the caller gave, plus the marker the Glue-failed rule's Lambda looks for
@@ -181,5 +181,6 @@ def add_glue_run(scope: Construct, stage: Stage, topic: sns.ITopic):
         )
     )
     tag_component(machine, "retry")
+    tag_workload(machine, "recovery")
     tag_component(machine.role, "retry")
     return function, machine

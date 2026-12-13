@@ -27,6 +27,12 @@ def tag_component(construct: Construct, component: str) -> None:
     Tags.of(construct).add("component", component)
 
 
+def tag_workload(construct: Construct, workload: str) -> None:
+    """The cost allocation tag: what a Glue job or state machine's bill belongs to (bronze,
+    silver, gold, backfill, recovery, perf). Activate it under Billing > Cost allocation tags."""
+    Tags.of(construct).add("workload", workload)
+
+
 def retain(*resources) -> None:
     """Keep the real resource if it ever leaves the stack. CloudFormation import also needs a
     deletion policy on everything it imports."""
