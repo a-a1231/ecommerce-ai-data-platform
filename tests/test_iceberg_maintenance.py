@@ -239,3 +239,36 @@ def test_a_table_that_is_already_evolved_is_not_an_error():
     spark.sql.side_effect = RuntimeError("AccessDenied")
     with pytest.raises(RuntimeError):
         im.evolve_partitioning(spark, "glue.t.t", {"from": "a", "to": "b"})
+
+
+# ---------- a rewrite that failed some files fails the job ----------
+def test_failed_data_files_fail_the_table():
+    im.check_rewrite("t", {"rewritten_data_files_count": 5, "failed_data_files_count": 0})
+    im.check_rewrite("t", {"rewritten_data_files_count": 5})
+    with pytest.raises(RuntimeError, match="1816 data files failed"):
+        im.check_rewrite("glue.edp_beta_perf.orders", {"failed_data_files_count": 1816})
+
+
+def test_compact_table_raises_when_the_rewrite_reports_failed_files_and_keeps_snapshots():
+    spark = MagicMock()
+    calls = []
+
+    def sql(text):
+        calls.append(text)
+        result = MagicMock()
+        if "rewrite_data_files" in text:
+            result.collect.return_value = [MagicMock(asDict=lambda: {"failed_data_files_count": 3})]
+        else:
+            result.collect.return_value = [{"files": 3, "bytes": 3000}]
+        return result
+
+    spark.sql.side_effect = sql
+    cfg = beta()
+    with pytest.raises(RuntimeError, match="3 data files failed"):
+        im.compact_table(spark, "glue", im.select_tables(cfg)[0], cfg)
+    assert not [c for c in calls if "expire_snapshots" in c]
+
+
+def test_the_session_has_a_big_s3_connection_pool():
+    text = (Path(im.__file__)).read_text()
+    assert '"spark.sql.catalog.glue.http-client.apache.max-connections", "500"' in text
