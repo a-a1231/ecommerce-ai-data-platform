@@ -47,7 +47,7 @@ Spark adds a runtime filter only if the filtering side has a filter it counts as
 | `window_flag = 1` (int) | **yes** |
 | `w_str = 'Y'` (string) | **yes** |
 
-So the flag in `perf_join.py` is now an int `window_flag` filtered with `= 1`. The two runs in the table above used the boolean flag from PR #48 and are kept as measured. **The int-flag pair (`dpp_flag_off` / `dpp_flag_on` after this change) has not been run yet**; whether the Iceberg scan then prunes the orders files is not known until it is.
+So the flag in `perf_join.py` is now an int `window_flag` filtered with `= 1`. The two runs in the table above used the boolean flag from PR #48 and are kept as measured. The int-flag pair was run afterwards: see "The int-flag pair" below (DPP is planned, but no file is pruned).
 
 ## Why the orders scan went from 57 to 454 tasks in aqe
 
@@ -60,11 +60,75 @@ The orders table is 1,816 small files (about 240 KB each, one per day). Iceberg 
 
 The packing sizes match the numbers exactly. The cause is the session setting the variant changes: Iceberg sizes its scan tasks from the session's parallelism, which includes `spark.sql.shuffle.partitions`. At 4 (Glue's value) it keeps the 128 MB target; at 800 it shrinks the split to its 16 MB minimum. This is my reading of how Iceberg picks the split size; I have not re-read its source. It means `aqe` changes the scan as well as the shuffle: more, smaller tasks, and the scan stage was no faster (54 s against 49 s). The speed-up is the join stage (87 s to 43 s, no spill).
 
+## The int-flag pair (PR #49, run 13 Dec after #50)
+
+The date table is filtered on `window_flag = 1` (an int; the boolean flag never triggered DPP).
+
+| Variant | Glue s | Spark s | Scan stage | DPP in the plan | Files read | DPU-s | Cost |
+|---|---|---|---|---|---|---|---|
+| dpp_flag_off | 164 | 97.7 | 57 tasks, 45.8 s | no | 1,816 | 329 | $0.040 |
+| dpp_flag_on | 181 | 137.9 | 57 tasks, 40.6 s | yes (runtime filter on the orders scan) | 1,816 | 362 | $0.044 |
+
+- The int flag does make Spark plan dynamic pruning (`RuntimeFilters: [dynamicpruningexpression(...)]` on the orders scan, the subquery reusing the broadcast of the date table).
+- **It pruned nothing.** Both runs read all 1,816 file splits and 60,238,092 rows in the scan stage (counted from the task metrics in the event log). So on this Iceberg table the runtime filter did not skip files, and the scan keeps its 57 tasks.
+- `dpp_flag_on` took longer overall (Spark 137.9 s against 97.7 s). The scan stage alone was 5 s shorter, so the difference is outside the scan and I cannot explain it from one run; do not read it as an effect of DPP.
+- Why Iceberg did not prune is not established here. Not measured: the same query on a month-partitioned table (see Task 4, which was done afterwards).
+
+## Task 3: skew (busy customer `C9999999` holds 20% of the 20M orders)
+
+Orders are joined to `customer_profile` (customer key, segment, region; one row per key, 4.1M keys) and counted per segment into `orders_by_segment` (5 segments, 19,931,866 orders; every variant gives the same result, and the plain, salted and broadcast SQL are checked against each other on local Spark in `tests/test_perf.py`). All variants use 200 shuffle partitions.
+
+| Variant | Glue s | Spark s | Join stage | Join tasks | Task s max / median | Shuffle read MB max / median | Join type | DPU-s | Cost |
+|---|---|---|---|---|---|---|---|---|---|
+| skew_off (AQE skew join off) | 117 | 87.7 | 15.7 s | 17 | 6.2 / 3.4 | 23.6 / 16.9 | SortMergeJoin | 235 | $0.029 |
+| skew_aqe (skew join on) | 105 | 75.7 | 6.6 s | 69 | 1.6 / 0.3 | 15.2 / 3.6 | ShuffledHashJoin, `skew=true` | 210 | $0.026 |
+| skew_salt (16 buckets, AQE skew off) | 159 | 90.1 | 18.2 s | 22 | 6.0 / 2.9 | 15.1 / 14.1 | SortMergeJoin | 319 | $0.039 |
+| skew_broadcast (hint on the profile) | 150 | 77.3 | no shuffle join | | | | BroadcastHashJoin | 301 | $0.037 |
+
+`skew_prep` (writing `customer_profile`): Glue 135 s, 270 DPU-s, $0.033, one time.
+
+- **AQE skew join is the cheapest and fastest here.** The join stage drops from 15.7 s to 6.6 s: the plan shows the hot partition read as "coalesced and skewed" and split into many small tasks (69).
+- **Salting was no faster than doing nothing** (join stage 18.2 s against 15.7 s, plus a pre-aggregation stage). It evens out the shuffle read (max 15.1 MB, median 14.1 MB) but costs a second aggregation.
+- **Broadcast removes the join shuffle** (the profile table is small), and Spark time is close to AQE's. It is the right choice only while the small side stays small.
+- The skew is mild in bytes: the join moves narrow rows, so the hot partition reads 23.6 MB against a 16.9 MB median. Every variant is dominated by the 454-task scan of orders (40 to 55 s). The differences between variants are 12 s of Spark time at most.
+- One run each. Glue time includes 30 to 90 s of start-up that differs between runs (salt: Glue 159 s against Spark 90 s), so the ranking is by Spark time. A repeat would be needed to call anything under about 10 s a difference.
+
+## Task 4: compaction and partition evolution of `perf.orders`
+
+`perf.orders` had one ~240 KB file per day partition. Compaction cannot merge files of different partitions, so a plain `rewrite_data_files` did nothing. The one-time `--evolve true` option of `edp-beta-maintenance` changes the partitioning (`days(order_ts)` to `months(order_ts)`) and then rewrites every file into the new layout.
+
+| `perf.orders` | Files | Avg file size | Partitions | Total |
+|---|---|---|---|---|
+| Before | 1,816 | 0.241 MB | 1,816 | 436.8 MB |
+| After `--evolve` | 64 | 6.5 MB | 61 | 416.2 MB |
+
+- Run: 1,816 files rewritten into 64, 0 failed; 246 s Glue, 493 DPU-s, $0.060.
+- 128 MB was the target size, but a month holds only about 7 MB, so each month is one file (a few have extras). The gain is from fewer, larger files and fewer partitions, not from reaching the target.
+- A first attempt (952 DPU-s) rewrote 0 files: 1,816 failed with `Timeout waiting for connection from pool` (S3 pool of 50), and the job still ended SUCCEEDED because of `partial-progress`. PR #51 gave the session 500 connections and made any failed file fail the job. The first attempt did change the spec, and the second rewrote into it.
+
+Baseline join (`perf_join`) before and after, orders-read stage:
+
+| | Before | After |
+|---|---|---|
+| Orders scan tasks | 57 | 4 |
+| Orders scan stage | 48.6 s | 18.1 s |
+| Spark application time | 160.9 s | 123.5 s |
+| Glue time | 224 s | 161 s |
+| DPU-s / cost | 449 / $0.055 | 323 / $0.039 |
+| Aggregation stage (4 tasks) | 86.9 s, spill 2,653 MB | 78.9 s, spill 2,654 MB |
+
+- The result is unchanged (14,528 rows, revenue 2,300,617,776.59).
+- The scan is 62% shorter and the run 23% shorter in Spark time. The 16 GB spill in the aggregation (4 shuffle partitions) is untouched; that fix is the shuffle-partition setting above.
+
+Silver orders (`edp_beta_silver.orders`), full compaction: 6 files of 0.044 MB in 6 daily partitions before and after (0 rewritten; 242 DPU-s, $0.030). Beta Silver holds only 6 days of data with one file per day, so there is nothing to merge and the "several small files per day from MERGEs" case does not occur here. Not measured: compaction on a Silver table with real MERGE fragmentation.
+
 ## What this says
 
 - Glue's default of 4 shuffle partitions is the problem for any join or aggregation that shuffles more than a few hundred MB on this job size. Setting it in the job (not in the query) is the fix to carry to the real Silver and Gold jobs when they get that big; today's load jobs shuffle megabytes and would see nothing.
 - 2 DPU stays the right size for this query once nothing spills; more workers were not tried.
-- Dynamic partition pruning needs a join key that Spark cannot already turn into a range, and a selective non-boolean filter on the small side.
+- Dynamic partition pruning needs a join key that Spark cannot already turn into a range, and a selective non-boolean filter on the small side. Even then, on this Iceberg table the runtime filter pruned no files (1,816 read).
+- Over-partitioning (one 240 KB file per day) was a bigger cost than any join setting tried: months instead of days cut the orders scan from 49 s to 18 s.
+- AQE skew join is the one skew fix worth keeping; salting added work for no gain.
 
 ## Notes
 
