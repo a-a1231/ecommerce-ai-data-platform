@@ -3,6 +3,6 @@
   "usual_dpu_seconds": {
     "bronze-load": 200,
     "silver-load": 310,
-    "maintenance": 400
+    "maintenance": 950
   }
 }

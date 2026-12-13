@@ -186,6 +186,14 @@ def current_spec_id(spark, table: str) -> int | None:
         return None
 
 
+def check_rewrite(table: str, row: dict) -> None:
+    """partial-progress lets a run end "successfully" with groups that failed; that must fail the
+    job, or a daily run could do nothing for weeks unnoticed."""
+    failed = int(row.get("failed_data_files_count") or 0)
+    if failed:
+        raise RuntimeError(f"{table}: {failed} data files failed to rewrite")
+
+
 def compact_table(spark, catalog: str, entry: dict, cfg: dict, *, full=False, recent_days=None,
                   evolve=False):
     """Compact and expire one table; returns a dict with the file counts before and after.
@@ -207,6 +215,7 @@ def compact_table(spark, catalog: str, entry: dict, cfg: dict, *, full=False, re
     print(f"compact {table}: {sql}")
     row = spark.sql(sql).collect()[0].asDict()
     after = file_stats(spark, table)
+    check_rewrite(table, row)
     expire_snapshots(spark, table, days=int(cfg["keep_days"]))
     summary = {"table": table, "full": bool(full), "evolved": bool(evolve), "rewritten": row,
                "before": before, "after": after}
@@ -257,6 +266,8 @@ def build_session(bucket: str):
         .config("spark.sql.catalog.glue", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.glue.catalog-impl", "org.apache.iceberg.aws.glue.GlueCatalog")
         .config("spark.sql.catalog.glue.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+        # the default pool of 50 S3 connections ran out when 1,816 files were rewritten at once
+        .config("spark.sql.catalog.glue.http-client.apache.max-connections", "500")
         .config("spark.sql.catalog.glue.warehouse", f"s3://{bucket}/warehouse/")
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate())
