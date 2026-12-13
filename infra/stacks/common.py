@@ -11,6 +11,13 @@ DQ_NAMESPACE = "EDP/DataQuality"  # glue/dq_alerts.py
 DQ_METRIC = "DQIssues"
 FRESHNESS_METRIC = "SilverLoadSuccess"  # glue/dq_alerts.py
 FRESHNESS_TABLE = "orders"
+# Glue job size, explicit on every job. G.1X x 2 is the minimum (decision D1). The nightly jobs
+# (Bronze, Silver, maintenance) run FLEX: cheaper, may start later; perf jobs stay STANDARD.
+WORKER_TYPE = "G.1X"
+WORKER_COUNT = 2
+EXEC_FLEX = "FLEX"
+EXEC_STANDARD = "STANDARD"
+SILVER_CONCURRENT_RUNS = 4  # silver_gold runs the Silver loads 4 at a time (pool glue_silver)
 JOBS_NAMESPACE = "EDP/Jobs"  # lambdas/job_metrics.py
 JOBS_METRIC = "JobDpuRatio"
 

@@ -10,6 +10,11 @@ from aws_cdk import aws_s3_deployment as s3deploy
 from constructs import Construct
 
 from stacks.common import (
+    EXEC_FLEX,
+    EXEC_STANDARD,
+    SILVER_CONCURRENT_RUNS,
+    WORKER_COUNT,
+    WORKER_TYPE,
     aws_managed,
     plain_bucket,
     put_dq_metric_statement,
@@ -112,8 +117,9 @@ class LakehouseStack(Stack):
                 python_version="3",
                 script_location=f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}bronze_load.py",
             ),
-            worker_type="G.1X",
-            number_of_workers=2,
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,
             timeout=30,
             max_retries=0,
             execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
@@ -346,11 +352,14 @@ class LakehouseStack(Stack):
                 python_version="3",
                 script_location=f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}silver_load.py",
             ),
-            worker_type="G.1X",
-            number_of_workers=2,
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,
             timeout=30,
             max_retries=0,
-            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(
+                max_concurrent_runs=SILVER_CONCURRENT_RUNS
+            ),
             default_arguments={
                 "--datalake-formats": "iceberg",
                 "--silver_bucket": stage.silver_bucket,
@@ -493,8 +502,9 @@ class LakehouseStack(Stack):
                 command=glue.CfnJob.JobCommandProperty(
                     name="glueetl", python_version="3", script_location=f"{scripts}{script}"
                 ),
-                worker_type="G.1X",
-                number_of_workers=2,  # as the other jobs: the baseline is measured on these
+                worker_type=WORKER_TYPE,
+                number_of_workers=WORKER_COUNT,  # as the other jobs: baselines use these
+                execution_class=EXEC_STANDARD,  # timed jobs never wait for capacity
                 timeout=240,
                 max_retries=0,
                 execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
@@ -583,8 +593,9 @@ class LakehouseStack(Stack):
                 python_version="3",
                 script_location=f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}iceberg_maintenance.py",
             ),
-            worker_type="G.1X",
-            number_of_workers=2,
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,
             timeout=120,
             max_retries=0,
             execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),

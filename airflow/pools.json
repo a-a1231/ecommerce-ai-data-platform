@@ -4,6 +4,11 @@
     "slots": 1,
     "include_deferred": true
   },
+  "glue_silver": {
+    "description": "The Silver loads of the nightly silver_gold run, 4 at a time (silver-load allows 4 runs)",
+    "slots": 4,
+    "include_deferred": true
+  },
   "backfill": {
     "description": "Silver backfill chunks run one at a time",
     "slots": 1,
