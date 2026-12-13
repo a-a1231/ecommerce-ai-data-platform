@@ -11,6 +11,8 @@ DQ_NAMESPACE = "EDP/DataQuality"  # glue/dq_alerts.py
 DQ_METRIC = "DQIssues"
 FRESHNESS_METRIC = "SilverLoadSuccess"  # glue/dq_alerts.py
 FRESHNESS_TABLE = "orders"
+JOBS_NAMESPACE = "EDP/Jobs"  # lambdas/job_metrics.py
+JOBS_METRIC = "JobDpuSeconds"
 
 
 def put_dq_metric_statement() -> iam.PolicyStatement:
@@ -22,6 +24,15 @@ def put_dq_metric_statement() -> iam.PolicyStatement:
     )
 
 
+def put_metric_statement(namespace: str) -> iam.PolicyStatement:
+    """PutMetricData has no resource-level permissions, so the namespace condition is the limit."""
+    return iam.PolicyStatement(
+        actions=["cloudwatch:PutMetricData"],
+        resources=["*"],
+        conditions={"StringEquals": {"cloudwatch:namespace": namespace}},
+    )
+
+
 def tag_component(construct: Construct, component: str) -> None:
     """project and stage come from the stack; every resource gets its own component tag."""
     Tags.of(construct).add("component", component)
@@ -29,7 +40,8 @@ def tag_component(construct: Construct, component: str) -> None:
 
 def tag_workload(construct: Construct, workload: str) -> None:
     """The cost allocation tag: what a Glue job or state machine's bill belongs to (bronze,
-    silver, gold, backfill, recovery, perf, maintenance). Activate it under Billing > Cost allocation tags."""
+    silver, gold, backfill, recovery, perf, maintenance). Activate it under Billing and Cost
+    Management > Cost allocation tags."""
     Tags.of(construct).add("workload", workload)
 
 

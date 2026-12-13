@@ -11,6 +11,8 @@ edp_alerts.py), no alarm.
 Alarm and event messages start with [HIGH] or [MEDIUM]. A CloudWatch alarm's email subject is
 fixed by AWS ('ALARM: "<alarm name>"'), so the new alarms carry the level in their name.
 The email address is not in git: set EDP_ALERT_EMAIL when deploying (beta from the laptop).
+MEDIUM: a Glue run of Bronze, Silver or the maintenance job used far more DPU-seconds than usual
+(stacks/job_metrics.py; perf jobs excluded).
 Alarms follow Stage.alarms and Stage.silver_nightly; the account keeps to 10.
 """
 
@@ -35,6 +37,7 @@ from stacks.common import (
     tag_component,
 )
 from stacks.glue_run import add_glue_run
+from stacks.job_metrics import add_job_metrics
 from stages import Stage
 
 LAYERS = ("bronze", "silver", "gold")
@@ -73,6 +76,8 @@ class OrchestrationStack(Stack):
         rule.add_target(targets.LambdaFunction(classifier))
         tag_component(rule, "alerts")
 
+        if stage.job_alarms:
+            add_job_metrics(self, stage, topic)
         if stage.alarms or stage.silver_nightly:
             self._alarms(stage, topic)
 

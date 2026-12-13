@@ -46,6 +46,12 @@ DQ_METRIC_STATEMENT = {
 }
 # Resources CDK adds for BucketDeployment: its helper function and role, no choice of ours.
 HELPER_PREFIX = "CustomCDKBucketDeployment"
+JOBS_METRIC_STATEMENT = {  # the job-metrics Lambda: limited by its namespace instead
+    "Action": "cloudwatch:PutMetricData",
+    "Effect": "Allow",
+    "Resource": "*",
+    "Condition": {"StringEquals": {"cloudwatch:namespace": "EDP/Jobs"}},
+}
 
 
 @pytest.fixture(scope="module")
@@ -171,7 +177,8 @@ def test_names_carry_the_stage(templates, stage):
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
     dms = {f"edp-{n}-dms-task-failed"} if stage.dms_tasks else set()
-    assert rules == {f"edp-{n}-load-failed"} | dms
+    metrics = {f"edp-{n}-job-succeeded"} if stage.job_alarms else set()
+    assert rules == {f"edp-{n}-load-failed"} | dms | metrics
 
 
 # ---------- nothing stateful can be deleted by CDK ----------
@@ -222,7 +229,7 @@ def test_everything_that_will_be_imported_is_retained(templates, stage):
 def test_no_wildcard_action_and_no_unexplained_wildcard_resource(templates, stack):
     for where, statement in statements(templates[stack]):
         assert "*" not in as_list(statement["Action"]), f"{stack}/{where}: Action *"
-        if statement == DQ_METRIC_STATEMENT:  # limited by its condition instead
+        if statement in (DQ_METRIC_STATEMENT, JOBS_METRIC_STATEMENT):  # limited by a condition
             continue
         for resource in as_list(statement.get("Resource", [])):
             if resource == "*":
@@ -748,8 +755,9 @@ def test_failure_rule_watches_every_stage_job_and_calls_the_classifier(templates
                       f"edp-{stage.name}-classify-failure")
     assert target["Arn"] == {"Fn::GetAtt": [fn_id, "Arn"]}
     assert "TOPIC_ARN" in fn["Properties"]["Environment"]["Variables"]
-    permission = one(templates, stack, "AWS::Lambda::Permission")["Properties"]
-    assert permission["Principal"] == "events.amazonaws.com"
+    permissions = resources(templates, stack, "AWS::Lambda::Permission").values()
+    assert len(permissions) == 1 + stage.job_alarms  # this rule, and beta's job-succeeded rule
+    assert all(p["Properties"]["Principal"] == "events.amazonaws.com" for p in permissions)
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -956,8 +964,9 @@ def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
         res for template in templates.values() for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    # beta: dq critical, dq warning, freshness, lambda, dms; gamma: lambda; prod: freshness
-    assert len(alarms) == 7
+    # beta: dq critical, dq warning, freshness, lambda, dms, 3 job DPU alarms; gamma: lambda;
+    # prod: freshness
+    assert len(alarms) == 10
     assert len(alarms) <= 10
     dashboards = sum(
         res["Type"] == "AWS::CloudWatch::Dashboard"
@@ -1293,3 +1302,72 @@ def test_the_state_machine_can_start_the_maintenance_job(templates):
     # one statement covers every job of the stage by prefix
     text = json.dumps(templates["edp-beta-orchestration"])
     assert "job/edp-beta-*" in text
+
+
+# ---------- P5 job cost alarms ----------
+JOB_ALARMS = {
+    "edp-beta-medium-job-bronze-load-dpu": ("edp-beta-bronze-load", 1000),
+    "edp-beta-medium-job-silver-load-dpu": ("edp-beta-silver-load", 1200),
+    "edp-beta-medium-job-maintenance-dpu": ("edp-beta-maintenance", 1800),
+}
+
+
+def alarms_named(templates, stage_name):
+    found = resources(templates, f"edp-{stage_name}-orchestration", "AWS::CloudWatch::Alarm")
+    return {r["Properties"]["AlarmName"]: r["Properties"] for r in found.values()}
+
+
+def test_three_job_alarms_in_beta_and_none_elsewhere(templates):
+    beta = alarms_named(templates, "beta")
+    job_alarms = {k: v for k, v in beta.items() if "-medium-job-" in k}
+    assert sorted(job_alarms) == sorted(JOB_ALARMS)  # at most 3 new alarms
+    for stage in ("gamma", "prod"):
+        assert not [k for k in alarms_named(templates, stage) if "-job-" in k]
+        assert f"edp-{stage}-job-metrics" not in json.dumps(templates[f"edp-{stage}-orchestration"])
+
+
+def test_each_job_alarm_watches_one_jobs_dpu_seconds_and_tells_medium(templates):
+    beta = alarms_named(templates, "beta")
+    topic_id, _ = named(templates, "edp-beta-orchestration", "AWS::SNS::Topic", "TopicName",
+                        "edp-beta-alerts")
+    for name, (job, limit) in JOB_ALARMS.items():
+        alarm = beta[name]
+        assert alarm["AlarmDescription"].startswith("[MEDIUM] ")
+        assert job in alarm["AlarmDescription"]
+        assert (alarm["Namespace"], alarm["MetricName"]) == ("EDP/Jobs", "JobDpuSeconds")
+        assert alarm["Dimensions"] == [{"Name": "JobName", "Value": job}]  # no math, one metric
+        assert alarm["Statistic"] == "Maximum" and alarm["Period"] == 3600
+        assert (alarm["Threshold"], alarm["ComparisonOperator"]) == (
+            limit, "GreaterThanThreshold")
+        assert alarm["TreatMissingData"] == "notBreaching"
+        assert alarm["AlarmActions"] == [{"Ref": topic_id}]
+
+
+def test_the_limits_are_well_above_the_normal_runs_of_the_baseline():
+    # DPU-seconds of the normal runs (docs/numbers/p5-baseline.md): Bronze up to 295 (one 483),
+    # Silver up to 390. "Well above": at least 2x the worst normal run.
+    assert 1000 >= 2 * 483 and 1200 >= 2 * 390
+
+
+def test_the_job_succeeded_rule_sends_only_the_tracked_jobs_to_the_metrics_lambda(templates):
+    stack = "edp-beta-orchestration"
+    rule = rule_named(templates, BETA, "job-succeeded")
+    jobs = rule["EventPattern"]["detail"]["jobName"]
+    assert sorted(jobs) == sorted(job for job, _ in JOB_ALARMS.values())  # exact names
+    assert not [j for j in jobs if "perf" in j]  # perf jobs never reach it
+    assert rule["EventPattern"]["detail"]["state"] == ["SUCCEEDED"]
+    fn_id, fn = named(templates, stack, "AWS::Lambda::Function", "FunctionName",
+                      "edp-beta-job-metrics")
+    assert rule["Targets"][0]["Arn"] == {"Fn::GetAtt": [fn_id, "Arn"]}
+    assert fn["Properties"]["Environment"]["Variables"]["TRACKED_JOBS"] == ",".join(jobs)
+
+
+def test_the_job_metrics_role_reads_only_the_tracked_runs_and_writes_one_namespace(templates):
+    role = named(templates, "edp-beta-orchestration", "AWS::IAM::Role", "RoleName",
+                 "edp-beta-job-metrics-role")[1]
+    (policy,) = role["Properties"]["Policies"]
+    glue, put = policy["PolicyDocument"]["Statement"]
+    assert glue["Action"] == "glue:GetJobRun"
+    assert sorted(glue["Resource"]) == sorted(
+        f"arn:aws:glue:us-east-1:{ACCOUNT}:job/{job}" for job, _ in JOB_ALARMS.values())
+    assert put == JOBS_METRIC_STATEMENT
