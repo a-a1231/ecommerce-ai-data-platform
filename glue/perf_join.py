@@ -14,7 +14,7 @@ includes a write. The other variants (docs/numbers/p5-tuning.md) change one thin
                off / on; the result replaces edp_<stage>_perf.daily_orders_last30. Spark infers
                the date range from the filter on the date table and applies it to orders
                statically, so DPP has nothing left to do (see docs/numbers/p5-tuning.md)
-  dpp_flag_off/on  the same, but the date table is filtered on a flag column (in_window), which
+  dpp_flag_off/on  the same, but the date table is filtered on a flag column (window_flag), which
                Spark cannot turn into a range on orders: the classic DPP case
 
 Every run prints the plan (df.explain) to the job log.
@@ -51,20 +51,22 @@ WHERE d.calendar_date BETWEEN date '{start}' AND date '{end}'
   AND NOT o.is_test
 GROUP BY d.calendar_date
 """
-# The filter is on the flag only: no date range for Spark to copy onto orders.
+# The filter is on the flag only: no date range for Spark to copy onto orders. The flag is an int
+# compared with =: Spark skips dynamic pruning for a bare boolean filter (it does not count it as
+# selective), which the first flag-on run showed (docs/numbers/p5-tuning.md).
 LAST30_FLAG_SQL = """
 SELECT d.calendar_date AS order_date,
        count(*) AS orders,
        CAST(sum(o.total_amount) AS decimal(18, 2)) AS revenue_amount
 FROM {perf}.orders AS o
 JOIN {perf}.dim_date AS d ON date(o.order_ts) = d.calendar_date
-WHERE d.in_window
+WHERE d.window_flag = 1
   AND NOT o.is_test
 GROUP BY d.calendar_date
 """
 DIM_DATE_SQL = """
 SELECT calendar_date,
-       calendar_date BETWEEN date '{start}' AND date '{end}' AS in_window
+       CAST(calendar_date BETWEEN date '{start}' AND date '{end}' AS int) AS window_flag
 FROM (SELECT explode(sequence(date '2021-01-01', date '2026-12-31', interval 1 day))
              AS calendar_date)
 """
