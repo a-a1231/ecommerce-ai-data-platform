@@ -160,3 +160,82 @@ def test_compaction_reports_files_before_and_after_then_expires_snapshots(capsys
     calls = [c.args[0] for c in spark.sql.call_args_list]
     assert any("expire_snapshots" in c for c in calls)  # last step
     assert "compaction result" in capsys.readouterr().out
+
+
+# ---------- one-time repartition: partition evolution, then a full rewrite ----------
+def test_only_the_perf_copy_has_an_evolve_step_and_it_is_days_to_months():
+    entries = {t["table"]: t for t in beta()["tables"]}
+    assert entries["edp_beta_perf.orders"]["evolve"] == {
+        "from": "days(order_ts)", "to": "months(order_ts)"}
+    assert "evolve" not in entries["edp_beta_silver.orders"]  # Silver stays daily-partitioned
+    change = entries["edp_beta_perf.orders"]["evolve"]
+    assert im.evolve_sql("glue.edp_beta_perf.orders", change) == (
+        "ALTER TABLE glue.edp_beta_perf.orders REPLACE PARTITION FIELD days(order_ts) "
+        "WITH months(order_ts)")
+
+
+def test_extra_rewrite_options_are_added_after_the_standard_ones():
+    cfg = beta()
+    entry = im.select_tables(cfg, ["edp_beta_perf.orders"])[0]
+    sql = im.rewrite_sql("glue.edp_beta_perf.orders", entry, cfg, full=True,
+                         options={"rewrite-all": "true", "output-spec-id": "1"})
+    assert "'rewrite-all', 'true', 'output-spec-id', '1')" in sql
+    assert "'target-file-size-bytes', '134217728'" in sql and "where" not in sql
+
+
+def test_evolve_needs_exactly_one_named_table():
+    assert im.parse_args(["--evolve", "true", "--only", "edp_beta_perf.orders"]).evolve is True
+    for argv in (["--evolve", "true"], ["--evolve", "true", "--only", "a.b,c.d"]):
+        with pytest.raises(ValueError, match="exactly one table"):
+            im.parse_args(argv)
+    assert im.parse_args([]).evolve is False
+
+
+def test_evolve_changes_the_partitioning_then_rewrites_everything_into_the_new_spec(capsys):
+    calls = []
+
+    def sql(text):
+        calls.append(text)
+        result = MagicMock()
+        if ".files" in text:
+            result.collect.return_value = [{"files": 1816 if len(calls) < 3 else 14,
+                                            "bytes": 457_000_000}]
+        elif ".partitions" in text:
+            result.collect.return_value = [(1816 if len(calls) < 3 else 14,)]
+        elif "rewrite_data_files" in text:
+            result.collect.return_value = [
+                MagicMock(asDict=lambda: {"rewritten_data_files_count": 1816})]
+        else:
+            result.collect.return_value = [("2026-12-06 00:00:00",)]
+        return result
+
+    spark = MagicMock()
+    spark.sql.side_effect = sql
+    java = spark._jvm.org.apache.iceberg.spark.Spark3Util
+    java.loadIcebergTable.return_value.spec.return_value.specId.return_value = 1
+    cfg = beta()
+    entry = im.select_tables(cfg, ["edp_beta_perf.orders"])[0]
+    out = im.compact_table(spark, "glue", entry, cfg, evolve=True)
+    alter = next(i for i, c in enumerate(calls) if c.startswith("ALTER TABLE"))
+    rewrite = next(i for i, c in enumerate(calls) if "rewrite_data_files" in c)
+    assert alter < rewrite  # evolve first, rewrite after
+    assert "'rewrite-all', 'true', 'output-spec-id', '1'" in calls[rewrite]
+    assert "where" not in calls[rewrite]  # the whole table
+    assert out["evolved"] is True and out["full"] is True
+    assert out["before"]["files"] == 1816 and out["after"]["files"] == 14
+
+
+def test_evolve_without_an_entry_for_it_is_refused():
+    cfg = beta()
+    with pytest.raises(ValueError, match="no 'evolve'"):
+        im.compact_table(MagicMock(), "glue", im.select_tables(cfg)[0], cfg, evolve=True)
+
+
+def test_a_table_that_is_already_evolved_is_not_an_error():
+    spark = MagicMock()
+    spark.sql.side_effect = RuntimeError("Cannot find partition field days(order_ts)")
+    assert im.evolve_partitioning(spark, "glue.t.t", {"from": "days(order_ts)",
+                                                       "to": "months(order_ts)"}) is False
+    spark.sql.side_effect = RuntimeError("AccessDenied")
+    with pytest.raises(RuntimeError):
+        im.evolve_partitioning(spark, "glue.t.t", {"from": "a", "to": "b"})

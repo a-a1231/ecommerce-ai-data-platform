@@ -11,6 +11,11 @@ config/maintenance/tables.json (uploaded next to the scripts). A file group need
 different partitions are never merged.
 Then expire_snapshots on the same tables.
 
+One-time repartition (--evolve true, only for a table whose config entry has "evolve", today the
+perf copy of orders): Iceberg partition evolution (days(order_ts) -> months(order_ts), a metadata
+change) and then a full rewrite of every file into the new layout. Over-partitioning is the problem
+compaction cannot fix, because files of different partitions are never merged.
+
 expire_snapshots runs Iceberg's own procedure on the table the job just wrote: it only deletes
 snapshots older than 7 days (always keeping the last 5) and the files only they used. It runs in the
 job's own Spark session, so it costs nothing extra (no Glue table optimizers, which are billed per
@@ -107,9 +112,11 @@ def recent_start(days: int, now: datetime | None = None) -> str:
 
 
 def rewrite_sql(table: str, entry: dict, cfg: dict, *, full: bool = False,
-                recent_days: int | None = None, now: datetime | None = None) -> str:
+                recent_days: int | None = None, now: datetime | None = None,
+                options: dict | None = None) -> str:
     """table is catalog.database.table. A recent run adds a `where` on the date column; a full
-    run, or a table without a date column, rewrites every partition."""
+    run, or a table without a date column, rewrites every partition. `options` are more
+    rewrite_data_files options (strings), e.g. rewrite-all and output-spec-id."""
     catalog, _, name = table.partition(".")
     target = int(cfg["target_file_mb"]) * 1024 * 1024
     args = [
@@ -121,12 +128,13 @@ def rewrite_sql(table: str, entry: dict, cfg: dict, *, full: bool = False,
     if not full and column:
         start = recent_start(recent_days or cfg["recent_days"], now)
         args.append(f"where => '{column} >= TIMESTAMP \"{start}\"'")
-    args.append(
-        "options => map("
-        f"'target-file-size-bytes', '{target}', "
-        f"'min-input-files', '{int(cfg['min_input_files'])}', "
-        "'partial-progress.enabled', 'true')"
-    )
+    pairs = {
+        "target-file-size-bytes": str(target),
+        "min-input-files": str(int(cfg["min_input_files"])),
+        "partial-progress.enabled": "true",
+        **(options or {}),
+    }
+    args.append("options => map(" + ", ".join(f"'{k}', '{v}'" for k, v in pairs.items()) + ")")
     return f"CALL {catalog}.system.rewrite_data_files({', '.join(args)})"
 
 
@@ -138,21 +146,70 @@ def file_stats_sql(table: str) -> str:
 def file_stats(spark, table: str) -> dict:
     row = spark.sql(file_stats_sql(table)).collect()[0]
     files, size = int(row["files"]), int(row["bytes"])
-    return {"files": files, "avg_mb": round(size / files / 1024 / 1024, 3) if files else 0.0,
-            "total_mb": round(size / 1024 / 1024, 1)}
+    stats = {"files": files, "avg_mb": round(size / files / 1024 / 1024, 3) if files else 0.0,
+             "total_mb": round(size / 1024 / 1024, 1)}
+    try:
+        count = spark.sql(f"SELECT count(*) FROM {table}.partitions").collect()[0][0]
+        stats["partitions"] = int(count)
+    except Exception as err:  # noqa: BLE001 - a report line, never worth failing the run
+        print(f"partitions of {table} not counted: {type(err).__name__}")
+    return stats
 
 
-def compact_table(spark, catalog: str, entry: dict, cfg: dict, *, full=False, recent_days=None):
-    """Compact and expire one table; returns a dict with the file counts before and after."""
+def evolve_sql(table: str, change: dict) -> str:
+    """Partition evolution: replace one partition field with another (metadata only)."""
+    return (f"ALTER TABLE {table} REPLACE PARTITION FIELD {change['from']} "
+            f"WITH {change['to']}")
+
+
+def evolve_partitioning(spark, table: str, change: dict) -> bool:
+    """Run the evolution; False if the table no longer has the old field (already evolved)."""
+    try:
+        spark.sql(evolve_sql(table, change))
+    except Exception as err:  # noqa: BLE001
+        if "Cannot find partition field" in str(err) or "not found" in str(err).lower():
+            print(f"{table}: no {change['from']} partition field, already evolved?")
+            return False
+        raise
+    print(f"{table}: partitioning {change['from']} -> {change['to']}")
+    return True
+
+
+def current_spec_id(spark, table: str) -> int | None:
+    """The table's current partition spec id (rewrite writes with it), via Iceberg's Java API."""
+    try:
+        jtable = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+            spark._jsparkSession, table)
+        return int(jtable.spec().specId())
+    except Exception as err:  # noqa: BLE001
+        print(f"spec id of {table} not read: {type(err).__name__}: {err}")
+        return None
+
+
+def compact_table(spark, catalog: str, entry: dict, cfg: dict, *, full=False, recent_days=None,
+                  evolve=False):
+    """Compact and expire one table; returns a dict with the file counts before and after.
+    evolve=True (needs the entry's "evolve"): change the partitioning first, then rewrite every
+    file (a full run, `rewrite-all`, into the table's current partition spec)."""
     table = f"{catalog}.{entry['table']}"
     before = file_stats(spark, table)
-    sql = rewrite_sql(table, entry, cfg, full=full, recent_days=recent_days)
+    options = None
+    if evolve:
+        if "evolve" not in entry:
+            raise ValueError(f"{entry['table']} has no 'evolve' in the maintenance config")
+        evolve_partitioning(spark, table, entry["evolve"])
+        full = True
+        options = {"rewrite-all": "true"}
+        spec_id = current_spec_id(spark, table)
+        if spec_id is not None:
+            options["output-spec-id"] = str(spec_id)
+    sql = rewrite_sql(table, entry, cfg, full=full, recent_days=recent_days, options=options)
     print(f"compact {table}: {sql}")
     row = spark.sql(sql).collect()[0].asDict()
     after = file_stats(spark, table)
     expire_snapshots(spark, table, days=int(cfg["keep_days"]))
-    summary = {"table": table, "full": bool(full), "rewritten": row, "before": before,
-               "after": after}
+    summary = {"table": table, "full": bool(full), "evolved": bool(evolve), "rewritten": row,
+               "before": before, "after": after}
     print("compaction result " + json.dumps(summary, default=str))
     return summary
 
@@ -163,16 +220,21 @@ def parse_args(argv):
     parser.add_argument("--silver_bucket", default=None)
     parser.add_argument("--config", default=None, help="s3://... or a local path")
     parser.add_argument("--full", default="false", choices=["true", "false"])
+    parser.add_argument("--evolve", default="false", choices=["true", "false"],
+                        help="one-time: change the partitioning, then rewrite everything")
     parser.add_argument("--recent_days", type=int, default=None)
     parser.add_argument("--only", default="", help="comma-separated tables from the config")
     args, _ = parser.parse_known_args(argv)  # Glue adds its own arguments
     args.full = args.full == "true"
+    args.evolve = args.evolve == "true"
     args.silver_bucket = args.silver_bucket or f"edp-{args.stage}-silver-{ACCOUNT}"
     args.config = args.config or (
         f"s3://{args.silver_bucket}/_jobs/config/maintenance/tables.json")
     args.only = [t.strip() for t in args.only.split(",") if t.strip()]
     if args.recent_days is not None and args.recent_days < 1:
         raise ValueError("--recent_days must be at least 1")
+    if args.evolve and len(args.only) != 1:
+        raise ValueError("--evolve needs exactly one table in --only")
     return args
 
 
@@ -213,7 +275,7 @@ def main(argv=None):
         for entry in tables:
             try:
                 compact_table(spark, "glue", entry, cfg, full=args.full,
-                              recent_days=args.recent_days)
+                              recent_days=args.recent_days, evolve=args.evolve)
             except Exception as err:  # noqa: BLE001 - go on with the other tables, fail at the end
                 print(f"ERROR compact {entry['table']}: {type(err).__name__}: {err}")
                 failed.append(entry["table"])

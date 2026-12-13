@@ -15,7 +15,8 @@
       "date_column": "order_ts",
       "sort_order": "days(order_ts) ASC NULLS LAST, customer_id ASC NULLS LAST",
       "daily": false,
-      "stages": ["beta"]
+      "stages": ["beta"],
+      "evolve": {"from": "days(order_ts)", "to": "months(order_ts)"}
     }
   ]
 }
