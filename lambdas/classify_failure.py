@@ -162,6 +162,12 @@ def is_managed(job_name: str, run_id: str, client=None) -> bool:
     return MANAGED_ARG in (run.get("Arguments") or {})
 
 
+def is_perf_job(job_name: str) -> bool:
+    """edp-<stage>-perf-*: the perf copy's jobs. They fail while we tune and must never page."""
+    parts = job_name.split("-", 2)
+    return len(parts) == 3 and parts[0] == "edp" and parts[2].startswith("perf-")
+
+
 def glue_event_message(detail: dict) -> tuple[str, str]:
     text = (f"[HIGH] Glue job {detail.get('jobName')} {detail.get('state')} "
             f"(run {detail.get('jobRunId')}): {detail.get('message')}")
@@ -170,8 +176,11 @@ def glue_event_message(detail: dict) -> tuple[str, str]:
 
 def handle_glue_event(event: dict, glue=None, sns=None) -> dict:
     """Publish the [HIGH] message for a failed Glue run that is not the state machine's.
+    Runs of edp-<stage>-perf-* jobs are ignored, whatever happened.
     If we cannot tell whose it is, publish: a duplicate beats a missed alert."""
     detail = event.get("detail", {})
+    if is_perf_job(str(detail.get("jobName", ""))):
+        return {"published": False, "reason": "perf jobs never alert"}
     try:
         if is_managed(detail["jobName"], detail["jobRunId"], glue):
             return {"published": False, "reason": "the state machine alerts for this run"}

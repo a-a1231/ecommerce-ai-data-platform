@@ -35,6 +35,8 @@ class Stage:
     # DMS is made by hand: (replication instance id, task id) pairs the CDC latency alarm watches.
     # The names are the convention edp-<stage>-dms and edp-<stage>-dms-<source>.
     dms_tasks: tuple[tuple[str, str], ...] = ()
+    # The perf copy (docs/numbers/p5-baseline.md): two one-off Glue jobs and their role. Beta only.
+    perf: bool = False
 
     @property
     def dq_metrics(self) -> str:
@@ -76,6 +78,10 @@ class Stage:
         return self.resource("silver-load")
 
     @property
+    def perf_database(self) -> str:
+        return f"edp_{self.name}_perf"  # beta only; made by the perf-build job
+
+    @property
     def gold_bucket(self) -> str:
         return f"edp-{self.name}-gold-{self.account}"
 
@@ -98,6 +104,7 @@ def _stream(table: str, label: str) -> tuple[str, str]:
 
 BETA = Stage(
     "beta",
+    perf=True,
     alarms=True,
     silver_nightly=True,
     dms_tasks=(

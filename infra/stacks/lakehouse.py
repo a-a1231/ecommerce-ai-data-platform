@@ -15,10 +15,12 @@ from stacks.common import (
     put_dq_metric_statement,
     retain,
     tag_component,
+    tag_workload,
 )
 from stages import REPO_ROOT, Stage
 
 SCRIPT_PREFIX = "_jobs/glue/"
+SPARK_LOGS_PREFIX = "_spark-logs/"  # Spark UI event logs, one folder per job
 CONFIG_PREFIX = "_jobs/config/sources/"
 SILVER_CONFIG_PREFIX = "_jobs/config/silver/"
 DQ_CONFIG_PREFIX = "_jobs/config/dq/"
@@ -122,6 +124,10 @@ class LakehouseStack(Stack):
                 "--stage": stage.name,
                 "--dq_metrics": stage.dq_metrics,
                 "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.bronze_bucket}/{SPARK_LOGS_PREFIX}{stage.glue_job}/"
+                ),
                 "--extra-py-files": ",".join(
                     f"s3://{stage.bronze_bucket}/{SCRIPT_PREFIX}{module}"
                     for module in ("bronze_dq.py", "dq_alerts.py", "iceberg_maintenance.py")
@@ -129,6 +135,7 @@ class LakehouseStack(Stack):
             },
         )
         tag_component(job, "bronze")
+        tag_workload(job, "bronze")
 
         retain(database, role, job)
 
@@ -349,6 +356,10 @@ class LakehouseStack(Stack):
                 "--stage": stage.name,
                 "--dq_metrics": stage.dq_metrics,
                 "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.silver_job}/"
+                ),
                 "--extra-py-files": ",".join(
                     f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}{module}"
                     for module in ("silver_dq.py", "dq_alerts.py", "iceberg_maintenance.py")
@@ -363,8 +374,11 @@ class LakehouseStack(Stack):
             },
         )
         tag_component(job, "silver")
+        tag_workload(job, "silver")
 
         retain(database, role, job)
+        if stage.perf:
+            self._perf(stage, silver)
 
         s3deploy.BucketDeployment(
             self,
@@ -408,3 +422,106 @@ class LakehouseStack(Stack):
                 prune=False,
                 retain_on_delete=True,
             )
+
+    def _perf(self, stage: Stage, silver) -> None:
+        """Perf copy (beta only): two one-off jobs, run by hand, and the role they share. The
+        tables live in the Silver bucket under _perf/; the job creates the database."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        silver_db, perf_db = stage.silver_database, stage.perf_database
+        bucket = f"arn:aws:s3:::{stage.silver_bucket}"
+        role = iam.Role(
+            self,
+            "PerfRole",
+            role_name=stage.resource("perf-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("perf-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # Silver tables (read), the scripts, the perf files
+                            actions=["s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+                                     "s3:ListBucket"],
+                            resources=[bucket, f"{bucket}/*"],
+                        ),
+                        iam.PolicyStatement(  # read Silver tables
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{silver_db}",
+                                f"{glue_arn}:table/{silver_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # make and replace the perf tables
+                            actions=["glue:GetDatabase", "glue:CreateDatabase", "glue:GetTable",
+                                     "glue:GetTables", "glue:GetPartitions", "glue:CreateTable",
+                                     "glue:UpdateTable", "glue:DeleteTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{perf_db}",
+                                f"{glue_arn}:table/{perf_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "perf")
+
+        scripts = f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}"
+        jobs = []
+        for id_, name, script in (
+            ("PerfBuild", stage.resource("perf-build"), "perf_build.py"),
+            ("PerfJoin", stage.resource("perf-join"), "perf_join.py"),
+        ):
+            job = glue.CfnJob(
+                self,
+                id_,
+                name=name,
+                role=role.role_arn,
+                glue_version="5.0",
+                command=glue.CfnJob.JobCommandProperty(
+                    name="glueetl", python_version="3", script_location=f"{scripts}{script}"
+                ),
+                worker_type="G.1X",
+                number_of_workers=2,  # as the other jobs: the baseline is measured on these
+                timeout=240,
+                max_retries=0,
+                execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+                default_arguments={
+                    "--datalake-formats": "iceberg",
+                    "--stage": stage.name,
+                    "--silver_bucket": stage.silver_bucket,
+                    "--enable-spark-ui": "true",
+                    "--spark-event-logs-path": (
+                        f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{name}/"
+                    ),
+                    "--extra-py-files": f"{scripts}perf_build.py",
+                },
+            )
+            tag_component(job, "perf")
+            tag_workload(job, "perf")
+            jobs.append(job)
+        retain(role, *jobs)
+
+        s3deploy.BucketDeployment(
+            self,
+            "PerfGlueScripts",
+            sources=[
+                s3deploy.Source.asset(
+                    str(REPO_ROOT / "glue"),
+                    exclude=["*", "!perf_build.py", "!perf_join.py"],
+                )
+            ],
+            destination_bucket=silver,
+            destination_key_prefix=SCRIPT_PREFIX,
+            prune=False,
+            retain_on_delete=True,
+        )

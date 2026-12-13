@@ -150,7 +150,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp_{n}_gold_green",  # point at the other
     }
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
-    assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"}
+    perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
+    assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -163,7 +164,7 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-ddb-stream-lambda-role",
         f"edp-{n}-glue-role",
         f"edp-{n}-silver-role",
-    }
+    } | ({f"edp-{n}-perf-role"} if stage.perf else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -259,7 +260,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         for name, res in resources(templates, lake, "AWS::IAM::Role").items()
         if "RoleName" in res["Properties"]
     }
-    assert len(ours) == 2  # the Bronze role and the Silver role
+    assert len(ours) == 2 + stage.perf  # the Bronze role, the Silver role, beta's perf role
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -359,6 +360,10 @@ def test_beta_glue_job_matches_the_live_job(templates):
         "--stage": "beta",  # new: the live job gets it at the first deploy
         "--dq_metrics": "true",
         "--enable-continuous-cloudwatch-log": "true",
+        "--enable-spark-ui": "true",
+        "--spark-event-logs-path": (
+            "s3://edp-beta-bronze-496744632397/_spark-logs/edp-beta-bronze-load/"
+        ),
         "--extra-py-files": (
             "s3://edp-beta-bronze-496744632397/_jobs/glue/bronze_dq.py,"
             "s3://edp-beta-bronze-496744632397/_jobs/glue/dq_alerts.py,"
@@ -516,6 +521,8 @@ def test_silver_job_matches_the_brief(templates, stage):
         "--stage": n,
         "--dq_metrics": "true" if n == "beta" else "false",
         "--enable-continuous-cloudwatch-log": "true",
+        "--enable-spark-ui": "true",
+        "--spark-event-logs-path": f"s3://edp-{n}-silver-{ACCOUNT}/_spark-logs/edp-{n}-silver-load/",
         "--extra-py-files": (
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/silver_dq.py,"
             f"s3://edp-{n}-silver-{ACCOUNT}/_jobs/glue/dq_alerts.py,"
@@ -661,6 +668,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     ).values()
     props = [d["Properties"] for d in deployments]
     prefixes = sorted(p["DestinationBucketKeyPrefix"] for p in props)
+    perf_scripts = ["_jobs/glue/"] if stage.perf else []  # the perf scripts, beta only
     assert prefixes == [
         "_jobs/config/dq/",
         "_jobs/config/silver/",  # for the Silver job
@@ -668,6 +676,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
         "_jobs/config/sources/",
         "_jobs/glue/",  # the Bronze script and bronze_dq.py
         "_jobs/glue/",  # the Silver script and silver_dq.py
+        *perf_scripts,
         "_jobs/jars/",  # Deequ for the Silver job
         "_jobs/python/",  # the pydeequ wheel
     ]
@@ -686,7 +695,9 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
         )
 
     to_silver, to_bronze = into(silver_id), into(bronze_id)
-    assert to_silver == ["_jobs/config/silver/", "_jobs/glue/", "_jobs/jars/", "_jobs/python/"]
+    assert to_silver == [
+        "_jobs/config/silver/", "_jobs/glue/", *perf_scripts, "_jobs/jars/", "_jobs/python/"
+    ]
     assert to_bronze == [
         "_jobs/config/dq/",
         "_jobs/config/silver/",
@@ -1186,3 +1197,52 @@ def test_every_dbt_model_and_source_has_an_owner():
                 assert lines[i + 1].strip() == "meta:", f"{name}: {line.strip()}"
                 assert lines[i + 2].strip() == "owner: data-eng", f"{name}: {line.strip()}"
         assert found
+
+
+# ---------- P5: cost tags, Spark UI, perf copy ----------
+def test_workload_tag_on_every_glue_job_and_state_machine(templates):
+    expected = {
+        "bronze-load": "bronze",
+        "silver-load": "silver",
+        "perf-build": "perf",
+        "perf-join": "perf",
+    }
+    for stage in STAGES:
+        found = {}
+        for res in resources(templates, f"edp-{stage.name}-lakehouse", "AWS::Glue::Job").values():
+            name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
+            found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
+        assert found == {k: v for k, v in expected.items() if stage.perf or "perf" not in k}
+        orch = f"edp-{stage.name}-orchestration"
+        for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
+            tags = as_dict(res["Properties"]["Tags"])
+            assert tags.get("workload") == "recovery", res["Properties"]["StateMachineName"]
+            assert tags.get("component") == "retry"
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_every_glue_job_writes_a_spark_ui_event_log_to_its_own_folder(templates, stage):
+    for res in resources(templates, f"edp-{stage.name}-lakehouse", "AWS::Glue::Job").values():
+        args = res["Properties"]["DefaultArguments"]
+        name = res["Properties"]["Name"]
+        assert args["--enable-spark-ui"] == "true", name
+        path = args["--spark-event-logs-path"]
+        assert path.startswith("s3://edp-") and path.endswith(f"/_spark-logs/{name}/"), name
+
+
+def test_perf_copy_is_beta_only_and_keeps_the_workers(templates):
+    for stage in (GAMMA, PROD):
+        text = json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+        assert "perf" not in text.replace("performance", "")
+    lake = "edp-beta-lakehouse"
+    _, bronze = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-bronze-load")
+    for name in ("edp-beta-perf-build", "edp-beta-perf-join"):
+        _, job = named(templates, lake, "AWS::Glue::Job", "Name", name)
+        props = job["Properties"]
+        for same in ("GlueVersion", "WorkerType", "NumberOfWorkers", "MaxRetries"):
+            assert props[same] == bronze["Properties"][same]
+        assert job["DeletionPolicy"] == "Retain"
+    # the role can write only the perf database and read Silver; it cannot touch Bronze or Gold
+    role = named(templates, lake, "AWS::IAM::Role", "RoleName", "edp-beta-perf-role")[1]
+    text = json.dumps(role["Properties"]["Policies"])
+    assert "edp_beta_perf" in text and "bronze" not in text and "gold" not in text
