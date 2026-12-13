@@ -147,6 +147,10 @@ def test_last_30_days_window_and_query(join):
         join.parse_args(["--window_end", "yesterday"])
 
 
+def sql_dim(join):
+    return join.dim_date_sql("2026-10-06")
+
+
 def test_flag_variants_filter_the_date_table_on_the_flag_only(join):
     for variant, dpp in (("dpp_flag_off", "false"), ("dpp_flag_on", "true")):
         settings, query = join.VARIANTS[variant]
@@ -154,6 +158,8 @@ def test_flag_variants_filter_the_date_table_on_the_flag_only(join):
         assert query == "last30_flag"
         assert join.parse_args(["--variant", variant]).variant == variant
     sql = join.last30_sql("beta", "2026-10-06", flag=True)
-    assert "WHERE d.in_window" in sql and "BETWEEN" not in sql  # no range for Spark to infer
+    assert "WHERE d.window_flag = 1" in sql and "BETWEEN" not in sql  # no range to infer
+    dim = sql_dim(join)
+    assert "CAST(calendar_date BETWEEN" in dim and "AS int) AS window_flag" in dim  # not boolean
     assert "BETWEEN date '2026-09-07' AND date '2026-10-06'" in join.dim_date_sql("2026-10-06")
     assert "BETWEEN" in join.last30_sql("beta")  # the date-range variants are unchanged
