@@ -1,6 +1,6 @@
 """OrchestrationStack: an SNS topic for alerts, and everything that publishes to it.
 
-HIGH (a person acts now): any Glue job edp-<stage>-* FAILED or TIMEOUT (an EventBridge rule, not
+HIGH (a person acts now): any Glue job edp-<stage>-* FAILED, TIMEOUT or STOPPED (an EventBridge rule, not
 an alarm: it also covers a script that dies before Spark starts); the critical data quality alarm;
 Silver orders not loaded for more than 26 h (the Silver job puts a metric on success; missing data
 counts as breaching, so a job that never runs alarms too).
@@ -58,13 +58,13 @@ class OrchestrationStack(Stack):
             self,
             "LoadFailed",
             rule_name=stage.resource("load-failed"),
-            description=f"[HIGH] any edp-{stage.name}-* Glue job failed or timed out",
+            description=f"[HIGH] any edp-{stage.name}-* Glue job failed, timed out or was stopped",
             event_pattern=events.EventPattern(
                 source=["aws.glue"],
                 detail_type=["Glue Job State Change"],
                 detail={
                     "jobName": events.Match.prefix(f"edp-{stage.name}-"),
-                    "state": ["FAILED", "TIMEOUT"],
+                    "state": ["FAILED", "TIMEOUT", "STOPPED"],
                 },
             ),
         )

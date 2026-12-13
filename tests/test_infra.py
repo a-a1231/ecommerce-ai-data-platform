@@ -721,7 +721,7 @@ def test_failure_rule_watches_every_stage_job_and_calls_the_classifier(templates
         "detail-type": ["Glue Job State Change"],
         "detail": {
             "jobName": [{"prefix": f"edp-{stage.name}-"}],  # any job of the stage, not a list
-            "state": ["FAILED", "TIMEOUT"],
+            "state": ["FAILED", "TIMEOUT", "STOPPED"],  # a stopped run is a load nobody reruns
         },
     }
     # The target is the classifier Lambda, which publishes [HIGH] unless the state machine owns

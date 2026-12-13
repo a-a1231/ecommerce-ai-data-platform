@@ -56,7 +56,7 @@ Everything goes to the stage's SNS topic `edp-<stage>-alerts`, tagged in the mes
 
 | Level | What | How |
 |---|---|---|
-| HIGH | any `edp-<stage>-*` Glue job FAILED or TIMEOUT | EventBridge rule `load-failed` (no alarm) |
+| HIGH | any `edp-<stage>-*` Glue job FAILED, TIMEOUT or STOPPED (a stopped run outside the state machine is a load nobody reruns) | EventBridge rule `load-failed` (no alarm) |
 | HIGH | critical DQ issue | alarm `edp-beta-dq-critical` (beta only) |
 | HIGH | Silver orders not loaded for 26 h | the Silver job puts `SilverLoadSuccess` (Stage, Table=orders) on a nightly success; alarm `high-silver-orders-stale`, missing data breaches |
 | MEDIUM | DynamoDB stream Lambda errors > 0 in 5 min | alarm `medium-ddb-stream-errors` |
