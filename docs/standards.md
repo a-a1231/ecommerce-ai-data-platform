@@ -24,7 +24,7 @@ Short rules for every table, file and resource in the platform. Examples are rea
 - Bronze: by ingestion day (`_ingested_at`). To build in Platform 5.
 
 ## S5 Files
-- Parquet files target about 128 MB, with regular compaction of small files. To build in Platform 5.
+- Parquet files target about 128 MB, with regular compaction of small files: the `edp-<stage>-maintenance` Glue job (`glue/iceberg_maintenance.py`, tables in `config/maintenance/tables.json`) rewrites the last 7 days of the listed tables, sorted, and the `iceberg_maintenance` Airflow DAG starts it daily (beta). Files of different partitions are never merged, so a table with one small file per partition stays as it is.
 
 ## S6 Retention
 - Landing: 30 days, as built (`config/s3/landing-lifecycle.json`).

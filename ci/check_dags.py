@@ -33,7 +33,8 @@ for dag_id in sorted(set(expected) - set(bag.dag_ids)):
     problems.append(f"no DAG {dag_id} (its config was skipped or failed to load)")
 SILVER_GOLD = "silver_gold"  # not built from a config file
 BACKFILL = "backfill_silver"  # nor this one
-for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL}):
+MAINTENANCE = "iceberg_maintenance"  # nor this one
+for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL, MAINTENANCE}):
     problems.append(f"DAG {dag_id} has no config file")
 
 stage = os.environ.get("EDP_STAGE", "beta")
@@ -171,8 +172,31 @@ def check_backfill(stage):
         problems.append("airflow/pools.json: the backfill pool must have 1 slot")
 
 
+def check_maintenance(stage):
+    """iceberg_maintenance: one daily task that starts the maintenance job through the machine."""
+    dag = bag.dags.get(MAINTENANCE)
+    if dag is None:
+        problems.append(f"no DAG {MAINTENANCE}")
+        return
+    if sorted(t.task_id for t in dag.tasks) != ["compact"]:
+        problems.append(f"{MAINTENANCE}: tasks are {sorted(t.task_id for t in dag.tasks)}")
+        return
+    (task,) = dag.tasks
+    problems.extend(glue_run_problems(f"{MAINTENANCE}/compact", task, f"edp-{stage}-maintenance"))
+    if (task.input or {}).get("arguments") != {"--stage": stage}:
+        got = (task.input or {}).get("arguments")
+        problems.append(f"{MAINTENANCE}/compact: arguments are {got!r}")
+    if task.pool != "glue_bronze":
+        problems.append(f"{MAINTENANCE}/compact: pool is {task.pool!r}, want glue_bronze")
+    if not task.on_failure_callback:
+        problems.append(f"{MAINTENANCE}/compact: needs a failure alert")
+    if dag.timetable.summary != "30 8 * * *" or dag.catchup or dag.max_active_runs != 1:
+        problems.append(f"{MAINTENANCE}: must be daily at 30 8 * * *, no catchup, one at a time")
+
+
 check_silver_gold(stage)
 check_backfill(stage)
+check_maintenance(stage)
 
 # Glue allows one run per job and still counts a finished run for a few seconds, so every Glue task
 # needs a few quick retries (see the comment on the tasks).
@@ -185,4 +209,4 @@ if problems:
     print("\n".join(f"FAIL: {p}" for p in problems))
     sys.exit(1)
 print(f"OK: {len(expected)} DAGs, one per config file: {', '.join(sorted(expected))}; "
-      f"plus {SILVER_GOLD} and {BACKFILL}")
+      f"plus {SILVER_GOLD}, {BACKFILL} and {MAINTENANCE}")

@@ -151,7 +151,8 @@ def test_names_carry_the_stage(templates, stage):
     }
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
-    assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs
+    maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
+    assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -164,7 +165,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-ddb-stream-lambda-role",
         f"edp-{n}-glue-role",
         f"edp-{n}-silver-role",
-    } | ({f"edp-{n}-perf-role"} if stage.perf else set())
+    } | ({f"edp-{n}-perf-role"} if stage.perf else set()) | (
+        {f"edp-{n}-maintenance-role"} if stage.maintenance else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -260,7 +262,8 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         for name, res in resources(templates, lake, "AWS::IAM::Role").items()
         if "RoleName" in res["Properties"]
     }
-    assert len(ours) == 2 + stage.perf  # the Bronze role, the Silver role, beta's perf role
+    # the Bronze role, the Silver role, and beta's perf and maintenance roles
+    assert len(ours) == 2 + stage.perf + stage.maintenance
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -669,8 +672,10 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     props = [d["Properties"] for d in deployments]
     prefixes = sorted(p["DestinationBucketKeyPrefix"] for p in props)
     perf_scripts = ["_jobs/glue/"] if stage.perf else []  # the perf scripts, beta only
+    maintenance_config = ["_jobs/config/maintenance/"] if stage.maintenance else []
     assert prefixes == [
         "_jobs/config/dq/",
+        *maintenance_config,
         "_jobs/config/silver/",  # for the Silver job
         "_jobs/config/silver/",  # the Bronze job's copy, for its column check
         "_jobs/config/sources/",
@@ -696,7 +701,8 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
 
     to_silver, to_bronze = into(silver_id), into(bronze_id)
     assert to_silver == [
-        "_jobs/config/silver/", "_jobs/glue/", *perf_scripts, "_jobs/jars/", "_jobs/python/"
+        *maintenance_config, "_jobs/config/silver/", "_jobs/glue/", *perf_scripts,
+        "_jobs/jars/", "_jobs/python/",
     ]
     assert to_bronze == [
         "_jobs/config/dq/",
@@ -1206,13 +1212,15 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "silver-load": "silver",
         "perf-build": "perf",
         "perf-join": "perf",
+        "maintenance": "maintenance",
     }
     for stage in STAGES:
         found = {}
         for res in resources(templates, f"edp-{stage.name}-lakehouse", "AWS::Glue::Job").values():
             name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
-        assert found == {k: v for k, v in expected.items() if stage.perf or "perf" not in k}
+        beta_only = {"perf-build", "perf-join", "maintenance"}
+        assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
             tags = as_dict(res["Properties"]["Tags"])
@@ -1246,3 +1254,42 @@ def test_perf_copy_is_beta_only_and_keeps_the_workers(templates):
     role = named(templates, lake, "AWS::IAM::Role", "RoleName", "edp-beta-perf-role")[1]
     text = json.dumps(role["Properties"]["Policies"])
     assert "edp_beta_perf" in text and "bronze" not in text and "gold" not in text
+
+
+# ---------- P5 compaction job ----------
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_only_beta_has_the_maintenance_job(templates, stage):
+    jobs = resources(templates, f"edp-{stage.name}-lakehouse", "AWS::Glue::Job").values()
+    names = {r["Properties"]["Name"] for r in jobs}
+    assert (f"edp-{stage.name}-maintenance" in names) is (stage.name == "beta")
+
+
+def test_maintenance_job_runs_the_shipped_script_with_the_config_and_keeps_the_workers(templates):
+    lake = "edp-beta-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-maintenance")
+    _, silver = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-silver-load")
+    props = job["Properties"]
+    assert props["Command"]["ScriptLocation"] == (
+        f"s3://{BETA.silver_bucket}/_jobs/glue/iceberg_maintenance.py")  # the one Silver ships
+    for same in ("GlueVersion", "WorkerType", "NumberOfWorkers", "MaxRetries"):
+        assert props[same] == silver["Properties"][same]
+    args = props["DefaultArguments"]
+    assert args["--config"] == f"s3://{BETA.silver_bucket}/_jobs/config/maintenance/tables.json"
+    assert args["--datalake-formats"] == "iceberg" and args["--enable-spark-ui"] == "true"
+    assert job["DeletionPolicy"] == "Retain"
+
+
+def test_maintenance_role_reaches_only_silver_and_perf(templates):
+    role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName",
+                 "edp-beta-maintenance-role")[1]
+    text = json.dumps(role["Properties"]["Policies"])
+    assert "edp_beta_silver" in text and "edp_beta_perf" in text
+    for other in ("bronze", "gold", "landing"):
+        assert other not in text
+    assert "glue:DeleteTable" not in text and "glue:CreateTable" not in text
+
+
+def test_the_state_machine_can_start_the_maintenance_job(templates):
+    # one statement covers every job of the stage by prefix
+    text = json.dumps(templates["edp-beta-orchestration"])
+    assert "job/edp-beta-*" in text

@@ -58,3 +58,105 @@ def test_both_jobs_call_it_as_their_last_step():
     assert silver.index("expire_snapshots") > silver.index("checked_merge(")
     assert 'iceberg_maintenance.expire_snapshots(spark, f"{DB}.{table}")' in bronze
     assert bronze.index("expire_snapshots(") > bronze.index("record_run(config, batch_id, now")
+
+
+# ---------- compaction (rewrite_data_files) ----------
+import json  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
+
+import pytest  # noqa: E402
+
+CONFIG_TEXT = (
+    Path(__file__).resolve().parent.parent / "config/maintenance/tables.json"
+).read_text()
+NOW = datetime(2026, 12, 13, 15, 30, tzinfo=UTC)
+
+
+def beta():
+    return im.parse_config(CONFIG_TEXT, "beta")
+
+
+def test_config_names_the_stage_and_keeps_the_agreed_limits():
+    cfg = beta()
+    assert (cfg["recent_days"], cfg["target_file_mb"], cfg["keep_days"]) == (7, 128, 7)
+    assert [t["table"] for t in cfg["tables"]] == ["edp_beta_silver.orders", "edp_beta_perf.orders"]
+    # the perf copy exists in beta only
+    assert [t["table"] for t in im.parse_config(CONFIG_TEXT, "gamma")["tables"]] == [
+        "edp_gamma_silver.orders"]
+    assert json.loads(CONFIG_TEXT)["keep_days"] == im.KEEP_DAYS  # docs/standards.md S6
+
+
+def test_the_daily_run_takes_only_the_tables_marked_daily_and_never_the_perf_copy():
+    cfg = beta()
+    assert [t["table"] for t in im.select_tables(cfg)] == ["edp_beta_silver.orders"]
+    assert [t["table"] for t in im.select_tables(cfg, ["edp_beta_perf.orders"])] == [
+        "edp_beta_perf.orders"]
+    with pytest.raises(ValueError, match="not in the maintenance config"):
+        im.select_tables(cfg, ["edp_beta_gold.fact_orders"])
+
+
+def test_recent_window_counts_today_as_one_day():
+    assert im.recent_start(7, NOW) == "2026-12-07 00:00:00"
+    assert im.recent_start(1, NOW) == "2026-12-13 00:00:00"
+
+
+def test_recent_rewrite_sorts_targets_128_mb_and_filters_the_last_7_days():
+    cfg = beta()
+    entry = im.select_tables(cfg)[0]
+    sql = im.rewrite_sql("glue.edp_beta_silver.orders", entry, cfg, now=NOW)
+    assert sql.startswith("CALL glue.system.rewrite_data_files(table => 'edp_beta_silver.orders'")
+    assert "strategy => 'sort'" in sql
+    assert "sort_order => 'days(order_ts) ASC NULLS LAST, customer_id ASC NULLS LAST'" in sql
+    assert """where => 'order_ts >= TIMESTAMP "2026-12-07 00:00:00"'""" in sql
+    assert "'target-file-size-bytes', '134217728'" in sql  # 128 MB
+    assert "'min-input-files', '2'" in sql
+
+
+def test_full_rewrite_has_no_where_and_recent_days_can_be_changed():
+    cfg = beta()
+    entry = im.select_tables(cfg)[0]
+    assert "where" not in im.rewrite_sql("glue.t.t", entry, cfg, full=True, now=NOW)
+    sql = im.rewrite_sql("glue.t.t", entry, cfg, recent_days=30, now=NOW)
+    assert "2026-11-14 00:00:00" in sql
+
+
+def test_a_table_without_a_date_column_is_always_rewritten_whole():
+    entry = {"table": "t.small", "sort_order": "id ASC NULLS LAST"}
+    assert "where" not in im.rewrite_sql("glue.t.small", entry, beta(), now=NOW)
+
+
+def test_arguments():
+    args = im.parse_args(["--stage", "beta", "--full", "true", "--only", "a.b, c.d", "--JOB_NAME",
+                          "x"])
+    assert args.full is True and args.only == ["a.b", "c.d"]
+    assert args.config == "s3://edp-beta-silver-496744632397/_jobs/config/maintenance/tables.json"
+    default = im.parse_args([])
+    assert default.full is False and default.only == [] and default.recent_days is None
+    with pytest.raises(ValueError):
+        im.parse_args(["--recent_days", "0"])
+
+
+def test_compaction_reports_files_before_and_after_then_expires_snapshots(capsys):
+    stats = [(1816, 457_000_000), (900, 457_000_000)]  # before, after
+
+    def sql(text):
+        result = MagicMock()
+        if ".files" in text:
+            files, size = stats.pop(0)
+            result.collect.return_value = [{"files": files, "bytes": size}]
+        elif "rewrite_data_files" in text:
+            result.collect.return_value = [MagicMock(asDict=lambda: {
+                "rewritten_data_files_count": 1816, "added_data_files_count": 900})]
+        else:
+            result.collect.return_value = [("2026-12-06 00:00:00",)]  # the expire cutoff
+        return result
+
+    spark = MagicMock()
+    spark.sql.side_effect = sql
+    cfg = beta()
+    out = im.compact_table(spark, "glue", im.select_tables(cfg)[0], cfg, full=True)
+    assert out["before"]["files"] == 1816 and out["after"]["files"] == 900
+    assert out["after"]["avg_mb"] > out["before"]["avg_mb"]
+    calls = [c.args[0] for c in spark.sql.call_args_list]
+    assert any("expire_snapshots" in c for c in calls)  # last step
+    assert "compaction result" in capsys.readouterr().out

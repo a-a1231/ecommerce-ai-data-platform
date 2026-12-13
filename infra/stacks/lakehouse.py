@@ -23,6 +23,7 @@ SCRIPT_PREFIX = "_jobs/glue/"
 SPARK_LOGS_PREFIX = "_spark-logs/"  # Spark UI event logs, one folder per job
 CONFIG_PREFIX = "_jobs/config/sources/"
 SILVER_CONFIG_PREFIX = "_jobs/config/silver/"
+MAINTENANCE_CONFIG_PREFIX = "_jobs/config/maintenance/"
 DQ_CONFIG_PREFIX = "_jobs/config/dq/"
 # Deequ for the Silver job: vendored files with their sha256 in vendor/SHA256SUMS.
 JAR_PREFIX = "_jobs/jars/"
@@ -379,6 +380,8 @@ class LakehouseStack(Stack):
         retain(database, role, job)
         if stage.perf:
             self._perf(stage, silver)
+        if stage.maintenance:
+            self._maintenance(stage, silver)
 
         s3deploy.BucketDeployment(
             self,
@@ -522,6 +525,91 @@ class LakehouseStack(Stack):
             ],
             destination_bucket=silver,
             destination_key_prefix=SCRIPT_PREFIX,
+            prune=False,
+            retain_on_delete=True,
+        )
+
+    def _maintenance(self, stage: Stage, silver) -> None:
+        """Compaction (beta only): one Glue job, started daily by Airflow through the retry state
+        machine. It can change the Silver and perf tables and nothing else; the script is the one
+        the Silver job already ships (iceberg_maintenance.py), the table list is a config file."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        bucket = f"arn:aws:s3:::{stage.silver_bucket}"
+        dbs = (stage.silver_database, stage.perf_database)
+        role = iam.Role(
+            self,
+            "MaintenanceRole",
+            role_name=stage.resource("maintenance-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("maintenance-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # table files, the script and the config
+                            actions=["s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+                                     "s3:ListBucket"],
+                            resources=[bucket, f"{bucket}/*"],
+                        ),
+                        iam.PolicyStatement(  # read and commit the tables
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions", "glue:UpdateTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                *[f"{glue_arn}:database/{db}" for db in dbs],
+                                *[f"{glue_arn}:table/{db}/*" for db in dbs],
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "maintenance")
+
+        job = glue.CfnJob(
+            self,
+            "Maintenance",
+            name=stage.maintenance_job,
+            role=role.role_arn,
+            glue_version="5.0",
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl",
+                python_version="3",
+                script_location=f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}iceberg_maintenance.py",
+            ),
+            worker_type="G.1X",
+            number_of_workers=2,
+            timeout=120,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--datalake-formats": "iceberg",
+                "--stage": stage.name,
+                "--silver_bucket": stage.silver_bucket,
+                "--config": f"s3://{stage.silver_bucket}/{MAINTENANCE_CONFIG_PREFIX}tables.json",
+                "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.maintenance_job}/"
+                ),
+            },
+        )
+        tag_component(job, "maintenance")
+        tag_workload(job, "maintenance")
+        retain(role, job)
+
+        s3deploy.BucketDeployment(
+            self,
+            "MaintenanceConfig",
+            sources=[s3deploy.Source.asset(str(REPO_ROOT / "config" / "maintenance"))],
+            destination_bucket=silver,
+            destination_key_prefix=MAINTENANCE_CONFIG_PREFIX,
             prune=False,
             retain_on_delete=True,
         )

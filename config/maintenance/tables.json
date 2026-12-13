@@ -1,0 +1,21 @@
+{
+  "recent_days": 7,
+  "target_file_mb": 128,
+  "min_input_files": 2,
+  "keep_days": 7,
+  "tables": [
+    {
+      "table": "edp_{stage}_silver.orders",
+      "date_column": "order_ts",
+      "sort_order": "days(order_ts) ASC NULLS LAST, customer_id ASC NULLS LAST",
+      "daily": true
+    },
+    {
+      "table": "edp_{stage}_perf.orders",
+      "date_column": "order_ts",
+      "sort_order": "days(order_ts) ASC NULLS LAST, customer_id ASC NULLS LAST",
+      "daily": false,
+      "stages": ["beta"]
+    }
+  ]
+}
