@@ -163,3 +163,62 @@ def test_flag_variants_filter_the_date_table_on_the_flag_only(join):
     assert "CAST(calendar_date BETWEEN" in dim and "AS int) AS window_flag" in dim  # not boolean
     assert "BETWEEN date '2026-09-07' AND date '2026-10-06'" in join.dim_date_sql("2026-10-06")
     assert "BETWEEN" in join.last30_sql("beta")  # the date-range variants are unchanged
+
+
+# ---------- P5 skew variants ----------
+SKEW_VARIANTS = ("skew_off", "skew_aqe", "skew_salt", "skew_broadcast")
+
+
+def test_skew_variants_all_start_from_200_shuffle_partitions(join):
+    for name in (*SKEW_VARIANTS, "skew_prep"):
+        assert join.parse_args(["--variant", name]).variant == name
+        assert join.VARIANTS[name][0]["spark.sql.shuffle.partitions"] == "200"
+
+
+def test_only_skew_aqe_turns_aqe_skew_handling_on(join):
+    key = "spark.sql.adaptive.skewJoin.enabled"
+    on = [n for n in SKEW_VARIANTS if join.VARIANTS[n][0].get(key) == "true"]
+    assert on == ["skew_aqe"]
+    assert join.VARIANTS["skew_off"][1] == "skew_join" == join.VARIANTS["skew_aqe"][1]
+    assert join.VARIANTS["skew_salt"][1] == "skew_salt"
+    assert join.VARIANTS["skew_broadcast"][1] == "skew_broadcast"
+
+
+def test_skew_sql_text(join):
+    assert "/*+ BROADCAST(p) */" in join.skew_sql("beta", "skew_broadcast")
+    assert "BROADCAST" not in join.skew_sql("beta", "skew_join")
+    salt = join.skew_sql("beta", "skew_salt")
+    assert "o.salt = p.salt" in salt and "sequence(0, 15)" in salt and "pmod(order_id, 16)" in salt
+    assert "glue.edp_beta_perf.orders" in join.profile_sql("beta")  # built from the perf orders
+
+
+def test_skew_queries_agree_on_local_spark(join, spark, tmp_path):
+    """Plain, salted and broadcast joins give the same answer, and the busy customer is one key."""
+    from datetime import datetime
+
+    ts = datetime(2026, 10, 1)
+    rows = [(i, f"C{i % 7}", ts, float(i), False, 1.0) for i in range(1, 400)]
+    rows += [(1000 + i, join.HOT_KEY, ts, 2.0, False, 1.0) for i in range(300)]  # the busy one
+    rows += [(5000, "C1", ts, 99.0, True, 1.0)]  # a test order: left out
+    spark.sql("DROP DATABASE IF EXISTS skewtest CASCADE")
+    spark.sql(f"CREATE DATABASE skewtest LOCATION '{tmp_path}'")  # not the repo's spark-warehouse
+    spark.createDataFrame(
+        rows, "order_id bigint, customer_id string, order_ts timestamp, total_amount double, "
+              "is_test boolean, x double"
+    ).write.mode("overwrite").saveAsTable("skewtest.orders")
+    spark.sql(join.PROFILE_SQL.format(perf="skewtest")).write.mode("overwrite").saveAsTable(
+        "skewtest.customer_profile")
+    profile = spark.table("skewtest.customer_profile")
+    assert profile.where(f"customer_key = '{join.HOT_KEY}'").count() == 1  # one hot key
+    assert profile.where("segment = 'hot'").count() == 1
+
+    def run(query):
+        sql = join.SKEW_SQL[query].format(perf="skewtest")
+        return sorted(tuple(r) for r in spark.sql(sql).collect())
+
+    plain = run("skew_join")
+    assert run("skew_salt") == plain
+    assert run("skew_broadcast") == plain
+    assert sum(r[1] for r in plain) == 399 + 300  # every non-test order found its profile
+    assert dict((r[0], r[1]) for r in plain)["hot"] == 300
+    spark.sql("DROP DATABASE skewtest CASCADE")

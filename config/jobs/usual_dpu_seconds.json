@@ -1,0 +1,8 @@
+{
+  "ratio_limit": 2.0,
+  "usual_dpu_seconds": {
+    "bronze-load": 200,
+    "silver-load": 310,
+    "maintenance": 400
+  }
+}

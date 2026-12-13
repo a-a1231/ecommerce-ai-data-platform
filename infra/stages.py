@@ -37,6 +37,12 @@ class Stage:
     dms_tasks: tuple[tuple[str, str], ...] = ()
     # The perf copy (docs/numbers/p5-baseline.md): two one-off Glue jobs and their role. Beta only.
     perf: bool = False
+    # The daily compaction job (glue/iceberg_maintenance.py, scheduled by Airflow). Beta only.
+    maintenance: bool = False
+    # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
+    # has no stage dimension in a way that matters (job names carry the stage) and the free tier
+    # allows 10 custom metrics and 10 alarms in the account.
+    job_alarms: bool = False
 
     @property
     def dq_metrics(self) -> str:
@@ -78,6 +84,10 @@ class Stage:
         return self.resource("silver-load")
 
     @property
+    def maintenance_job(self) -> str:
+        return self.resource("maintenance")
+
+    @property
     def perf_database(self) -> str:
         return f"edp_{self.name}_perf"  # beta only; made by the perf-build job
 
@@ -105,6 +115,8 @@ def _stream(table: str, label: str) -> tuple[str, str]:
 BETA = Stage(
     "beta",
     perf=True,
+    maintenance=True,
+    job_alarms=True,
     alarms=True,
     silver_nightly=True,
     dms_tasks=(
