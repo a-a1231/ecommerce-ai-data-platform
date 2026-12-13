@@ -1,7 +1,7 @@
 """OrchestrationStack: an SNS topic for alerts, and everything that publishes to it.
 
-HIGH (a person acts now): any Glue job edp-<stage>-* FAILED, TIMEOUT or STOPPED (an EventBridge rule, not
-an alarm: it also covers a script that dies before Spark starts); the critical data quality alarm;
+HIGH (a person acts now): any Glue job edp-<stage>-* FAILED, TIMEOUT or STOPPED (an EventBridge
+rule, not an alarm: it also covers a script that dies before Spark starts); the critical data quality alarm;
 Silver orders not loaded for more than 26 h (the Silver job puts a metric on success; missing data
 counts as breaching, so a job that never runs alarms too).
 MEDIUM (look today): Lambda errors in the DynamoDB stream function; DMS CDC latency over 15 min

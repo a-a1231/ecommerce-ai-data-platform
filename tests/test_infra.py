@@ -762,7 +762,7 @@ def test_glue_run_state_machine_retries_only_in_the_machine(templates, stage):
 
 
 def test_glue_run_role_can_start_the_stage_jobs(templates):
-    """CDK's own Glue statement names job/$.job_name (a path, not a job); this one is the real one."""
+    """CDK's own Glue statement names job/$.job_name (a path, not a job); this is the real one."""
     policy = one(templates, "edp-beta-orchestration", "AWS::IAM::Policy")["Properties"]
     glue = [st for st in policy["PolicyDocument"]["Statement"]
             if "glue:StartJobRun" in st["Action"]]
