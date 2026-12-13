@@ -9,16 +9,31 @@ shows. Reads the file only; no AWS, no Spark. Stage ids are the ones in the Spar
 
 import json
 import re
+import statistics
 import sys
 from collections import Counter, defaultdict
 
 MB = 1024 * 1024
 
 
+def task_spread(seconds, reads):
+    """Max and median of a stage's task times and reads: a big max over the median is skew."""
+    if not seconds:
+        return {"task_max_s": 0, "task_median_s": 0, "read_max_mb": 0, "read_median_mb": 0}
+    return {
+        "task_max_s": round(max(seconds), 1),
+        "task_median_s": round(statistics.median(seconds), 1),
+        "read_max_mb": round(max(reads) / MB, 1),
+        "read_median_mb": round(statistics.median(reads) / MB, 1),
+    }
+
+
 def summarize(lines):
     """lines: an iterable of event-log lines -> list of per-stage dicts, ordered by stage id."""
     stages = {}
     sums = defaultdict(lambda: defaultdict(int))
+    task_seconds = defaultdict(list)  # stage -> seconds of each finished task
+    task_reads = defaultdict(list)  # stage -> shuffle bytes read by each task
     for line in lines:
         line = line.strip()
         if not line:
@@ -44,6 +59,13 @@ def summarize(lines):
             m = event.get("Task Metrics") or {}
             s = sums[event["Stage ID"]]
             s["run"] += 1
+            info = event.get("Task Info") or {}
+            if info.get("Finish Time") is not None and info.get("Launch Time") is not None:
+                task_seconds[event["Stage ID"]].append(
+                    (info["Finish Time"] - info["Launch Time"]) / 1000)
+            reads = m.get("Shuffle Read Metrics", {})
+            task_reads[event["Stage ID"]].append(
+                reads.get("Remote Bytes Read", 0) + reads.get("Local Bytes Read", 0))
             s["input_bytes"] += m.get("Input Metrics", {}).get("Bytes Read", 0)
             s["input_records"] += m.get("Input Metrics", {}).get("Records Read", 0)
             s["shuffle_read"] += (m.get("Shuffle Read Metrics", {}).get("Remote Bytes Read", 0)
@@ -62,6 +84,7 @@ def summarize(lines):
             shuffle_write_mb=round(s["shuffle_write"] / MB, 1),
             spill_memory_mb=round(s["mem_spill"] / MB, 1),
             spill_disk_mb=round(s["disk_spill"] / MB, 1),
+            **task_spread(task_seconds[stage_id], task_reads[stage_id]),
         )
         out.append(row)
     return out
@@ -102,11 +125,13 @@ def main(argv=None):
     with open(path) as f:
         lines = f.readlines()
     rows = summarize(lines)
-    print("stage  tasks  sec    in_MB  shufR_MB shufW_MB spillMem_MB spillDisk_MB  name")
+    print("stage  tasks  sec    in_MB  shufR_MB shufW_MB spillMem_MB spillDisk_MB "
+          "task_s max/med  read_MB max/med  name")
     for r in rows:
         print(f"{r['stage']:>5} {r['tasks']:>6} {r.get('seconds') or 0:>5} {r['input_mb']:>8} "
               f"{r['shuffle_read_mb']:>8} {r['shuffle_write_mb']:>8} {r['spill_memory_mb']:>11} "
-              f"{r['spill_disk_mb']:>12}  {r.get('name', '')}")
+              f"{r['spill_disk_mb']:>12} {r['task_max_s']:>7}/{r['task_median_s']:<6} "
+              f"{r['read_max_mb']:>8}/{r['read_median_mb']:<6} {r.get('name', '')}")
     for plan in plan_facts(lines):
         print(f"plan of execution {plan['execution']}: joins {plan['joins']}, "
               f"dynamic pruning mentions {plan['runtime_filters']}, final plan {plan['final']}")

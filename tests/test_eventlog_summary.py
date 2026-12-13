@@ -52,3 +52,20 @@ def test_plan_facts_use_the_latest_plan_of_each_execution():
     (plan,) = summary.plan_facts(lines)
     assert plan == {"execution": 1, "joins": {"BroadcastHashJoin": 1, "SortMergeJoin": 1},
                     "runtime_filters": 1, "final": True}
+
+
+def test_task_max_and_median_show_skew():
+    def task(stage, start, end, read):
+        return line(Event="SparkListenerTaskEnd", **{
+            "Stage ID": stage, "Task Info": {"Launch Time": start, "Finish Time": end},
+            "Task Metrics": {"Shuffle Read Metrics": {"Remote Bytes Read": read * MB,
+                                                      "Local Bytes Read": 0}}})
+
+    lines = [line(Event="SparkListenerStageSubmitted", **{"Stage Info": {
+        "Stage ID": 7, "Stage Name": "join", "Number of Tasks": 5}})]
+    lines += [task(7, 0, 2000, 10)] * 4 + [task(7, 0, 40000, 400)]  # one hot task
+    (row,) = summary.summarize(lines)
+    assert (row["task_max_s"], row["task_median_s"]) == (40.0, 2.0)
+    assert (row["read_max_mb"], row["read_median_mb"]) == (400.0, 10.0)
+    assert summary.task_spread([], []) == {
+        "task_max_s": 0, "task_median_s": 0, "read_max_mb": 0, "read_median_mb": 0}

@@ -17,6 +17,14 @@ includes a write. The other variants (docs/numbers/p5-tuning.md) change one thin
   dpp_flag_off/on  the same, but the date table is filtered on a flag column (window_flag), which
                Spark cannot turn into a range on orders: the classic DPP case
 
+  skew_prep    builds edp_<stage>_perf.customer_profile (one row per customer key, 4.1M rows)
+  skew_off / skew_aqe / skew_salt / skew_broadcast
+               orders (20M, 20% of them one customer, C9999999) joined to customer_profile on the
+               customer key, both sides shuffled, so the busy customer lands in one task:
+               AQE skew handling off / on, the hot key salted by hand, the profile broadcast.
+               All four start from 200 shuffle partitions (Glue's 4 would hide the skew); the
+               result replaces edp_<stage>_perf.orders_by_segment
+
 Every run prints the plan (df.explain) to the job log.
 Nothing at import time touches Spark, AWS or Glue.
 """
@@ -71,6 +79,58 @@ FROM (SELECT explode(sequence(date '2021-01-01', date '2026-12-31', interval 1 d
              AS calendar_date)
 """
 
+HOT_KEY = "C9999999"  # the busy customer of perf_build.py
+SALT_BUCKETS = 16
+KEY_SPREAD = 700  # customer keys per Silver customer: one per copy number modulo this
+# The customer key: the busy customer keeps its id; every other customer id is split by copy number
+# (order_id = id + copy * 100000), which gives about 4.1M distinct keys of about 5 orders each.
+KEY_EXPR = (
+    f"CASE WHEN customer_id = '{HOT_KEY}' THEN customer_id "
+    f"ELSE concat(customer_id, '-', pmod(order_id DIV 100000, {KEY_SPREAD})) END"
+)
+PROFILE_SQL = f"""
+SELECT customer_key,
+       CASE WHEN customer_key = '{HOT_KEY}' THEN 'hot'
+            ELSE element_at(array('retail', 'vip', 'business', 'new'),
+                            pmod(hash(customer_key), 4) + 1) END AS segment,
+       element_at(array('us-east', 'us-west', 'eu', 'apac'),
+                  pmod(hash(customer_key, 7), 4) + 1) AS region
+FROM (SELECT DISTINCT {KEY_EXPR} AS customer_key FROM {{perf}}.orders)
+"""
+SKEW_ORDERS = f"""
+SELECT total_amount, order_id, {KEY_EXPR} AS customer_key
+FROM {{perf}}.orders WHERE NOT is_test
+"""
+SKEW_JOIN_SQL = f"""
+SELECT p.segment, count(*) AS orders,
+       CAST(sum(o.total_amount) AS decimal(18, 2)) AS revenue_amount
+FROM ({SKEW_ORDERS}) AS o
+JOIN {{perf}}.customer_profile AS p ON o.customer_key = p.customer_key
+GROUP BY p.segment
+"""
+SKEW_BROADCAST_SQL = SKEW_JOIN_SQL.replace(
+    "SELECT p.segment", "SELECT /*+ BROADCAST(p) */ p.segment"
+)
+# Salting by hand: the hot key's orders are spread over SALT_BUCKETS values, and the profile's one
+# hot row is repeated once per value, so each bucket meets it.
+SKEW_SALT_SQL = f"""
+WITH o AS (
+  SELECT total_amount, customer_key,
+         CASE WHEN customer_key = '{HOT_KEY}' THEN pmod(order_id, {SALT_BUCKETS}) ELSE 0 END AS salt
+  FROM ({SKEW_ORDERS})),
+p AS (
+  SELECT customer_key, segment,
+         explode(CASE WHEN customer_key = '{HOT_KEY}' THEN sequence(0, {SALT_BUCKETS - 1})
+                      ELSE array(0) END) AS salt
+  FROM {{perf}}.customer_profile)
+SELECT p.segment, count(*) AS orders,
+       CAST(sum(o.total_amount) AS decimal(18, 2)) AS revenue_amount
+FROM o JOIN p ON o.customer_key = p.customer_key AND o.salt = p.salt
+GROUP BY p.segment
+"""
+SKEW_SETTINGS = {"spark.sql.shuffle.partitions": "200"}
+SKEW_QUERIES = ("skew_join", "skew_salt", "skew_broadcast")
+
 BASELINE = "baseline"
 # variant -> (Spark settings, which query). Only the settings listed are changed.
 VARIANTS = {
@@ -99,6 +159,28 @@ VARIANTS = {
         {"spark.sql.optimizer.dynamicPartitionPruning.enabled": "true"}, "last30_flag"),
 }
 LAST30_QUERIES = ("last30", "last30_flag")
+VARIANTS.update({
+    "skew_prep": (SKEW_SETTINGS, "skew_prep"),
+    "skew_off": (
+        {**SKEW_SETTINGS, "spark.sql.adaptive.skewJoin.enabled": "false"}, "skew_join"),
+    "skew_aqe": (
+        {
+            **SKEW_SETTINGS,
+            "spark.sql.adaptive.skewJoin.enabled": "true",
+            # the hot partition is far below the default 256 MB, so lower the bar and split it
+            # into pieces of the advisory size
+            "spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes": "32m",
+            "spark.sql.adaptive.advisoryPartitionSizeInBytes": "16m",
+        },
+        "skew_join",
+    ),
+    "skew_salt": (
+        {**SKEW_SETTINGS, "spark.sql.adaptive.skewJoin.enabled": "false"}, "skew_salt"),
+    "skew_broadcast": (
+        {**SKEW_SETTINGS, "spark.sql.adaptive.skewJoin.enabled": "false"}, "skew_broadcast"),
+})
+SKEW_SQL = {"skew_join": SKEW_JOIN_SQL, "skew_salt": SKEW_SALT_SQL,
+            "skew_broadcast": SKEW_BROADCAST_SQL}
 WINDOW_END = "2026-10-06"  # the newest order day in the perf copy (Silver's newest day)
 WINDOW_DAYS = 30
 
@@ -117,6 +199,15 @@ def last30_sql(stage, end=WINDOW_END, flag=False):
     start, end = window(end)
     template = LAST30_FLAG_SQL if flag else LAST30_SQL
     return template.format(perf=f"glue.edp_{stage}_perf", start=start, end=end)
+
+
+def skew_sql(stage, query):
+    """The SQL of a skew variant's query (skew_join, skew_salt or skew_broadcast)."""
+    return SKEW_SQL[query].format(perf=f"glue.edp_{stage}_perf")
+
+
+def profile_sql(stage):
+    return PROFILE_SQL.format(perf=f"glue.edp_{stage}_perf")
 
 
 def dim_date_sql(end=WINDOW_END):
@@ -147,7 +238,17 @@ def main(argv=None):
         spark.conf.set(key, value)
     print(f"variant {args.variant}: {settings or 'no settings changed'}")
     perf = f"glue.edp_{args.stage}_perf"
-    if query in LAST30_QUERIES:
+    if query == "skew_prep":
+        target = f"{perf}.customer_profile"
+        (spark.sql(profile_sql(args.stage)).writeTo(target).using("iceberg")
+            .tableProperty("location", table_location(args.silver_bucket, "customer_profile"))
+            .createOrReplace())
+        print("customer_profile rows", spark.table(target).count())
+        spark.stop()
+        return
+    if query in SKEW_QUERIES:
+        name, result = "orders_by_segment", spark.sql(skew_sql(args.stage, query))
+    elif query in LAST30_QUERIES:
         # a small Iceberg table to join to, so the join side Spark prunes with is a real scan
         (spark.sql(dim_date_sql(args.window_end)).writeTo(f"{perf}.dim_date").using("iceberg")
             .tableProperty("location", table_location(args.silver_bucket, "dim_date"))
