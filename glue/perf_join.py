@@ -11,7 +11,11 @@ includes a write. The other variants (docs/numbers/p5-tuning.md) change one thin
                tasks and spilled 16 GB)
   nobroadcast  the same query with broadcast joins off (what broadcast buys)
   dpp_off/on   orders of the last 30 days through a small date table, dynamic partition pruning
-               off / on; the result replaces edp_<stage>_perf.daily_orders_last30
+               off / on; the result replaces edp_<stage>_perf.daily_orders_last30. Spark infers
+               the date range from the filter on the date table and applies it to orders
+               statically, so DPP has nothing left to do (see docs/numbers/p5-tuning.md)
+  dpp_flag_off/on  the same, but the date table is filtered on a flag column (in_window), which
+               Spark cannot turn into a range on orders: the classic DPP case
 
 Every run prints the plan (df.explain) to the job log.
 Nothing at import time touches Spark, AWS or Glue.
@@ -47,10 +51,23 @@ WHERE d.calendar_date BETWEEN date '{start}' AND date '{end}'
   AND NOT o.is_test
 GROUP BY d.calendar_date
 """
-DIM_DATE_SQL = (
-    "SELECT explode(sequence(date '2021-01-01', date '2026-12-31', interval 1 day)) "
-    "AS calendar_date"
-)
+# The filter is on the flag only: no date range for Spark to copy onto orders.
+LAST30_FLAG_SQL = """
+SELECT d.calendar_date AS order_date,
+       count(*) AS orders,
+       CAST(sum(o.total_amount) AS decimal(18, 2)) AS revenue_amount
+FROM {perf}.orders AS o
+JOIN {perf}.dim_date AS d ON date(o.order_ts) = d.calendar_date
+WHERE d.in_window
+  AND NOT o.is_test
+GROUP BY d.calendar_date
+"""
+DIM_DATE_SQL = """
+SELECT calendar_date,
+       calendar_date BETWEEN date '{start}' AND date '{end}' AS in_window
+FROM (SELECT explode(sequence(date '2021-01-01', date '2026-12-31', interval 1 day))
+             AS calendar_date)
+"""
 
 BASELINE = "baseline"
 # variant -> (Spark settings, which query). Only the settings listed are changed.
@@ -74,7 +91,12 @@ VARIANTS = {
     ),
     "dpp_off": ({"spark.sql.optimizer.dynamicPartitionPruning.enabled": "false"}, "last30"),
     "dpp_on": ({"spark.sql.optimizer.dynamicPartitionPruning.enabled": "true"}, "last30"),
+    "dpp_flag_off": (
+        {"spark.sql.optimizer.dynamicPartitionPruning.enabled": "false"}, "last30_flag"),
+    "dpp_flag_on": (
+        {"spark.sql.optimizer.dynamicPartitionPruning.enabled": "true"}, "last30_flag"),
 }
+LAST30_QUERIES = ("last30", "last30_flag")
 WINDOW_END = "2026-10-06"  # the newest order day in the perf copy (Silver's newest day)
 WINDOW_DAYS = 30
 
@@ -89,9 +111,15 @@ def window(end, days=WINDOW_DAYS):
     return (last - timedelta(days=days - 1)).isoformat(), last.isoformat()
 
 
-def last30_sql(stage, end=WINDOW_END):
+def last30_sql(stage, end=WINDOW_END, flag=False):
     start, end = window(end)
-    return LAST30_SQL.format(perf=f"glue.edp_{stage}_perf", start=start, end=end)
+    template = LAST30_FLAG_SQL if flag else LAST30_SQL
+    return template.format(perf=f"glue.edp_{stage}_perf", start=start, end=end)
+
+
+def dim_date_sql(end=WINDOW_END):
+    start, end = window(end)
+    return DIM_DATE_SQL.format(start=start, end=end)
 
 
 def parse_args(argv):
@@ -117,12 +145,13 @@ def main(argv=None):
         spark.conf.set(key, value)
     print(f"variant {args.variant}: {settings or 'no settings changed'}")
     perf = f"glue.edp_{args.stage}_perf"
-    if query == "last30":
+    if query in LAST30_QUERIES:
         # a small Iceberg table to join to, so the join side Spark prunes with is a real scan
-        (spark.sql(DIM_DATE_SQL).writeTo(f"{perf}.dim_date").using("iceberg")
+        (spark.sql(dim_date_sql(args.window_end)).writeTo(f"{perf}.dim_date").using("iceberg")
             .tableProperty("location", table_location(args.silver_bucket, "dim_date"))
             .createOrReplace())
-        name, result = "daily_orders_last30", spark.sql(last30_sql(args.stage, args.window_end))
+        sql = last30_sql(args.stage, args.window_end, flag=query == "last30_flag")
+        name, result = "daily_orders_last30", spark.sql(sql)
     else:
         name, result = "daily_revenue_by_category", spark.sql(join_sql(args.stage))
     result.explain(mode="formatted")  # join types and runtime filters, in the job log

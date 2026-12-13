@@ -145,3 +145,15 @@ def test_last_30_days_window_and_query(join):
     assert "glue.edp_beta_perf.orders" in sql and "glue.edp_beta_perf.dim_date" in sql
     with pytest.raises(SystemExit):
         join.parse_args(["--window_end", "yesterday"])
+
+
+def test_flag_variants_filter_the_date_table_on_the_flag_only(join):
+    for variant, dpp in (("dpp_flag_off", "false"), ("dpp_flag_on", "true")):
+        settings, query = join.VARIANTS[variant]
+        assert settings == {"spark.sql.optimizer.dynamicPartitionPruning.enabled": dpp}
+        assert query == "last30_flag"
+        assert join.parse_args(["--variant", variant]).variant == variant
+    sql = join.last30_sql("beta", "2026-10-06", flag=True)
+    assert "WHERE d.in_window" in sql and "BETWEEN" not in sql  # no range for Spark to infer
+    assert "BETWEEN date '2026-09-07' AND date '2026-10-06'" in join.dim_date_sql("2026-10-06")
+    assert "BETWEEN" in join.last30_sql("beta")  # the date-range variants are unchanged
