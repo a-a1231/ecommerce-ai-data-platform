@@ -148,3 +148,37 @@ def test_event_filter_skips_state_machine_runs_and_alerts_for_the_rest(monkeypat
     assert kwargs["Subject"].startswith("[HIGH] Glue job edp-beta-bronze-load FAILED")
     glue.get_job_run.side_effect = RuntimeError("throttled")  # cannot tell: alert anyway
     assert cf.handle_glue_event(event, glue, sns)["published"] is True
+
+
+@pytest.mark.parametrize("stage", ["beta", "gamma", "prod"])
+@pytest.mark.parametrize("state", ["FAILED", "TIMEOUT", "STOPPED"])
+def test_a_perf_job_failure_is_ignored_and_a_silver_load_failure_still_alerts(
+    stage, state, monkeypatch
+):
+    monkeypatch.setenv("TOPIC_ARN", "arn:aws:sns:us-east-1:000000000000:edp-alerts")
+    def event(job):
+        return {"source": "aws.glue", "detail": {
+            "jobName": job, "jobRunId": "jr_1", "state": state, "message": "boom"}}
+
+    for job in (f"edp-{stage}-perf-build", f"edp-{stage}-perf-join"):
+        glue, sns = MagicMock(), MagicMock()
+        assert cf.handle_glue_event(event(job), glue, sns)["published"] is False
+        sns.publish.assert_not_called()
+        glue.get_job_run.assert_not_called()  # decided from the name alone
+
+    glue, sns = MagicMock(), MagicMock()
+    glue.get_job_run.return_value = {"JobRun": {"Arguments": {"--table": "orders"}}}
+    assert cf.handle_glue_event(event(f"edp-{stage}-silver-load"), glue, sns)["published"] is True
+    assert sns.publish.call_args.kwargs["Subject"].startswith(
+        f"[HIGH] Glue job edp-{stage}-silver-load {state}")
+
+
+@pytest.mark.parametrize("name, perf", [
+    ("edp-beta-perf-build", True), ("edp-prod-perf-join", True),
+    ("edp-beta-silver-load", False), ("edp-beta-bronze-load", False),
+    ("edp-beta-performance", False), ("edp-beta-perfect", False), ("perf-build", False),
+    ("edp-beta-silver-perf-x", False), ("", False),
+])
+def test_only_edp_stage_perf_dash_jobs_are_perf_jobs(name, perf):
+    assert cf.is_perf_job(name) is perf
+

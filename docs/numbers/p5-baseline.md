@@ -114,6 +114,10 @@ Run on `edp_beta_perf.orders` (20M rows, partitioned by `days(order_ts)`), workg
 - Time is a weak signal at this size (0.6 to 3 s); the data scanned is what grows with the table, and what is billed.
 - From the dbt workgroup's own history (300 queries): the largest scan was 0.6 MB, so none of the models is slow in scan terms yet.
 
+## Alerts
+
+Failures of `edp-<stage>-perf-*` jobs send no alert: the classifier Lambda drops them by job name before looking at the run. The Glue-failed rule is unchanged, and every other job alerts as before.
+
 ## Money so far in this task
 
 Perf runs (build test, build, failed join, baseline join): 0.7061 DPU-hours = **$0.3107**, plus a few Athena queries (cents or less).
