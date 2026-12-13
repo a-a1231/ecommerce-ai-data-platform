@@ -98,3 +98,50 @@ def test_copies_have_new_ids_earlier_dates_and_a_busy_customer(build, spark):
     assert {r.order_ts.day for r in rows} == {5, 4, 3, 2}
     busy = sum(r.customer_id == build.BUSY_CUSTOMER for r in rows)
     assert 20 <= busy <= 60  # about 20% of 200
+
+
+# ---------- P5 tuning: perf_join variants ----------
+def test_join_variant_defaults_to_the_untouched_baseline(join):
+    args = join.parse_args(["--stage", "beta", "--JOB_NAME", "x"])
+    assert args.variant == "baseline"
+    settings, query = join.VARIANTS["baseline"]
+    assert settings == {} and query == "revenue"
+    assert "GROUP BY date(o.order_ts), p.category" in join.join_sql("beta")  # same query as before
+
+
+@pytest.mark.parametrize("variant", ["baseline", "aqe", "nobroadcast", "dpp_off", "dpp_on"])
+def test_join_variants_are_accepted(join, variant):
+    assert join.parse_args(["--variant", variant]).variant == variant
+
+
+def test_join_rejects_an_unknown_variant(join):
+    with pytest.raises(SystemExit):
+        join.parse_args(["--variant", "turbo"])
+
+
+def test_each_variant_changes_only_its_own_settings(join):
+    v = join.VARIANTS
+    assert set(v["aqe"][0]) == {
+        "spark.sql.adaptive.coalescePartitions.parallelismFirst",
+        "spark.sql.adaptive.advisoryPartitionSizeInBytes",
+        "spark.sql.shuffle.partitions",
+    }
+    assert v["aqe"][0]["spark.sql.adaptive.coalescePartitions.parallelismFirst"] == "false"
+    assert set(v["nobroadcast"][0].values()) == {"-1"}
+    on, off = v["dpp_on"][0], v["dpp_off"][0]
+    assert list(on) == list(off) == ["spark.sql.optimizer.dynamicPartitionPruning.enabled"]
+    assert (on.popitem()[1], off.popitem()[1]) == ("true", "false")
+    assert v["dpp_on"][1] == v["dpp_off"][1] == "last30"
+    assert v["aqe"][1] == v["nobroadcast"][1] == "revenue"
+
+
+def test_last_30_days_window_and_query(join):
+    assert join.window("2026-10-06") == ("2026-09-07", "2026-10-06")  # 30 days, both included
+    assert join.window("2026-03-01", 2) == ("2026-02-28", "2026-03-01")
+    args = join.parse_args(["--variant", "dpp_on", "--window_end", "2026-10-01"])
+    assert args.window_end == "2026-10-01"
+    sql = join.last30_sql("beta", args.window_end)
+    assert "BETWEEN date '2026-09-02' AND date '2026-10-01'" in sql
+    assert "glue.edp_beta_perf.orders" in sql and "glue.edp_beta_perf.dim_date" in sql
+    with pytest.raises(SystemExit):
+        join.parse_args(["--window_end", "yesterday"])
