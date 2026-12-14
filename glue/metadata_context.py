@@ -42,6 +42,9 @@ PII_COLUMN = re.compile(
     r"|birth)", re.I)
 # Keys and ids identify rows; in a small table they would have few enough values to list.
 KEY_COLUMN = re.compile(r"(^|_)(id|key|uuid|ref|number)$|_(id|key)_", re.I)
+# Money: a decimal column, or a name ending _amount / containing price. Its values are business
+# figures, never listed, however few distinct values there are (a table with one discount of 1.00).
+MONEY_NAME = re.compile(r"(^|_)amount$|price", re.I)
 # Silver customers and Gold dim_customer are the only tables with PII: there, values are listed only
 # for these descriptive columns, never by the rule above alone.
 PII_TABLES = {"customers": {"region", "segment", "account_status"},
@@ -72,10 +75,17 @@ def is_pii_column(table: str, column: str) -> bool:
     return bool(PII_COLUMN.search(column))
 
 
-def may_list_values(table: str, column: str, distinct: int, keys=()) -> bool:
+def is_money_column(column: str, type_: str | None) -> bool:
+    return bool((type_ or "").startswith("decimal") or MONEY_NAME.search(column))
+
+
+def may_list_values(table: str, column: str, distinct: int, keys=(),
+                    type_: str | None = None) -> bool:
     """The only way a raw value reaches the JSON: few distinct values, and not personal data, not
-    a key or an id."""
+    a key or an id, not money."""
     if distinct is None or distinct > LOW_CARDINALITY or distinct < 1:
+        return False
+    if is_money_column(column, type_):
         return False
     if column in keys or KEY_COLUMN.search(column) or is_pii_column(table, column):
         return False
@@ -98,7 +108,7 @@ def check_no_raw_values(context: dict, keys_by_table: dict | None = None) -> Non
             raise ValueError(f"{table}.{col['name']}: min/max on a {col['type']} column")
         top = profile.get("top_values")
         if top:
-            if not may_list_values(table, col["name"], profile.get("distinct"), keys):
+            if not may_list_values(table, col["name"], profile.get("distinct"), keys, col["type"]):
                 raise ValueError(f"{table}.{col['name']}: values listed where not allowed")
             if len(top) > TOP_N:
                 raise ValueError(f"{table}.{col['name']}: {len(top)} top values, max {TOP_N}")
@@ -257,7 +267,7 @@ def profile_table(spark, df, table: str, keys=()) -> tuple[int, dict]:
             "max": _jsonable(hi),
             "top_values": [],
         }
-        if may_list_values(table, name, distinct, keys):
+        if may_list_values(table, name, distinct, keys, type_):
             entry["top_values"] = top_values(df, name, F)
         profiles[name] = entry
     return rows, profiles

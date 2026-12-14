@@ -97,12 +97,7 @@
         "distinct": 1,
         "min": 1.0,
         "max": 1.0,
-        "top_values": [
-          {
-            "value": "1.00",
-            "count": 48
-          }
-        ]
+        "top_values": []
       }
     },
     {

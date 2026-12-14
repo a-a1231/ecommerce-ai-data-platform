@@ -27,31 +27,37 @@ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
 
 # ---------- the rule: which columns may list values ----------
-@pytest.mark.parametrize("table,column,distinct,keys,allowed", [
-    ("orders", "status", 4, (), True),
-    ("orders", "is_test", 2, (), True),
-    ("orders", "status", 20, (), True),  # the limit itself is allowed
-    ("orders", "status", 21, (), False),  # one more is not
-    ("orders", "status", 0, (), False),
-    ("orders", "status", None, (), False),
-    ("orders", "order_id", 5, ("order_id",), False),  # a key from the config
-    ("orders", "customer_id", 5, (), False),  # an id, even in a table with few rows
-    ("fact_orders", "customer_key", 5, (), False),
-    ("order_items", "order_item_id", 3, (), False),
-    ("products", "category_name", 8, (), True),  # a name, but not personal data
-    ("orders", "billing_email", 3, (), False),  # personal data by name
-    ("orders", "phone", 3, (), False),
-    ("orders", "ship_address", 3, (), False),
-    ("customers", "full_name", 5, (), False),
-    ("customers", "email", 5, (), False),
-    ("customers", "cust_src_cd", 5, (), False),  # in the PII tables only the listed columns
-    ("customers", "region", 5, (), True),
-    ("customers", "account_status", 3, (), True),
-    ("dim_customer", "segment", 3, (), True),
-    ("dim_customer", "customer_id", 3, (), False),
+@pytest.mark.parametrize("table,column,distinct,keys,allowed,type_", [
+    ("orders", "status", 4, (), True, None),
+    ("orders", "is_test", 2, (), True, None),
+    ("orders", "status", 20, (), True, None),  # the limit itself is allowed
+    ("orders", "status", 21, (), False, None),  # one more is not
+    ("orders", "status", 0, (), False, None),
+    ("orders", "status", None, (), False, None),
+    ("orders", "order_id", 5, ("order_id",), False, None),  # a key from the config
+    ("orders", "customer_id", 5, (), False, None),  # an id, even in a table with few rows
+    ("fact_orders", "customer_key", 5, (), False, None),
+    ("order_items", "order_item_id", 3, (), False, None),
+    ("products", "category_name", 8, (), True, None),  # a name, but not personal data
+    ("orders", "billing_email", 3, (), False, None),  # personal data by name
+    ("orders", "phone", 3, (), False, None),
+    ("orders", "ship_address", 3, (), False, None),
+    ("customers", "full_name", 5, (), False, None),
+    ("customers", "email", 5, (), False, None),
+    ("customers", "cust_src_cd", 5, (), False, None),  # in the PII tables only the listed columns
+    ("customers", "region", 5, (), True, None),
+    ("customers", "account_status", 3, (), True, None),
+    ("dim_customer", "segment", 3, (), True, None),
+    ("dim_customer", "customer_id", 3, (), False, None),
+    ("orders", "discount_amount", 1, (), False, "decimal(12,2)"),  # money: a decimal column
+    ("orders", "discount_amount", 1, (), False, "double"),  # money: a name ending _amount
+    ("orders", "total", 3, (), False, "decimal(10,2)"),  # money by type alone
+    ("products", "list_price", 3, (), False, "int"),  # money by name: price
+    ("products", "unit_price_usd", 3, (), False, "string"),
+    ("orders", "amount_status", 3, (), True, "string"),  # "amount" inside a name is not money
 ])
-def test_may_list_values(table, column, distinct, keys, allowed):
-    assert mc.may_list_values(table, column, distinct, keys) is allowed
+def test_may_list_values(table, column, distinct, keys, allowed, type_):
+    assert mc.may_list_values(table, column, distinct, keys, type_) is allowed
 
 
 def ctx(columns, name="orders"):
@@ -79,6 +85,11 @@ def test_the_guard_accepts_allowed_profiles():
      "values listed where not allowed"),
     (col("status", "string", distinct=8,
          top_values=[{"value": str(i), "count": 1} for i in range(6)]), "6 top values, max 5"),
+    (col("discount_amount", "decimal(12,2)", distinct=1,
+         top_values=[{"value": "1.00", "count": 9}]),
+     "values listed where not allowed"),
+    (col("list_price", "int", distinct=3, top_values=[{"value": 5, "count": 9}]),
+     "values listed where not allowed"),
     (col("status", "string", distinct=4, min="a", max="z"), "min/max on a string column"),
     (col("status", "string", distinct=4, sample=["x"]), "profile has \\['sample'\\]"),
     (col("status", "string", distinct=4, top_values=[{"value": "x", "count": 1}], rows=[1]),
@@ -195,6 +206,8 @@ def test_silver_orders_context_has_stats_and_no_raw_values(spark):
     assert {v["value"] for v in by_name["ord_chan_cd"]["top_values"]} == {"web", "app", "store"}
     assert by_name["is_test"]["distinct"] == 2
     assert by_name["discount_amount"]["empty_pct"] == 20.0  # every 5th row is null
+    assert by_name["discount_amount"]["distinct"] == 1  # one value, and still not listed:
+    assert by_name["discount_amount"]["top_values"] == []  # money never lists values
     assert by_name["order_id"]["empty_pct"] == 0.0
     assert (by_name["order_id"]["min"], by_name["order_id"]["max"]) == (1.0, 60.0)
     assert by_name["total_amount"]["min"] == 11.5 and by_name["total_amount"]["max"] == 70.5
