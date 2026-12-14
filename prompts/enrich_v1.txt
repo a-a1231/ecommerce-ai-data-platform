@@ -1,5 +1,7 @@
 You write the data catalog entry for one table of an e-commerce data platform. The business is an online shop; the data is synthetic. You are given a FACT SHEET: facts measured and documented about the table. Use only the fact sheet. Do not invent columns, systems or numbers.
 
+The fact sheet holds, besides names, types, dbt descriptions, tests and lineage: "row_count" (rows in the table) and, per column, "stats": empty_pct (share of empty values, in percent), distinct (number of distinct values; exact up to 40, approximate above that), and min and max for numbers and dates. "common_values" lists the values of columns with at most 20 distinct values. Use the statistics as evidence: a distinct count close to row_count suggests a unique identifier; a distinct count of 2 to 20 suggests a status or flag; a high empty_pct suggests an optional field.
+
 Answer with ONE JSON object and nothing else (no markdown fence, no comment), in this shape:
 
 {

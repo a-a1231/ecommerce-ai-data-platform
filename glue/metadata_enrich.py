@@ -4,9 +4,12 @@
 
 A small Glue Python shell job (Python 3.9, so nothing newer than that below). For each context JSON
 that metadata_context.py wrote to s3://<silver>/_metadata/context/ it:
-  1. builds the fact sheet (what is sent to the model: names, types, dbt descriptions and tests,
-     lineage, and the listed common values of low-cardinality columns; no counts, no min or max,
-     no row count, so the hash only changes when the table does);
+  1. builds the fact sheet, what is sent to the model: names, types, dbt descriptions and tests,
+     lineage, the listed common values of low-cardinality columns (values, not counts), and the
+     profiling statistics as evidence: the table's row count and per column % empty, distinct count
+     and min/max of numbers and dates (distinct close to the row count suggests a unique id). The
+     change-detection hash covers the stable parts only, not the statistics, so a table whose rows
+     grew is not sent again;
   2. skips the table if the draft already stored for it has the same fact sheet hash and prompt;
   3. asks Nova Pro for one JSON answer (prompts/enrich_v1.txt, the business areas pasted in);
   4. checks the answer: valid JSON, every column of the fact sheet and no other, the business area
@@ -38,6 +41,8 @@ PRICE_KEY = "_metadata/config/nova_pro_price.json"
 MAX_TOKENS = 4000
 LOW_CARDINALITY = 20  # the same limit as metadata_context.py; checked again before anything is sent
 TOP_N = 5
+VALUE_TYPES = ("tinyint", "smallint", "int", "bigint", "float", "double", "decimal", "date",
+               "timestamp", "timestamp_ntz")
 MAX_TABLE_DESCRIPTION = 700
 
 
@@ -72,6 +77,7 @@ def fact_sheet(context: dict) -> dict:
             "description": col.get("description") or "",
             "tests": [_test(t) for t in col.get("tests", [])],
             "common_values": values,
+            "stats": column_stats(col["type"], profile),
         })
     return {
         "table": context["table"],
@@ -80,17 +86,39 @@ def fact_sheet(context: dict) -> dict:
         "owner": context.get("owner"),
         "lineage": context.get("lineage") or {},
         "tests": [_test(t) for t in context.get("tests", [])],
+        "row_count": context.get("row_count"),
         "columns": columns,
     }
+
+
+def column_stats(type_: str, profile: dict) -> dict:
+    """% empty and distinct count for every column; min and max only for numbers and dates (the
+    context job writes no others, and a string column's would not be passed on here either)."""
+    stats = {"empty_pct": profile.get("empty_pct"), "distinct": profile.get("distinct")}
+    if type_.split("(")[0] in VALUE_TYPES:
+        if profile.get("min") is not None:
+            stats["min"] = profile["min"]
+        if profile.get("max") is not None:
+            stats["max"] = profile["max"]
+    return stats
 
 
 def _test(test: dict) -> dict:
     return {"name": test["name"], "args": test.get("args") or {}}
 
 
+def stable_part(sheet: dict) -> dict:
+    """The sheet without its statistics (row count, per column stats): what change detection
+    compares. Statistics move with every load and say nothing new about what the table is."""
+    stable = {k: v for k, v in sheet.items() if k != "row_count"}
+    stable["columns"] = [{k: v for k, v in c.items() if k != "stats"} for c in sheet["columns"]]
+    return stable
+
+
 def fact_sheet_hash(sheet: dict) -> str:
     return hashlib.sha256(
-        json.dumps(sheet, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        json.dumps(stable_part(sheet), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def build_prompt(template: str, sheet: dict, areas: list, kinds: list) -> str:

@@ -111,11 +111,16 @@ def stored(s3, key):
 
 
 # ---------- the fact sheet ----------
-def test_the_fact_sheet_has_no_counts_no_min_max_and_no_row_count():
+def test_the_fact_sheet_has_the_statistics_but_no_value_counts():
     sheet = me.fact_sheet(CONTEXT)
-    text = json.dumps(sheet)
-    assert '"count"' not in text and '"min"' not in text and '"max"' not in text
-    assert "row_count" not in text and "empty_pct" not in text and "distinct" not in text
+    assert '"count"' not in json.dumps(sheet)  # the common values come without their counts
+    assert sheet["row_count"] == 60
+    stats = {c["name"]: c["stats"] for c in sheet["columns"]}
+    assert stats["discount_amount"] == {"empty_pct": 20.0, "distinct": 1, "min": 1.0, "max": 1.0}
+    assert stats["order_id"]["min"] == 1.0 and stats["order_id"]["max"] == 60.0
+    assert stats["order_ts"]["min"] == "2026-11-01T10:00:00"  # dates too
+    assert stats["status"] == {"empty_pct": 0.0, "distinct": 4}  # a string has no min or max
+    assert stats["customer_id"]["distinct"] > 55  # close to row_count: a unique id
     status = next(c for c in sheet["columns"] if c["name"] == "status")
     assert status["common_values"] == ["cancelled", "complete", "open", "refunded"]
     assert status["description"] == "open, complete, cancelled, refunded."
@@ -123,6 +128,14 @@ def test_the_fact_sheet_has_no_counts_no_min_max_and_no_row_count():
     assert by_name["customer_id"]["common_values"] == []  # nothing was listed for it
     assert by_name["order_id"]["tests"] == [{"name": "unique", "args": {}}]
     assert sheet["lineage"]["upstream"] == ["edp_beta_bronze.orders"]
+
+
+def test_min_and_max_of_a_string_column_are_never_passed_on():
+    ctx = copy.deepcopy(CONTEXT)
+    column = next(c for c in ctx["columns"] if c["name"] == "customer_id")
+    column["profile"].update(min="C-0001", max="C-9999")  # not something the context job writes
+    stats = {c["name"]: c["stats"] for c in me.fact_sheet(ctx)["columns"]}
+    assert "min" not in stats["customer_id"] and "C-0001" not in json.dumps(me.fact_sheet(ctx))
 
 
 def test_a_context_file_that_lists_too_many_values_still_sends_none():
@@ -136,10 +149,10 @@ def test_a_context_file_that_lists_too_many_values_still_sends_none():
     assert "SECRET" not in json.dumps(me.fact_sheet(ctx))
 
 
-def test_the_hash_ignores_counts_and_dates_but_not_the_table():
+def test_the_hash_ignores_the_statistics_but_not_the_table():
     base = me.fact_sheet_hash(me.fact_sheet(CONTEXT))
     later = copy.deepcopy(CONTEXT)
-    later["row_count"] = 99999
+    later["row_count"] = 99999  # the row count and every statistic are in the sheet, not the hash
     later["generated_at"] = "2027-01-01T00:00:00Z"
     for col in later["columns"]:
         col["profile"]["empty_pct"] = 12.5
@@ -157,6 +170,15 @@ def test_the_hash_ignores_counts_and_dates_but_not_the_table():
 
 
 # ---------- the prompt and the area list ----------
+def test_the_statistics_are_in_the_prompt():
+    prompt = me.build_prompt(TEMPLATE, me.fact_sheet(CONTEXT), AREAS, KINDS)
+    assert '"row_count": 60' in prompt
+    assert '"empty_pct": 20.0' in prompt and '"distinct": 4' in prompt  # discount, status
+    assert '"min": 1.0' in prompt and '"max": 60.0' in prompt  # order_id
+    assert '"min": "2026-11-01T10:00:00"' in prompt  # order_ts
+    assert "distinct count close to row_count suggests a unique identifier" in TEMPLATE
+
+
 def test_the_business_areas_are_the_agreed_nine_and_the_prompt_pastes_them():
     assert AREAS == ["Customers", "Catalog", "Orders", "Payments", "Returns", "Fulfilment",
                      "Shopping activity", "Sales reporting", "Data platform"]
@@ -221,7 +243,9 @@ def test_a_good_answer_becomes_a_draft_with_every_column_and_its_cost():
     (call,) = bedrock.calls
     assert call["modelId"] == "amazon.nova-pro-v1:0"
     assert call["inferenceConfig"] == {"maxTokens": 4000, "temperature": 0}
-    assert " | ".join(AREAS) in call["messages"][0]["content"][0]["text"]
+    sent = call["messages"][0]["content"][0]["text"]
+    assert " | ".join(AREAS) in sent
+    assert '"row_count": 60' in sent and '"empty_pct": 20.0' in sent  # the statistics went along
     draft = stored(s3, "_metadata/drafts/edp_beta_silver.orders.json")
     assert draft["status"] == "draft" and draft["business_area"] == "Orders"
     assert [c["name"] for c in draft["columns"]] == [c["name"] for c in CONTEXT["columns"]]
@@ -296,6 +320,24 @@ def test_an_unchanged_table_is_skipped_and_a_changed_one_is_asked_again():
     s3.objects[f"{me.CONTEXT_PREFIX}edp_beta_silver.orders.json"] = json.dumps(later)
     assert me.run(s3, bedrock, args())["drafted"] == ["edp_beta_silver.orders"]
     assert len(bedrock.calls) == 2
+
+
+def test_a_row_count_change_alone_does_not_send_the_table_again():
+    s3, bedrock = bucket_with(CONTEXT), FakeBedrock(good_answer(), good_answer())
+    me.run(s3, bedrock, args())
+    grown = copy.deepcopy(CONTEXT)
+    grown["row_count"] = 61
+    for col in grown["columns"]:
+        col["profile"]["distinct"] = col["profile"]["distinct"] + 1
+        col["profile"]["empty_pct"] = 50.0
+    s3.objects[f"{me.CONTEXT_PREFIX}edp_beta_silver.orders.json"] = json.dumps(grown)
+    summary = me.run(s3, bedrock, args())
+    assert summary["skipped"] == ["edp_beta_silver.orders"] and len(bedrock.calls) == 1
+    # but the statistics would go along the next time the table is sent
+    grown["description"] = "Changed in dbt."
+    s3.objects[f"{me.CONTEXT_PREFIX}edp_beta_silver.orders.json"] = json.dumps(grown)
+    me.run(s3, bedrock, args())
+    assert '"row_count": 61' in bedrock.calls[1]["messages"][0]["content"][0]["text"]
 
 
 def test_a_new_prompt_version_asks_again():
