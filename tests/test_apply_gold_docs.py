@@ -160,12 +160,10 @@ def test_a_model_that_schema_yml_lacks_is_refused():
 
 
 def test_the_real_schema_takes_the_real_sheet_without_losing_a_test():
-    """Every row of review/metadata_review.csv approved as drafted (a stand-in for the review)."""
+    """The real sheet, with any row still undecided approved as drafted (a stand-in)."""
     rows = list(csv.DictReader((ROOT / "review/metadata_review.csv").open(newline="")))
     for r in rows:
-        r["decision"] = "approve"
-        if len(r["final_description"]) > 255 and r["column"]:
-            r["final_description"] = r["draft_description"] = r["final_description"][:255]
+        r["decision"] = r["decision"] or "approve"
     old_text = (ROOT / "dbt/models/schema.yml").read_text()
     new_text = agd.apply(old_text, to_csv(rows), "beta", CONFIG)
     old, new = models(old_text), models(new_text)
@@ -191,3 +189,14 @@ def test_the_real_schema_takes_the_real_sheet_without_losing_a_test():
 def test_persist_docs_is_on_for_every_model():
     project = yaml.safe_load((ROOT / "dbt/dbt_project.yml").read_text())
     assert project["models"]["edp"]["+persist_docs"] == {"relation": True, "columns": True}
+
+
+def test_schema_yml_matches_the_reviewed_sheet():
+    """Once every row has a decision, schema.yml must hold exactly the sheet's Gold text; edit the
+    sheet and run scripts/apply_gold_docs.py, not schema.yml by hand."""
+    sheet = (ROOT / "review/metadata_review.csv").read_text(encoding="utf-8")
+    rows = mp.parse_sheet(sheet)
+    if any(r["decision"] == "" for r in rows):
+        pytest.skip("the sheet is not reviewed yet")
+    schema = (ROOT / "dbt/models/schema.yml").read_text(encoding="utf-8")
+    assert agd.apply(schema, sheet, "beta", CONFIG) == schema

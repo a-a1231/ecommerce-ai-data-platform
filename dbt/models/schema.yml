@@ -4,51 +4,78 @@ models:
   - name: order_revenue
     meta:
       owner: data-eng
-    description: >
-      One row per order. Revenue per order, net of discounts and of the product share of refunds
-      (excludes tax and shipping). counts_for_revenue marks the orders that daily_revenue counts.
+      business_area: "Sales reporting"
+    description: "One row per order, containing revenue details per order, net of discounts and the product share of refunds, excluding tax and shipping. Used for calculating daily revenue and analyzing order statuses and financials."
     columns:
       - name: order_id
-        description: Order key (Postgres order id).
+        meta:
+          pii: "no"
+        description: "Unique identifier for the order."
         data_tests: [unique, not_null]
       - name: customer_id
-        description: Customer who placed the order (id only, no personal data).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Identifier for the customer who placed the order."
       - name: order_ts
-        description: When the order was placed, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the order was placed, in UTC."
       - name: order_day
-        description: Business day of the order in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the order in America/New_York timezone."
       - name: status
-        description: Order status from orders (open, complete, cancelled, refunded).
+        meta:
+          pii: "no"
+        description: "Status of the order, which can be open, complete, cancelled, or refunded."
         data_tests:
           - accepted_values:
               arguments:
                 values: [open, complete, cancelled, refunded]
       - name: is_cancelled
-        description: True if orders.status or order_status.status says cancelled.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order is cancelled."
       - name: is_test
-        description: True for test orders.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order is a test order."
       - name: has_captured_payment
-        description: True if the order has at least one payment that is captured, partially refunded or refunded.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order has at least one payment that is captured, partially refunded, or refunded."
       - name: total_amount
-        description: Gross item amount before discount (USD).
+        meta:
+          pii: "no"
+        description: "Gross item amount before discount in USD."
       - name: discount_amount
-        description: Discount on the order (USD).
+        meta:
+          pii: "no"
+        description: "Discount on the order in USD."
       - name: refund_product_share
-        description: Total refunded on the order * (total_amount - discount_amount) / the order's total paid (non-failed payments), so split payments are not over-subtracted (USD).
+        meta:
+          pii: "no"
+        description: "Total refunded on the order, calculated as (total_amount - discount_amount) / the order's total paid (non-failed payments), to avoid over-subtraction for split payments, in USD."
       - name: net_revenue
-        description: (total_amount - discount_amount) - refund_product_share (USD). No tax or shipping.
+        meta:
+          pii: "no"
+        description: "Net revenue for the order, calculated as (total_amount - discount_amount) - refund_product_share, excluding tax and shipping, in USD."
       - name: counts_for_revenue
-        description: True if the order is not cancelled, not test and has a captured payment.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order is not cancelled, not a test, and has a captured payment, thus counting towards daily revenue."
 
   - name: completed_orders
     meta:
       owner: data-eng
-    description: >
-      One row per completed order: delivered, not cancelled in either source, not a test order and
-      not fully refunded. Counted on the delivery day.
+      business_area: "Orders"
+    description: "One row per completed order, representing orders that have been delivered, are not cancelled, are not test orders, and are not fully refunded. Used for tracking and analyzing completed transactions."
     columns:
       - name: order_id
-        description: Order key.
+        meta:
+          pii: "no"
+        description: "Unique identifier for the order."
         data_tests:
           - unique
           - not_null
@@ -57,127 +84,217 @@ models:
                 to: source('silver', 'orders')
                 field: order_id
       - name: customer_id
-        description: Customer who placed the order (id only, no personal data).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Identifier of the customer who placed the order."
       - name: order_day
-        description: Business day of the order in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the order in America/New_York timezone."
       - name: status
-        description: Order status from orders (open, complete, cancelled, refunded).
+        meta:
+          pii: "no"
+        description: "Status of the order, which is 'complete' for all rows in this table."
         data_tests:
           - accepted_values:
               arguments:
                 values: [open, complete, cancelled, refunded]
       - name: delivered_at
-        description: When the order was delivered, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the order was delivered, in UTC."
       - name: delivery_day
-        description: Business day of delivery in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of delivery in America/New_York timezone."
       - name: total_paid
-        description: Sum of the order's payments that did not fail (USD).
+        meta:
+          pii: "no"
+        description: "Sum of the order's successful payments in USD."
       - name: total_refunded
-        description: Sum of refund_amount over those payments (USD).
+        meta:
+          pii: "no"
+        description: "Sum of refunded amounts over the order's payments, in USD."
 
   - name: daily_revenue
     meta:
       owner: data-eng
-    description: >
-      One row per order day (America/New_York): revenue, number of orders that count and average
-      order value (revenue divided by those orders).
+      business_area: "Sales reporting"
+    description: "One row represents the daily revenue data for a specific business day in America/New_York, including the total revenue, number of orders that count for revenue, and the average order value."
     columns:
       - name: order_day
-        description: Business day of the order in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the order in America/New_York."
         data_tests: [unique, not_null]
       - name: revenue
-        description: Sum of net_revenue over the orders that count for revenue (USD).
+        meta:
+          pii: "no"
+        description: "Sum of net_revenue over the orders that count for revenue in USD."
       - name: orders
-        description: Number of orders that count for revenue.
+        meta:
+          pii: "no"
+        description: "Number of orders that count for revenue."
       - name: aov
-        description: Average order value, revenue divided by orders (USD per order).
+        meta:
+          pii: "no"
+        description: "Average order value, calculated as revenue divided by the number of orders that count for revenue in USD per order."
 
   - name: dq_history
     meta:
       owner: data-eng
-    description: >
-      Every data quality result of Bronze, Silver and Gold, one row per rule per run. Gold rows of a
-      dbt run appear here from the next run.
+      business_area: "Data platform"
+    description: "One row represents the result of a data quality rule applied to a specific table in a data layer during a particular run. It is used to track the history of data quality checks across different layers and sources."
     columns:
       - name: run_ts
-        description: When the run started, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp in UTC when the data quality run started."
         data_tests: [not_null]
       - name: layer
+        description: "The data layer where the data quality check was applied, with possible values 'bronze','silver', or 'gold'."
+        meta:
+          pii: "no"
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [bronze, silver, gold]
       - name: rule
+        description: "The specific data quality rule that was applied."
+        meta:
+          pii: "no"
         data_tests: [not_null]
       - name: level
+        description: "The severity level of the data quality result, either 'critical' or 'warning'."
+        meta:
+          pii: "no"
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [critical, warning]
       - name: outcome
+        description: "The result of the data quality check, indicating whether the rule 'Passed' or 'Failed'."
+        meta:
+          pii: "no"
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [Passed, Failed]
+      - name: stage
+        description: "Stage (beta, gamma or prod) the check ran in."
+        meta:
+          pii: "no"
+      - name: source
+        description: "The source system or process from which the data originates, with common values including 'dbt', 'order_status', 'orders', 'payments', and'returns'."
+        meta:
+          pii: "no"
+      - name: table
+        description: "The specific table within the source that the data quality rule was applied to."
+        meta:
+          pii: "no"
+      - name: batch_id
+        description: "A unique identifier for the batch of data processed during the run."
+        meta:
+          pii: "no"
+      - name: detail
+        description: "Additional details or messages related to the data quality result."
+        meta:
+          pii: "no"
 
   - name: dq_daily
     meta:
       owner: data-eng
-    description: One row per business day (America/New_York), layer and level.
+      business_area: "Data platform"
+    description: "One row represents the data quality metrics for a specific business day, layer, and level. It is used to monitor and report on the data quality of the e-commerce platform."
     columns:
       - name: day
-        description: Business day of the run.
+        meta:
+          pii: "no"
+        description: "Business day of the run as a date."
       - name: checks_run
-        description: Number of check results.
+        meta:
+          pii: "no"
+        description: "Number of check results as a big integer."
       - name: checks_failed
-        description: Number of check results that did not pass.
+        meta:
+          pii: "no"
+        description: "Number of check results that did not pass as a big integer."
       - name: pass_rate
-        description: Share of check results that passed, 0 to 1.
+        meta:
+          pii: "no"
+        description: "Share of check results that passed, ranging from 0 to 1 as a double."
+      - name: layer
+        description: "Layer of the data quality check, with values 'bronze', 'gold', or'silver'."
+        meta:
+          pii: "no"
+      - name: level
+        description: "Level of the data quality check, with values 'critical' or 'warning'."
+        meta:
+          pii: "no"
 
   - name: dim_date
     meta:
       owner: data-eng
-    description: >
-      One row per calendar day (America/New_York business day) from 2024-01-01 to 2027-12-31. Monday to Friday are business days; there is no holiday calendar.
+      business_area: "Data platform"
+    description: "One row per calendar day (America/New_York business day) from 2024-01-01 to 2027-12-31. It is used for time-based analysis and reporting."
     columns:
       - name: calendar_date
-        description: The day.
+        meta:
+          pii: "no"
+        description: "The day."
         data_tests:
           - unique
           - not_null
       - name: year
-        description: Calendar year.
+        meta:
+          pii: "no"
+        description: "Calendar year."
         data_tests:
           - not_null
       - name: quarter
-        description: Calendar quarter, 1 to 4.
+        meta:
+          pii: "no"
+        description: "Calendar quarter, 1 to 4."
         data_tests:
           - not_null
       - name: month
-        description: Month number, 1 to 12.
+        meta:
+          pii: "no"
+        description: "Month number, 1 to 12."
         data_tests:
           - not_null
       - name: month_name
-        description: Month name.
+        meta:
+          pii: "no"
+        description: "Month name."
         data_tests:
           - not_null
       - name: month_start_date
-        description: First day of the month.
+        meta:
+          pii: "no"
+        description: "First day of the month."
         data_tests:
           - not_null
       - name: week_start_date
-        description: Monday of the week.
+        meta:
+          pii: "no"
+        description: "Monday of the week."
         data_tests:
           - not_null
       - name: week_of_year
-        description: ISO week number.
+        meta:
+          pii: "no"
+        description: "ISO week number."
         data_tests:
           - not_null
       - name: day_of_week
-        description: Day number, 1 (Monday) to 7 (Sunday).
+        meta:
+          pii: "no"
+        description: "Day number, 1 (Monday) to 7 (Sunday)."
         data_tests:
           - not_null
           - accepted_values:
@@ -185,136 +302,195 @@ models:
                 values: [1, 2, 3, 4, 5, 6, 7]
                 quote: false
       - name: day_name
-        description: Day name.
+        meta:
+          pii: "no"
+        description: "Day name."
         data_tests:
           - not_null
       - name: is_weekend
-        description: True on Saturday and Sunday.
+        meta:
+          pii: "no"
+        description: "True on Saturday and Sunday."
         data_tests:
           - not_null
       - name: is_business_day
-        description: True Monday to Friday.
+        meta:
+          pii: "no"
+        description: "True Monday to Friday."
         data_tests:
           - not_null
       - name: is_month_end
-        description: True on the last day of the month.
+        meta:
+          pii: "no"
+        description: "True on the last day of the month."
       - name: business_day_of_month
-        description: Count of business days in the month up to and including this day.
+        meta:
+          pii: "no"
+        description: "Count of business days in the month up to and including this day."
         data_tests:
           - not_null
 
   - name: dim_product
     meta:
       owner: data-eng
-    description: >
-      One row per product, current state of Silver products (deleted products are not here), plus the unknown member (product_key = unknown, product_id = -1) that facts use for a product that is not here. product_key is a surrogate key.
+      business_area: "Catalog"
+    description: "One row represents the current state of a product in the catalog, including details like product ID, name, category, price, and activity status."
     columns:
       - name: product_key
-        description: Surrogate key (md5 of product_id).
+        meta:
+          pii: "no"
+        description: "Surrogate key for the product, generated as an MD5 hash of the product_id."
         data_tests:
           - unique
           - not_null
       - name: product_id
-        description: Product id from the catalog.
+        meta:
+          pii: "no"
+        description: "Unique identifier for the product from the catalog."
         data_tests:
           - unique
           - not_null
       - name: product_name
-        description: Product name.
+        meta:
+          pii: "no"
+        description: "Name of the product."
         data_tests:
           - not_null
       - name: category
-        description: Product category.
+        meta:
+          pii: "no"
+        description: "Category to which the product belongs."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [apparel, beauty, books, electronics, grocery, home, sports, toys, unknown]
       - name: price_amount
-        description: List price (USD); null for the unknown member.
+        meta:
+          pii: "no"
+        description: "List price of the product in USD."
         data_tests:
           - not_null:
               config:
                 where: "product_key <> 'unknown'"
       - name: brand_code
-        description: Brand code (source column prod_attr_1).
+        meta:
+          pii: "no"
+        description: "Code representing the brand of the product."
       - name: is_active
-        description: True if the product is active (source prod_flg_2 = 1).
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating whether the product is currently active."
       - name: weight_g
-        description: Weight in grams.
+        meta:
+          pii: "no"
+        description: "Weight of the product in grams."
       - name: created_ts
-        description: When the product was created, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp indicating when the product was created, in UTC."
       - name: updated_ts
-        description: When the product last changed, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp indicating when the product was last updated, in UTC."
 
   - name: dim_customer
     meta:
       owner: data-eng
-    description: >
-      One row per customer per version (SCD2 from snap_customers). customer_key is a surrogate key of one version; use the version with valid_from <= t < valid_to. The first version is valid from 1970, the current one to 9999-12-31. No PII (name and email stay in Silver and the snapshot). The row customer_key = unknown is the unknown member: customer_id and the descriptive columns are unknown.
+      business_area: "Customers"
+    description: "One row represents a version of a customer's data, used for tracking changes over time in a slowly changing dimension type 2 (SCD2) model."
     columns:
       - name: customer_key
-        description: Surrogate key (md5 of customer_id and the version start).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Surrogate key for a customer version, unique across all versions."
         data_tests:
           - unique
           - not_null
       - name: customer_id
-        description: Customer id.
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Unique identifier for a customer."
         data_tests:
           - not_null
       - name: region
-        description: Sales region.
+        meta:
+          pii: "no"
+        description: "Sales region of the customer."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [midwest, northeast, southeast, southwest, west, unknown]
       - name: segment
-        description: Customer segment.
+        meta:
+          pii: "no"
+        description: "Customer segment based on behavior or characteristics."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [at_risk, new, regular, vip, unknown]
       - name: account_status
-        description: Account status.
+        meta:
+          pii: "no"
+        description: "Current status of the customer's account."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [closed, open, unknown]
       - name: acquisition_channel
-        description: How the customer was acquired (source cust_src_cd).
+        meta:
+          pii: "no"
+        description: "Channel through which the customer was acquired."
       - name: is_marketing_opt_in
-        description: True if the customer opted in to marketing.
+        meta:
+          pii: "no"
+        description: "Indicator showing if the customer has opted in to marketing communications."
       - name: signup_ts
-        description: When the customer was created, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the customer signed up, in UTC."
       - name: valid_from
-        description: Start of this version (UTC); 1970-01-01 for the first version.
+        meta:
+          pii: "no"
+        description: "Start date of the version's validity, in UTC."
         data_tests:
           - not_null
       - name: valid_to
-        description: End of this version, exclusive (UTC); 9999-12-31 for the current version.
+        meta:
+          pii: "no"
+        description: "End date of the version's validity, exclusive, in UTC."
         data_tests:
           - not_null
       - name: is_current
-        description: True for the latest version of the customer.
+        meta:
+          pii: "no"
+        description: "Indicator for whether this version is the current one for the customer."
         data_tests:
           - not_null
 
   - name: fact_orders
     meta:
       owner: data-eng
-    description: >
-      One row per order. customer_key is the customer version valid when the order was placed ('unknown' for a blank or unknown customer_id). Revenue fields come from order_revenue. is_first_order marks the customer's earliest non-test order.
+      business_area: "Orders"
+    description: "One row represents an individual order placed on the online shop, capturing details such as order status, customer information, and financial details. It is used for analyzing order patterns, customer behavior, and revenue generation."
     columns:
       - name: order_id
-        description: Order id.
+        meta:
+          pii: "no"
+        description: "Unique identifier for the order."
         data_tests:
           - unique
           - not_null
       - name: customer_key
-        description: dim_customer version valid at order_ts ('unknown' if the customer is blank or unknown).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Version of the customer valid at the time the order was placed, or 'unknown' if the customer is blank or unknown."
         data_tests:
           - relationships:
               arguments:
@@ -322,13 +498,20 @@ models:
                 field: customer_key
           - not_null
       - name: customer_id
-        description: Customer id as on the order (blank for some orders).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Identifier of the customer as on the order, may be blank for some orders."
       - name: order_ts
-        description: When the order was placed, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the order was placed, in UTC."
         data_tests:
           - not_null
       - name: order_date
-        description: Business day of the order in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the order in America/New_York timezone."
         data_tests:
           - not_null
           - relationships:
@@ -336,89 +519,133 @@ models:
                 to: ref('dim_date')
                 field: calendar_date
       - name: order_state
-        description: Order status on the orders table (open, complete, cancelled, refunded).
+        meta:
+          pii: "no"
+        description: "Status of the order on the orders table, can be open, complete, cancelled, or refunded."
         data_tests:
           - accepted_values:
               arguments:
                 values: [open, complete, cancelled, refunded]
       - name: fulfillment_status
-        description: Status from order_status (placed, shipped, delivered, cancelled, refunded).
+        meta:
+          pii: "no"
+        description: "Status from order_status, indicating if the order is placed, shipped, delivered, cancelled, or refunded."
         data_tests:
           - accepted_values:
               arguments:
                 values: [placed, shipped, delivered, cancelled, refunded]
       - name: channel_code
-        description: "Sales channel: W web, M mobile."
+        meta:
+          pii: "no"
+        description: "Code indicating the sales channel, W for web and M for mobile."
         data_tests:
           - accepted_values:
               arguments:
                 values: [W, M]
       - name: total_amount
-        description: Gross item amount before discount (USD).
+        meta:
+          pii: "no"
+        description: "Gross item amount before discount in USD."
         data_tests:
           - not_null
       - name: discount_amount
-        description: Discount on the order (USD).
+        meta:
+          pii: "no"
+        description: "Discount applied to the order in USD."
         data_tests:
           - not_null
       - name: tax_amount
-        description: Tax (USD).
+        meta:
+          pii: "no"
+        description: "Tax amount for the order in USD."
       - name: shipping_amount
-        description: Shipping (USD).
+        meta:
+          pii: "no"
+        description: "Shipping cost for the order in USD."
       - name: net_revenue_amount
-        description: Net revenue from order_revenue (USD, no tax or shipping).
+        meta:
+          pii: "no"
+        description: "Net revenue from the order in USD, excluding tax and shipping."
       - name: counts_for_revenue
-        description: True if the order counts for revenue (not cancelled, not test, has a captured payment).
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order counts for revenue calculation."
         data_tests:
           - not_null
       - name: has_captured_payment
-        description: True if the order has a captured, partially refunded or refunded payment.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order has a captured, partially refunded, or refunded payment."
         data_tests:
           - not_null
       - name: is_test
-        description: True for test orders.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order is a test order."
         data_tests:
           - not_null
       - name: is_cancelled
-        description: True if either status source says cancelled.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order is cancelled."
         data_tests:
           - not_null
       - name: is_shipped
-        description: True if the order has a shipped time.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order has been shipped."
         data_tests:
           - not_null
       - name: is_delivered
-        description: True if the order has a delivered time.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order has been delivered."
         data_tests:
           - not_null
       - name: placed_date
-        description: Business day the order was placed, from order_status.
+        meta:
+          pii: "no"
+        description: "Business day the order was placed, derived from order_status."
       - name: shipped_date
-        description: Business day the order shipped.
+        meta:
+          pii: "no"
+        description: "Business day the order was shipped."
       - name: delivered_date
-        description: Business day the order was delivered.
+        meta:
+          pii: "no"
+        description: "Business day the order was delivered."
       - name: cancelled_date
-        description: Business day the order was cancelled.
+        meta:
+          pii: "no"
+        description: "Business day the order was cancelled."
       - name: days_to_deliver
-        description: Days from placed_date to delivered_date.
+        meta:
+          pii: "no"
+        description: "Number of days from the placed date to the delivered date."
       - name: is_first_order
-        description: True for the customer's earliest non-test order.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if this is the customer's earliest non-test order."
         data_tests:
           - not_null
 
   - name: fact_order_items
     meta:
       owner: data-eng
-    description: >
-      One row per order line, for lines whose order is in Silver. product_key is 'unknown' for a product no longer in dim_product; customer_key is the customer version valid when the order was placed.
+      business_area: "Orders"
+    description: "One row represents an individual item within an order, detailing the product, quantity, pricing, and other relevant information. It is used for analyzing order details and customer purchasing behavior."
     columns:
       - name: order_item_id
-        description: Order line id.
+        meta:
+          pii: "no"
+        description: "Unique identifier for each order line."
         data_tests:
           - unique
           - not_null
       - name: order_id
-        description: Order the line belongs to.
+        meta:
+          pii: "no"
+        description: "Identifier for the order to which the line belongs."
         data_tests:
           - not_null
           - relationships:
@@ -426,7 +653,9 @@ models:
                 to: ref('fact_orders')
                 field: order_id
       - name: product_key
-        description: dim_product key ('unknown' for a deleted product).
+        meta:
+          pii: "no"
+        description: "Key from the dim_product table, 'unknown' if the product has been deleted."
         data_tests:
           - relationships:
               arguments:
@@ -434,7 +663,10 @@ models:
                 field: product_key
           - not_null
       - name: customer_key
-        description: dim_customer version valid at the order time ('unknown' if none).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Key from the dim_customer table valid at the time of the order, 'unknown' if none."
         data_tests:
           - relationships:
               arguments:
@@ -442,23 +674,35 @@ models:
                 field: customer_key
           - not_null
       - name: product_id
-        description: Product id on the line.
+        meta:
+          pii: "no"
+        description: "Identifier for the product on the order line."
       - name: quantity
-        description: Units on the line.
+        meta:
+          pii: "no"
+        description: "Number of units of the product ordered, with common values ranging from 1 to 4."
         data_tests:
           - not_null
       - name: unit_price_amount
-        description: Price per unit (USD).
+        meta:
+          pii: "no"
+        description: "Price per unit of the product in USD."
         data_tests:
           - not_null
       - name: line_discount_amount
-        description: Discount on the line (USD).
+        meta:
+          pii: "no"
+        description: "Discount applied to the order line in USD."
       - name: line_amount
-        description: quantity * unit_price_amount - line_discount_amount (USD).
+        meta:
+          pii: "no"
+        description: "Total amount for the order line calculated as quantity times unit price minus discount."
         data_tests:
           - not_null
       - name: order_date
-        description: Business day of the order in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the order in America/New_York timezone, with common values from October 1 to October 6, 2026."
         data_tests:
           - not_null
           - relationships:
@@ -466,49 +710,67 @@ models:
                 to: ref('dim_date')
                 field: calendar_date
       - name: is_test_order
-        description: True if the order is a test order.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the order is a test order, with common values being True or False."
 
   - name: fact_payments
     meta:
       owner: data-eng
-    description: >
-      One row per payment.
+      business_area: "Payments"
+    description: "One row per payment, used to track and analyze payment transactions in the e-commerce platform."
     columns:
       - name: payment_id
-        description: Payment id.
+        meta:
+          pii: "no"
+        description: "Unique identifier for the payment."
         data_tests:
           - unique
           - not_null
       - name: order_id
-        description: Order the payment is for.
+        meta:
+          pii: "no"
+        description: "Identifier for the order the payment is for."
         data_tests:
           - not_null
       - name: payment_method_code
-        description: "Payment method: CC, DC, PP, GC or AP."
+        meta:
+          pii: "no"
+        description: "Code indicating the payment method used (CC, DC, PP, GC, AP)."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [CC, DC, PP, GC, AP]
       - name: payment_status
-        description: captured, failed, partially_refunded or refunded.
+        meta:
+          pii: "no"
+        description: "Status of the payment (captured, failed, partially_refunded, refunded)."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [captured, failed, partially_refunded, refunded]
       - name: payment_amount
-        description: Payment amount (USD).
+        meta:
+          pii: "no"
+        description: "Amount of the payment in USD."
         data_tests:
           - not_null
       - name: refund_amount
-        description: Amount refunded on the payment (USD); 0 if none.
+        meta:
+          pii: "no"
+        description: "Amount refunded on the payment in USD; 0 if none."
       - name: payment_ts
-        description: When the payment was made, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the payment was made, in UTC."
         data_tests:
           - not_null
       - name: payment_date
-        description: Business day of the payment in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the payment in America/New_York timezone."
         data_tests:
           - not_null
           - relationships:
@@ -516,29 +778,39 @@ models:
                 to: ref('dim_date')
                 field: calendar_date
       - name: is_failed
-        description: True if the payment failed.
+        meta:
+          pii: "no"
+        description: "Boolean flag indicating if the payment failed."
         data_tests:
           - not_null
       - name: response_code
-        description: Payment processor response code.
+        meta:
+          pii: "no"
+        description: "Code from the payment processor indicating the response to the payment attempt."
 
   - name: fact_returns
     meta:
       owner: data-eng
-    description: >
-      One row per return of an order line. customer_key is the customer version valid when the return was made; product_key is 'unknown' for a product no longer in dim_product. refund_amount and refund_date stay null until the refund is paid.
+      business_area: "Returns"
+    description: "One row per return of an order line, used to track and analyze return activities in the e-commerce platform."
     columns:
       - name: return_id
-        description: Return id.
+        meta:
+          pii: "no"
+        description: "Unique identifier for the return."
         data_tests:
           - unique
           - not_null
       - name: order_id
-        description: Order of the returned line.
+        meta:
+          pii: "no"
+        description: "Identifier of the order associated with the return."
         data_tests:
           - not_null
       - name: order_item_id
-        description: Returned order line.
+        meta:
+          pii: "no"
+        description: "Identifier of the order line that was returned."
         data_tests:
           - not_null
           - relationships:
@@ -546,7 +818,9 @@ models:
                 to: ref('fact_order_items')
                 field: order_item_id
       - name: product_key
-        description: dim_product key ('unknown' for a deleted product).
+        meta:
+          pii: "no"
+        description: "Key to the dim_product table, 'unknown' if the product is deleted."
         data_tests:
           - relationships:
               arguments:
@@ -554,7 +828,10 @@ models:
                 field: product_key
           - not_null
       - name: customer_key
-        description: dim_customer version valid at return_ts ('unknown' if none).
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Key to the dim_customer table valid at the time of return."
         data_tests:
           - relationships:
               arguments:
@@ -562,15 +839,24 @@ models:
                 field: customer_key
           - not_null
       - name: product_id
-        description: Product returned.
+        meta:
+          pii: "no"
+        description: "Identifier of the product that was returned."
       - name: customer_id
-        description: Customer who returned it.
+        meta:
+          pii: "yes"
+          pii_kind: "customer_id"
+        description: "Identifier of the customer who made the return."
       - name: return_ts
-        description: When the return was made, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the return was made, in UTC."
         data_tests:
           - not_null
       - name: return_date
-        description: Business day of the return in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the return in America/New_York timezone."
         data_tests:
           - not_null
           - relationships:
@@ -578,33 +864,45 @@ models:
                 to: ref('dim_date')
                 field: calendar_date
       - name: return_type
-        description: return, exchange or damaged.
+        meta:
+          pii: "no"
+        description: "Type of return, such as exchange or return."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: [return, exchange, damaged]
       - name: return_reason
-        description: Reason given.
+        meta:
+          pii: "no"
+        description: "Reason provided for the return."
         data_tests:
           - accepted_values:
               arguments:
                 values: [arrived_late, changed_mind, damaged_in_transit, defective, not_as_described, too_large, too_small]
       - name: refund_amount
-        description: Refunded amount (USD); null until paid.
+        meta:
+          pii: "no"
+        description: "Amount refunded in USD; null if not yet paid."
       - name: refund_ts
-        description: When the refund was paid, in UTC.
+        meta:
+          pii: "no"
+        description: "Timestamp when the refund was paid, in UTC; null if not yet paid."
       - name: refund_date
-        description: Business day of the refund in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the refund in America/New_York timezone; null if not yet paid."
 
   - name: agg_daily_sales_by_category
     meta:
       owner: data-eng
-    description: >
-      One row per order_date x category: orders, units and revenue_amount (sum of line_amount) of non-test order lines, by product category. Lines whose product is not in dim_product are in the category unknown. Not the net revenue of order_revenue (no refunds removed).
+      business_area: "Sales reporting"
+    description: "One row represents the aggregated sales data for a specific order date and product category, including the number of orders, units sold, and total revenue amount."
     columns:
       - name: order_date
-        description: Business day of the order in America/New_York.
+        meta:
+          pii: "no"
+        description: "Business day of the order in America/New_York."
         data_tests:
           - not_null
           - relationships:
@@ -612,30 +910,40 @@ models:
                 to: ref('dim_date')
                 field: calendar_date
       - name: category
-        description: Product category, or unknown for a product not in dim_product.
+        meta:
+          pii: "no"
+        description: "Product category, or unknown for a product not in dim_product."
         data_tests:
           - not_null
       - name: orders
-        description: Distinct orders with a line in this category on this day.
+        meta:
+          pii: "no"
+        description: "Distinct orders with a line in this category on this day."
         data_tests:
           - not_null
       - name: units
-        description: Units sold (sum of quantity).
+        meta:
+          pii: "no"
+        description: "Units sold (sum of quantity)."
         data_tests:
           - not_null
       - name: revenue_amount
-        description: Sum of line_amount (USD), before tax and shipping.
+        meta:
+          pii: "no"
+        description: "Sum of line_amount (USD), before tax and shipping."
         data_tests:
           - not_null
 
   - name: agg_weekly_returns_by_product
     meta:
       owner: data-eng
-    description: >
-      One row per week_start_date x product, as a cohort by sales week: units sold in the week, units of those lines that have a return (any time, so late returns raise old weeks) and return_rate = units_returned / units_sold (always 0 to 1; null when nothing was sold). A return counts its whole order line, once.
+      business_area: "Sales reporting"
+    description: "One row represents the sales and return data for a specific product during a particular week, used for analyzing weekly sales trends and return rates by product."
     columns:
       - name: week_start_date
-        description: Monday of the week (America/New_York).
+        meta:
+          pii: "no"
+        description: "The Monday of the week in America/New_York timezone."
         data_tests:
           - not_null
           - relationships:
@@ -643,7 +951,9 @@ models:
                 to: ref('dim_date')
                 field: calendar_date
       - name: product_key
-        description: dim_product key (unknown for a product not in dim_product).
+        meta:
+          pii: "no"
+        description: "The key for the product dimension, which is unknown for products not listed in the dim_product table."
         data_tests:
           - not_null
           - relationships:
@@ -651,18 +961,30 @@ models:
                 to: ref('dim_product')
                 field: product_key
       - name: product_id
-        description: Product id (-1 for unknown).
+        meta:
+          pii: "no"
+        description: "The unique identifier for the product, with -1 indicating an unknown product."
       - name: product_name
-        description: Product name.
+        meta:
+          pii: "no"
+        description: "The name of the product."
       - name: category
-        description: Product category.
+        meta:
+          pii: "no"
+        description: "The category to which the product belongs."
       - name: units_sold
-        description: Units on non-test order lines, by the week of the order.
+        meta:
+          pii: "no"
+        description: "The number of units sold on non-test order lines during the week."
         data_tests:
           - not_null
       - name: units_returned
-        description: Units on lines sold in this week that have a return (any time).
+        meta:
+          pii: "no"
+        description: "The number of units returned from the sales made in this week, regardless of when the return occurred."
         data_tests:
           - not_null
       - name: return_rate
-        description: units_returned / units_sold; null when units_sold is 0.
+        meta:
+          pii: "no"
+        description: "The ratio of units returned to units sold, calculated as units_returned divided by units_sold, with a value between 0 and 1, or null if no units were sold."
