@@ -35,6 +35,8 @@ JAR_PREFIX = "_jobs/jars/"
 PYTHON_PREFIX = "_jobs/python/"
 DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
 PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
+METADATA_PREFIX = "_metadata/"  # context JSON per table, and the published dbt manifest
+DBT_MANIFEST_KEY = f"{METADATA_PREFIX}dbt/manifest.json"  # scripts/publish_dbt_manifest.sh
 
 
 class LakehouseStack(Stack):
@@ -391,6 +393,8 @@ class LakehouseStack(Stack):
             self._perf(stage, silver)
         if stage.maintenance:
             self._maintenance(stage, silver)
+        if stage.metadata:
+            self._metadata(stage, silver)
 
         s3deploy.BucketDeployment(
             self,
@@ -413,6 +417,7 @@ class LakehouseStack(Stack):
                         "!silver_dq.py",
                         "!dq_alerts.py",
                         "!iceberg_maintenance.py",
+                        "!metadata_context.py",
                     ],
                 )
             ],
@@ -538,6 +543,107 @@ class LakehouseStack(Stack):
             prune=False,
             retain_on_delete=True,
         )
+
+    def _metadata(self, stage: Stage, silver) -> None:
+        """Table context (beta only): one Glue job that profiles every Silver and Gold table with
+        Deequ and writes one JSON per table under _metadata/context/ in the Silver bucket. It reads
+        the tables and the dbt manifest and writes only that prefix (and its Spark logs); it cannot
+        change a table."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        bronze_arn = f"arn:aws:s3:::{stage.bronze_bucket}"
+        dbs = (stage.silver_database, stage.gold_database,
+               stage.gold_colour_database("blue"), stage.gold_colour_database("green"))
+        script = f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}"
+        role = iam.Role(
+            self,
+            "MetadataContextRole",
+            role_name=stage.resource("metadata-context-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("metadata-context-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read Silver: tables, scripts, jars, configs
+                            actions=["s3:GetObject", "s3:ListBucket"],
+                            resources=[silver_arn, f"{silver_arn}/*"],
+                        ),
+                        iam.PolicyStatement(  # the only places it writes
+                            actions=["s3:PutObject"],
+                            resources=[f"{silver_arn}/{METADATA_PREFIX}*",
+                                       f"{silver_arn}/{SPARK_LOGS_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # read the Gold tables
+                            actions=["s3:GetObject", "s3:ListBucket"],
+                            resources=[gold_arn, f"{gold_arn}/*"],
+                        ),
+                        iam.PolicyStatement(  # the Bronze source configs (lineage)
+                            actions=["s3:GetObject"],
+                            resources=[f"{bronze_arn}/{CONFIG_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # read the tables; no create, update or delete
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                *[f"{glue_arn}:database/{db}" for db in dbs],
+                                *[f"{glue_arn}:table/{db}/*" for db in dbs],
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "metadata")
+
+        job = glue.CfnJob(
+            self,
+            "MetadataContext",
+            name=stage.metadata_job,
+            role=role.role_arn,
+            glue_version="5.0",
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl",
+                python_version="3",
+                script_location=f"{script}metadata_context.py",
+            ),
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,
+            timeout=60,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--datalake-formats": "iceberg",
+                "--stage": stage.name,
+                "--silver_bucket": stage.silver_bucket,
+                "--bronze_bucket": stage.bronze_bucket,
+                "--dbt_manifest": f"s3://{stage.silver_bucket}/{DBT_MANIFEST_KEY}",
+                "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.metadata_job}/"
+                ),
+                "--extra-py-files": f"{script}iceberg_maintenance.py",
+                "--extra-jars": ",".join(
+                    f"s3://{stage.silver_bucket}/{JAR_PREFIX}{jar}" for jar in DEEQU_JARS
+                ),
+                "--additional-python-modules": (
+                    f"s3://{stage.silver_bucket}/{PYTHON_PREFIX}{PYDEEQU_WHEEL}"
+                ),
+            },
+        )
+        tag_component(job, "metadata")
+        tag_workload(job, "metadata")
+        retain(role, job)
 
     def _maintenance(self, stage: Stage, silver) -> None:
         """Compaction (beta only): one Glue job, started daily by Airflow through the retry state

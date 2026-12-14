@@ -158,7 +158,9 @@ def test_names_carry_the_stage(templates, stage):
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
     maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
-    assert jobs == {f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
+    metadata_job = {f"edp-{n}-metadata-context"} if stage.metadata else set()
+    assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
+                    | metadata_job)
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -172,7 +174,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-glue-role",
         f"edp-{n}-silver-role",
     } | ({f"edp-{n}-perf-role"} if stage.perf else set()) | (
-        {f"edp-{n}-maintenance-role"} if stage.maintenance else set())
+        {f"edp-{n}-maintenance-role"} if stage.maintenance else set()) | (
+        {f"edp-{n}-metadata-context-role"} if stage.metadata else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -269,8 +272,8 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         for name, res in resources(templates, lake, "AWS::IAM::Role").items()
         if "RoleName" in res["Properties"]
     }
-    # the Bronze role, the Silver role, and beta's perf and maintenance roles
-    assert len(ours) == 2 + stage.perf + stage.maintenance
+    # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles
+    assert len(ours) == 2 + stage.perf + stage.maintenance + stage.metadata
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -1225,13 +1228,14 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "perf-build": "perf",
         "perf-join": "perf",
         "maintenance": "maintenance",
+        "metadata-context": "metadata",
     }
     for stage in STAGES:
         found = {}
         for res in resources(templates, f"edp-{stage.name}-lakehouse", "AWS::Glue::Job").values():
             name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
-        beta_only = {"perf-build", "perf-join", "maintenance"}
+        beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1398,7 +1402,7 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
         assert props["ExecutionClass"] == want, name
     nightly = {n for n in jobs if "-perf-" not in n}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
-        n for n in jobs if n.endswith("-maintenance")}
+        n for n in jobs if n.endswith(("-maintenance", "-metadata-context"))}
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -1413,3 +1417,35 @@ def test_a_busy_job_is_still_a_transient_failure_the_machine_retries():
     docs = (REPO_ROOT / "docs/failure-types.md").read_text()
     assert "ConcurrentRunsExceededException" in classifier
     assert "| Glue concurrent runs | transient |" in docs
+
+
+# ---------- Day 10: table context job ----------
+def test_metadata_context_job_is_beta_only_flex_and_reads_not_writes(templates):
+    lake = "edp-beta-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-metadata-context")
+    props = job["Properties"]
+    assert props["Command"]["ScriptLocation"] == (
+        f"s3://{BETA.silver_bucket}/_jobs/glue/metadata_context.py")
+    assert (props["WorkerType"], props["NumberOfWorkers"], props["ExecutionClass"]) == (
+        "G.1X", 2, "FLEX")
+    assert props["ExecutionProperty"] == {"MaxConcurrentRuns": 1}
+    args = props["DefaultArguments"]
+    assert args["--stage"] == "beta"
+    assert args["--dbt_manifest"] == f"s3://{BETA.silver_bucket}/_metadata/dbt/manifest.json"
+    assert args["--extra-py-files"].endswith("/_jobs/glue/iceberg_maintenance.py")
+    assert "deequ-2.0.21-spark-3.5.jar" in args["--extra-jars"]
+    assert "pydeequ-1.7.0" in args["--additional-python-modules"]
+    assert job["DeletionPolicy"] == "Retain"
+    for stage in (GAMMA, PROD):
+        assert "metadata-context" not in json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+    _, role = named(templates, lake, "AWS::IAM::Role", "RoleName", "edp-beta-metadata-context-role")
+    statements = [st for p in role["Properties"]["Policies"]
+                  for st in p["PolicyDocument"]["Statement"]]
+    actions = {a for st in statements for a in ([st["Action"]] if isinstance(st["Action"], str)
+                                                 else st["Action"])}
+    assert not [a for a in actions if not a.startswith("logs:") and a.split(":")[1].startswith(
+        ("Create", "Update", "Delete", "Batch", "Start"))]  # it can read tables, not change them
+    puts = [st for st in statements if "s3:PutObject" in st["Action"]]
+    assert len(puts) == 1  # one place to write, and only these two prefixes
+    assert puts[0]["Resource"] == [f"arn:aws:s3:::{BETA.silver_bucket}/_metadata/*",
+                                   f"arn:aws:s3:::{BETA.silver_bucket}/_spark-logs/*"]

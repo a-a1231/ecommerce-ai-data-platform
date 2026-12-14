@@ -39,6 +39,8 @@ class Stage:
     perf: bool = False
     # The daily compaction job (glue/iceberg_maintenance.py, scheduled by Airflow). Beta only.
     maintenance: bool = False
+    # The table context job (glue/metadata_context.py, run by hand or by a later DAG). Beta only.
+    metadata: bool = False
     # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
     # has no stage dimension in a way that matters (job names carry the stage) and the free tier
     # allows 10 custom metrics and 10 alarms in the account.
@@ -88,6 +90,10 @@ class Stage:
         return self.resource("maintenance")
 
     @property
+    def metadata_job(self) -> str:
+        return self.resource("metadata-context")
+
+    @property
     def perf_database(self) -> str:
         return f"edp_{self.name}_perf"  # beta only; made by the perf-build job
 
@@ -116,6 +122,7 @@ BETA = Stage(
     "beta",
     perf=True,
     maintenance=True,
+    metadata=True,
     job_alarms=True,
     alarms=True,
     silver_nightly=True,
