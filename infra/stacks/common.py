@@ -47,8 +47,8 @@ def tag_component(construct: Construct, component: str) -> None:
 
 def tag_workload(construct: Construct, workload: str) -> None:
     """The cost allocation tag: what a Glue job or state machine's bill belongs to (bronze,
-    silver, gold, backfill, recovery, perf, maintenance). Activate it under Billing and Cost
-    Management > Cost allocation tags."""
+    silver, gold, backfill, recovery, perf, maintenance, metadata). Activate it under Billing and
+    Cost Management > Cost allocation tags."""
     Tags.of(construct).add("workload", workload)
 
 

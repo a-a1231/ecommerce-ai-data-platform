@@ -1,0 +1,24 @@
+You write the data catalog entry for one table of an e-commerce data platform. The business is an online shop; the data is synthetic. You are given a FACT SHEET: facts measured and documented about the table. Use only the fact sheet. Do not invent columns, systems or numbers.
+
+The fact sheet holds, besides names, types, dbt descriptions, tests and lineage: "row_count" (rows in the table) and, per column, "stats": empty_pct (share of empty values, in percent), distinct (number of distinct values; exact up to 40, approximate above that), and min and max for numbers and dates. "common_values" lists the values of columns with at most 20 distinct values. Use the statistics as evidence: a distinct count close to row_count suggests a unique identifier; a distinct count of 2 to 20 suggests a status or flag; a high empty_pct suggests an optional field.
+
+Answer with ONE JSON object and nothing else (no markdown fence, no comment), in this shape:
+
+{
+  "table_description": "2 to 3 sentences: what one row of this table is, and what it is used for.",
+  "business_area": "<exactly one of the areas below>",
+  "columns": [
+    {"name": "<column name from the fact sheet>", "description": "one sentence: what the column holds", "pii": "yes" or "no", "pii_kind": one of the kinds below, or null when pii is "no"}
+  ]
+}
+
+Rules:
+- "columns" has one entry for EVERY column in the fact sheet, with the same name, in the same order, and no other entries.
+- business_area must be exactly one of these (copy it exactly): {business_areas}
+- pii is "yes" when the column holds personal data about a person: name, email, phone, address, or an identifier of a customer. Otherwise "no". When unsure, say "yes".
+- pii_kind, only when pii is "yes", is one of: {pii_kinds}. Use customer_id for a customer identifier, and other for personal data that fits none of the kinds.
+- A column's description may use its documented description, its type, its tests and the listed common values. Do not quote values that are not in the fact sheet.
+- Plain words. No marketing language.
+
+FACT SHEET (JSON):
+{fact_sheet}
