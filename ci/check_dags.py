@@ -44,14 +44,16 @@ def glue_run_problems(where, task, job, pool=None):
     """A nightly Bronze or Silver load starts the stage's retry state machine and waits for it.
     Retries live only in the state machine, so Airflow's are 0."""
     out = []
-    if type(task).__name__ != "StepFunctionStartExecutionOperator":
-        return [f"{where}: is a {type(task).__name__}, want StepFunctionStartExecutionOperator"]
+    if type(task).__name__ != "GlueRunOperator":
+        return [f"{where}: is a {type(task).__name__}, want GlueRunOperator"]
+    if "StepFunctionStartExecutionOperator" not in [c.__name__ for c in type(task).__mro__]:
+        return [f"{where}: GlueRunOperator must start a Step Functions execution"]
     if not str(task.state_machine_arn).endswith(f":stateMachine:edp-{stage}-glue-run"):
         out.append(f"{where}: state machine is {task.state_machine_arn!r}")
     if (task.input or {}).get("job_name") != job:
         out.append(f"{where}: job_name is {(task.input or {}).get('job_name')!r}, want {job!r}")
-    if not task.deferrable:
-        out.append(f"{where}: must be deferrable, so it waits for the execution")
+    if task.deferrable:  # aiobotocore cannot read the laptop's aws login session (edp_glue_run.py)
+        out.append(f"{where}: must not be deferrable on the laptop; GlueRunOperator polls itself")
     if task.retries != 0:
         out.append(f"{where}: retries is {task.retries}, must be 0 (the state machine retries)")
     if pool and task.pool != pool:

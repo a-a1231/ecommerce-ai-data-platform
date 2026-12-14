@@ -2,11 +2,15 @@
 
 The state machine (infra/stacks/glue_run.py) is the only place that retries: it classifies a failure
 (docs/failure-types.md), retries a transient one 3 times after 2, 4 and 8 minutes, and sends one
-[HIGH] message for the rest. So these tasks have Airflow retries 0. The task is deferrable, which
-keeps its pool slot (glue_bronze has include_deferred) while the Triggerer polls the execution.
+[HIGH] message for the rest. So these tasks have Airflow retries 0. The task starts the execution
+and waits for it itself (polling with plain boto3), holding its pool slot and a worker slot.
+On MWAA the deferrable operator works (credentials from the execution role); here aiobotocore
+can't read the laptop's aws login session, so the Triggerer would fail every wait.
 """
 import os
 from datetime import timedelta
+
+from edp_sfn_wait import wait_for_execution
 
 from airflow.providers.amazon.aws.operators.step_function import StepFunctionStartExecutionOperator
 
@@ -19,13 +23,24 @@ WAIT_DELAY = 30  # seconds between polls
 WAIT_MAX_ATTEMPTS = 5 * 3600 // WAIT_DELAY
 
 
+class GlueRunOperator(StepFunctionStartExecutionOperator):
+    """Start the execution (not deferrable: the provider's non-deferrable start returns at once),
+    then poll it until it ends. A failed execution fails the task, so the DAG fails closed."""
+
+    def execute(self, context):
+        arn = super().execute(context)
+        return wait_for_execution(
+            self.hook.conn.describe_execution, arn, self.waiter_delay, self.waiter_max_attempts
+        )
+
+
 def glue_run(task_id, job_name, arguments, **kwargs):
     """arguments: the Glue job's script_args ({"--source": ..., "--stage": ...})."""
-    return StepFunctionStartExecutionOperator(
+    return GlueRunOperator(
         task_id=task_id,
         state_machine_arn=STATE_MACHINE_ARN,
         state_machine_input={"job_name": job_name, "arguments": arguments},
-        deferrable=True,
+        deferrable=False,
         waiter_delay=WAIT_DELAY,
         waiter_max_attempts=WAIT_MAX_ATTEMPTS,
         retries=0,  # retries live in the state machine
