@@ -39,7 +39,8 @@ class Stage:
     perf: bool = False
     # The daily compaction job (glue/iceberg_maintenance.py, scheduled by Airflow). Beta only.
     maintenance: bool = False
-    # The table context job (glue/metadata_context.py, run by hand or by a later DAG). Beta only.
+    # The table context job (glue/metadata_context.py) and the LLM draft job
+    # (glue/metadata_enrich.py), run by hand or by a later DAG. Beta only.
     metadata: bool = False
     # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
     # has no stage dimension in a way that matters (job names carry the stage) and the free tier
@@ -92,6 +93,10 @@ class Stage:
     @property
     def metadata_job(self) -> str:
         return self.resource("metadata-context")
+
+    @property
+    def enrich_job(self) -> str:
+        return self.resource("metadata-enrich")
 
     @property
     def perf_database(self) -> str:

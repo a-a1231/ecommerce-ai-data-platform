@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from aws_cdk import Stack
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
@@ -36,6 +38,8 @@ PYTHON_PREFIX = "_jobs/python/"
 DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
 PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
 METADATA_PREFIX = "_metadata/"  # context JSON per table, and the published dbt manifest
+ENRICH_CODE_PREFIX = f"{METADATA_PREFIX}code/"  # the enrich script, inside its role's one prefix
+NOVA_PRICE_FILE = REPO_ROOT / "config" / "metadata" / "nova_pro_price.json"  # the model id, once
 DBT_MANIFEST_KEY = f"{METADATA_PREFIX}dbt/manifest.json"  # scripts/publish_dbt_manifest.sh
 
 
@@ -395,6 +399,7 @@ class LakehouseStack(Stack):
             self._maintenance(stage, silver)
         if stage.metadata:
             self._metadata(stage, silver)
+            self._enrich(stage, silver)
 
         s3deploy.BucketDeployment(
             self,
@@ -644,6 +649,97 @@ class LakehouseStack(Stack):
         tag_component(job, "metadata")
         tag_workload(job, "metadata")
         retain(role, job)
+
+    def _enrich(self, stage: Stage, silver) -> None:
+        """LLM drafts (beta only): a small Python shell job that asks Amazon Nova Pro for a
+        description and tags per table. Its role may invoke that one model and read and write only
+        _metadata/ in the Silver bucket (the script, prompt and config are deployed there too). It
+        never touches the Glue Catalog. Python shell jobs have no Flex class."""
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        model_id = json.loads(NOVA_PRICE_FILE.read_text())["model_id"]
+        role = iam.Role(
+            self,
+            "MetadataEnrichRole",
+            role_name=stage.resource("metadata-enrich-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("metadata-enrich"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read and write _metadata/ and nothing else
+                            actions=["s3:GetObject", "s3:PutObject"],
+                            resources=[f"{silver_arn}/{METADATA_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # list only that prefix
+                            actions=["s3:ListBucket"],
+                            resources=[silver_arn],
+                            conditions={"StringLike": {"s3:prefix": [f"{METADATA_PREFIX}*"]}},
+                        ),
+                        iam.PolicyStatement(  # Amazon Nova Pro only
+                            actions=["bedrock:InvokeModel"],
+                            resources=[
+                                f"arn:aws:bedrock:{stage.region}::foundation-model/{model_id}"
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "metadata")
+
+        job = glue.CfnJob(
+            self,
+            "MetadataEnrich",
+            name=stage.enrich_job,
+            role=role.role_arn,
+            glue_version="3.0",  # Python shell jobs run Python 3.9 on Glue 3.0
+            command=glue.CfnJob.JobCommandProperty(
+                name="pythonshell",
+                python_version="3.9",
+                script_location=(
+                    f"s3://{stage.silver_bucket}/{ENRICH_CODE_PREFIX}metadata_enrich.py"
+                ),
+            ),
+            max_capacity=0.0625,  # the smallest Python shell size
+            timeout=60,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--stage": stage.name,
+                "--silver_bucket": stage.silver_bucket,
+                # the Python 3.9 environment's own boto3 predates the Converse API
+                "--additional-python-modules": "boto3==1.35.99",
+                "--enable-continuous-cloudwatch-log": "true",
+            },
+        )
+        tag_component(job, "metadata")
+        tag_workload(job, "metadata")
+        retain(role, job)
+
+        for id_, source, prefix in (
+            ("MetadataEnrichCode", s3deploy.Source.asset(
+                str(REPO_ROOT / "glue"), exclude=["*", "!metadata_enrich.py"]), ENRICH_CODE_PREFIX),
+            ("MetadataPrompts", s3deploy.Source.asset(str(REPO_ROOT / "prompts")),
+             f"{METADATA_PREFIX}prompts/"),
+            ("MetadataConfig", s3deploy.Source.asset(str(REPO_ROOT / "config" / "metadata")),
+             f"{METADATA_PREFIX}config/"),
+        ):
+            s3deploy.BucketDeployment(
+                self,
+                id_,
+                sources=[source],
+                destination_bucket=silver,
+                destination_key_prefix=prefix,
+                prune=False,
+                retain_on_delete=True,
+            )
 
     def _maintenance(self, stage: Stage, silver) -> None:
         """Compaction (beta only): one Glue job, started daily by Airflow through the retry state
