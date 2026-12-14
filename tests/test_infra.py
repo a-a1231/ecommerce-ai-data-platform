@@ -154,14 +154,15 @@ def test_names_carry_the_stage(templates, stage):
         f"edp_{n}_gold",
         f"edp_{n}_gold_blue",  # blue-green Gold: dbt builds into one, the views in edp_<n>_gold
         f"edp_{n}_gold_green",  # point at the other
-    }
+    } | ({f"edp_{n}_metadata"} if stage.metadata else set())  # the review decisions (Iceberg)
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
     maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
     metadata_job = {f"edp-{n}-metadata-context"} if stage.metadata else set()
     enrich_job = {f"edp-{n}-metadata-enrich"} if stage.metadata else set()
+    publish_job = {f"edp-{n}-metadata-publish"} if stage.metadata else set()
     assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
-                    | metadata_job | enrich_job)
+                    | metadata_job | enrich_job | publish_job)
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -176,7 +177,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp-{n}-silver-role",
     } | ({f"edp-{n}-perf-role"} if stage.perf else set()) | (
         {f"edp-{n}-maintenance-role"} if stage.maintenance else set()) | (
-        {f"edp-{n}-metadata-context-role", f"edp-{n}-metadata-enrich-role"}
+        {f"edp-{n}-metadata-context-role", f"edp-{n}-metadata-enrich-role",
+         f"edp-{n}-metadata-publish-role"}
         if stage.metadata else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
@@ -275,7 +277,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         if "RoleName" in res["Properties"]
     }
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 2 * stage.metadata
+    assert len(ours) == 2 + stage.perf + stage.maintenance + 3 * stage.metadata
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -688,8 +690,9 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     prefixes = sorted(p["DestinationBucketKeyPrefix"] for p in props)
     perf_scripts = ["_jobs/glue/"] if stage.perf else []  # the perf scripts, beta only
     maintenance_config = ["_jobs/config/maintenance/"] if stage.maintenance else []
-    enrich_files = ["_metadata/code/", "_metadata/config/", "_metadata/prompts/"] \
-        if stage.metadata else []
+    enrich_files = ["_metadata/code/", "_metadata/code/",  # the enrich and publish scripts
+                    "_metadata/config/", "_metadata/prompts/",
+                    "_metadata/review/"] if stage.metadata else []  # the merged review sheet
     assert prefixes == [
         "_jobs/config/dq/",
         *maintenance_config,
@@ -1235,6 +1238,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "maintenance": "maintenance",
         "metadata-context": "metadata",
         "metadata-enrich": "metadata",
+        "metadata-publish": "metadata",
     }
     for stage in STAGES:
         found = {}
@@ -1242,7 +1246,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
             name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
         beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context",
-                     "metadata-enrich"}
+                     "metadata-enrich", "metadata-publish"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1411,7 +1415,8 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
         assert (props["WorkerType"], props["NumberOfWorkers"]) == ("G.1X", 2), name
         want = "STANDARD" if "-perf-" in name else "FLEX"
         assert props["ExecutionClass"] == want, name
-    nightly = {n for n in jobs if "-perf-" not in n and not n.endswith("-metadata-enrich")}
+    nightly = {n for n in jobs if "-perf-" not in n
+               and not n.endswith(("-metadata-enrich", "-metadata-publish"))}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
         n for n in jobs if n.endswith(("-maintenance", "-metadata-context"))}
 
@@ -1491,3 +1496,75 @@ def test_metadata_enrich_job_is_a_python_shell_job_that_can_only_call_nova_pro(t
     assert not [a for a in actions if "*" in a]
     for stage in (GAMMA, PROD):
         assert "metadata-enrich" not in json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+
+
+# ---------- Day 10 Task 3: publish the reviewed text ----------
+def _publish_statements(templates):
+    _, role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName",
+                    "edp-beta-metadata-publish-role")
+    (policy,) = role["Properties"]["Policies"]
+    return policy["PolicyDocument"]["Statement"]
+
+
+def _as_list(value):
+    return [value] if isinstance(value, str) else list(value)
+
+
+def test_metadata_publish_job_is_a_beta_only_python_shell_job(templates):
+    lake = "edp-beta-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-metadata-publish")
+    props = job["Properties"]
+    assert props["Command"] == {
+        "Name": "pythonshell", "PythonVersion": "3.9",
+        "ScriptLocation": f"s3://{BETA.silver_bucket}/_metadata/code/metadata_publish.py"}
+    assert props["MaxCapacity"] == 0.0625 and props["ExecutionProperty"] == {"MaxConcurrentRuns": 1}
+    args = props["DefaultArguments"]
+    assert args["--workgroup"] == "edp-beta-metadata"
+    assert "--reviewer" not in args  # given at each start: who merged the sheet
+    assert args["--additional-python-modules"] == "boto3==1.35.99"
+    assert as_dict(props["Tags"])["workload"] == "metadata" and job["DeletionPolicy"] == "Retain"
+    for stage in (GAMMA, PROD):
+        text = json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+        assert "metadata-publish" not in text and f"edp_{stage.name}_metadata" not in text
+
+
+def test_metadata_database_and_workgroup_belong_to_the_publish_job(templates):
+    lake = "edp-beta-lakehouse"
+    names = {r["Properties"]["DatabaseInput"]["Name"]: r
+             for r in resources(templates, lake, "AWS::Glue::Database").values()}
+    assert names["edp_beta_metadata"]["DeletionPolicy"] == "Retain"
+    assert names["edp_beta_metadata"]["Properties"]["DatabaseInput"]["LocationUri"] == (
+        f"s3://{BETA.silver_bucket}/_metadata/review_tables/")
+    _, wg = named(templates, lake, "AWS::Athena::WorkGroup", "Name", "edp-beta-metadata")
+    config = wg["Properties"]["WorkGroupConfiguration"]
+    assert config["ResultConfiguration"]["OutputLocation"] == (
+        f"s3://{BETA.silver_bucket}/_metadata/athena/")
+    assert config["EnforceWorkGroupConfiguration"] is True
+    assert config["BytesScannedCutoffPerQuery"] == 1024**3
+
+
+def test_metadata_publish_role_can_update_silver_definitions_and_nothing_wider(templates):
+    statements = _publish_statements(templates)
+    actions = {a for st in statements for a in _as_list(st["Action"])}
+    assert not [a for a in actions if "*" in a]
+    assert not [a for a in actions if a.startswith("bedrock:")]
+    assert not [a for a in actions if a in ("glue:DeleteTable", "glue:DeleteDatabase",
+                                            "glue:CreateDatabase", "s3:DeleteObject")]
+    silver_arn = "arn:aws:glue:us-east-1:496744632397:table/edp_beta_silver/*"
+    silver = [st for st in statements if "glue:UpdateTable" in _as_list(st["Action"])
+              and silver_arn in _as_list(st["Resource"])]
+    assert len(silver) == 1
+    assert "glue:CreateTable" not in _as_list(silver[0]["Action"])  # it cannot add a Silver table
+    creates = [st for st in statements if "glue:CreateTable" in _as_list(st["Action"])]
+    assert len(creates) == 1  # only the review table, in its own database
+    assert all("edp_beta_metadata" in r or r.endswith(":catalog")
+               for r in _as_list(creates[0]["Resource"]))
+    # S3 is limited to _metadata/ and Athena to the one workgroup
+    for st in statements:
+        if any(a.startswith("s3:") for a in _as_list(st["Action"])) and \
+                "s3:GetBucketLocation" not in _as_list(st["Action"]):
+            assert "Condition" in st or st["Resource"] == (
+                f"arn:aws:s3:::{BETA.silver_bucket}/_metadata/*")
+    athena_st = [st for st in statements if _as_list(st["Action"])[0].startswith("athena:")]
+    assert [st["Resource"] for st in athena_st] == [
+        "arn:aws:athena:us-east-1:496744632397:workgroup/edp-beta-metadata"]

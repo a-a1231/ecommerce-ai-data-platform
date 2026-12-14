@@ -31,6 +31,9 @@ docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-
 (cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk synth --quiet --no-notices)    # local only, needs no AWS credentials
 # cdk bootstrap / import / deploy: beta only, not run yet. The order is in infra/README.md
 .venv/bin/python scripts/stage_check.py --stage beta     # runs the Bronze job, then count(*) > 0 via Athena (AWS; CI uses it in cd.yml)
+.venv/bin/python scripts/build_review_sheet.py             # beta, AWS: 21 drafts from S3 -> review/metadata_review.csv (the PR merge is the approval)
+.venv/bin/python scripts/apply_gold_docs.py [--check]       # offline: reviewed Gold text -> dbt/models/schema.yml (refuses empty decisions)
+# glue/metadata_publish.py (job edp-beta-metadata-publish, --reviewer <name> [--validate_only true]): Silver text -> Glue Catalog, every decision -> edp_beta_metadata.review_decisions
 # Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```

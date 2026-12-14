@@ -26,3 +26,8 @@ models:
     # Every Gold model is an Iceberg table, rebuilt in full on each run (decision 6A).
     +materialized: table
     +table_type: iceberg
+    # Each build writes the model and column descriptions of schema.yml to the Glue Catalog (the
+    # reviewed text from review/metadata_review.csv, scripts/apply_gold_docs.py).
+    +persist_docs:
+      relation: true
+      columns: true

@@ -39,6 +39,10 @@ DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
 PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
 METADATA_PREFIX = "_metadata/"  # context JSON per table, and the published dbt manifest
 ENRICH_CODE_PREFIX = f"{METADATA_PREFIX}code/"  # the enrich script, inside its role's one prefix
+PUBLISH_CODE_PREFIX = ENRICH_CODE_PREFIX  # the publish script lives next to it
+REVIEW_PREFIX = f"{METADATA_PREFIX}review/"  # the merged review sheet (review/metadata_review.csv)
+REVIEW_TABLES_PREFIX = f"{METADATA_PREFIX}review_tables/"  # the Iceberg review table's files
+ATHENA_RESULTS_PREFIX = f"{METADATA_PREFIX}athena/"  # query results of the metadata workgroup
 NOVA_PRICE_FILE = REPO_ROOT / "config" / "metadata" / "nova_pro_price.json"  # the model id, once
 DBT_MANIFEST_KEY = f"{METADATA_PREFIX}dbt/manifest.json"  # scripts/publish_dbt_manifest.sh
 
@@ -400,6 +404,7 @@ class LakehouseStack(Stack):
         if stage.metadata:
             self._metadata(stage, silver)
             self._enrich(stage, silver)
+            self._publish(stage, silver)
 
         s3deploy.BucketDeployment(
             self,
@@ -730,6 +735,154 @@ class LakehouseStack(Stack):
              f"{METADATA_PREFIX}prompts/"),
             ("MetadataConfig", s3deploy.Source.asset(str(REPO_ROOT / "config" / "metadata")),
              f"{METADATA_PREFIX}config/"),
+        ):
+            s3deploy.BucketDeployment(
+                self,
+                id_,
+                sources=[source],
+                destination_bucket=silver,
+                destination_key_prefix=prefix,
+                prune=False,
+                retain_on_delete=True,
+            )
+
+    def _publish(self, stage: Stage, silver) -> None:
+        """Publish reviewed text (beta only): a small Python shell job that reads the merged review
+        sheet and (1) writes descriptions, comments, business_area and pii tags to the Silver
+        tables in the Glue Catalog, (2) records every decision in an Iceberg table in its own
+        database through its own Athena workgroup. The role reads and updates the Silver table
+        definitions (not their data: no S3 access outside _metadata/), cannot create or delete a
+        Silver table, and can create and change tables only in the metadata database."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        meta_db = stage.metadata_database
+        database = glue.CfnDatabase(
+            self,
+            "MetadataDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=meta_db,
+                description="Review decisions for the table descriptions (Iceberg)",
+                location_uri=f"s3://{stage.silver_bucket}/{REVIEW_TABLES_PREFIX}",
+            ),
+        )
+        tag_component(database, "metadata")
+
+        workgroup = athena.CfnWorkGroup(
+            self,
+            "MetadataWorkGroup",
+            name=stage.metadata_workgroup,
+            description="Writes the review decisions table; results in the Silver bucket",
+            work_group_configuration=athena.CfnWorkGroup.WorkGroupConfigurationProperty(
+                result_configuration=athena.CfnWorkGroup.ResultConfigurationProperty(
+                    output_location=f"s3://{stage.silver_bucket}/{ATHENA_RESULTS_PREFIX}"
+                ),
+                enforce_work_group_configuration=True,
+                bytes_scanned_cutoff_per_query=1024**3,  # 1 GB
+                managed_query_results_configuration=(
+                    athena.CfnWorkGroup.ManagedQueryResultsConfigurationProperty(enabled=False)
+                ),
+            ),
+        )
+        tag_component(workgroup, "metadata")
+
+        role = iam.Role(
+            self,
+            "MetadataPublishRole",
+            role_name=stage.resource("metadata-publish-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("metadata-publish"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # the sheet, the config, the review table, results
+                            actions=["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"],
+                            resources=[f"{silver_arn}/{METADATA_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # list only that prefix
+                            actions=["s3:ListBucket"],
+                            resources=[silver_arn],
+                            conditions={"StringLike": {"s3:prefix": [f"{METADATA_PREFIX}*"]}},
+                        ),
+                        iam.PolicyStatement(  # Athena asks for the bucket's region
+                            actions=["s3:GetBucketLocation"],
+                            resources=[silver_arn],
+                        ),
+                        iam.PolicyStatement(  # read the Silver table definitions, update them
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:UpdateTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{stage.silver_database}",
+                                f"{glue_arn}:table/{stage.silver_database}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # the review table, in its own database only
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:CreateTable", "glue:UpdateTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{meta_db}",
+                                f"{glue_arn}:table/{meta_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Athena, in the metadata workgroup only
+                            actions=["athena:StartQueryExecution", "athena:GetQueryExecution",
+                                     "athena:GetQueryResults", "athena:StopQueryExecution"],
+                            resources=[
+                                f"arn:aws:athena:{stage.region}:{stage.account}"
+                                f":workgroup/{stage.metadata_workgroup}"
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "metadata")
+
+        job = glue.CfnJob(
+            self,
+            "MetadataPublish",
+            name=stage.publish_job,
+            role=role.role_arn,
+            glue_version="3.0",  # Python shell jobs run Python 3.9 on Glue 3.0
+            command=glue.CfnJob.JobCommandProperty(
+                name="pythonshell",
+                python_version="3.9",
+                script_location=(
+                    f"s3://{stage.silver_bucket}/{PUBLISH_CODE_PREFIX}metadata_publish.py"
+                ),
+            ),
+            max_capacity=0.0625,  # the smallest Python shell size
+            timeout=30,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--stage": stage.name,
+                "--silver_bucket": stage.silver_bucket,
+                "--workgroup": stage.metadata_workgroup,
+                # --reviewer is given at each start (who merged the sheet)
+                # the Python 3.9 environment's own boto3 predates update_table's VersionId
+                "--additional-python-modules": "boto3==1.35.99",
+                "--enable-continuous-cloudwatch-log": "true",
+            },
+        )
+        tag_component(job, "metadata")
+        tag_workload(job, "metadata")
+        retain(database, workgroup, role, job)
+
+        for id_, source, prefix in (
+            ("MetadataPublishCode", s3deploy.Source.asset(
+                str(REPO_ROOT / "glue"), exclude=["*", "!metadata_publish.py"]),
+             PUBLISH_CODE_PREFIX),
+            ("MetadataReviewSheet", s3deploy.Source.asset(
+                str(REPO_ROOT / "review"), exclude=["*", "!metadata_review.csv"]), REVIEW_PREFIX),
         ):
             s3deploy.BucketDeployment(
                 self,
