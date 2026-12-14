@@ -1,0 +1,7 @@
+{
+  "model_id": "amazon.nova-pro-v1:0",
+  "region": "us-east-1",
+  "usd_per_1k_input_tokens": 0.0008,
+  "usd_per_1k_output_tokens": 0.0032,
+  "note": "On-demand price per 1,000 tokens as published by AWS; not checked against the price list API. The draft files also store the token counts, so the cost can be recomputed."
+}

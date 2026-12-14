@@ -1,0 +1,14 @@
+{
+  "business_areas": [
+    "Customers",
+    "Catalog",
+    "Orders",
+    "Payments",
+    "Returns",
+    "Fulfilment",
+    "Shopping activity",
+    "Sales reporting",
+    "Data platform"
+  ],
+  "pii_kinds": ["name", "email", "phone", "address", "customer_id", "other"]
+}
