@@ -1,0 +1,205 @@
+{
+  "table": "edp_beta_silver.orders",
+  "database": "edp_beta_silver",
+  "name": "orders",
+  "layer": "silver",
+  "stage": "beta",
+  "description": "Silver orders: one current row per order.",
+  "owner": "data-eng",
+  "row_count": 60,
+  "lineage": {
+    "upstream": [
+      "edp_beta_bronze.orders"
+    ],
+    "keys": [
+      "order_id"
+    ],
+    "renames": {
+      "ord_sts_cd": "status"
+    },
+    "source_systems": [
+      "dms.orders",
+      "dms_rebase.orders"
+    ]
+  },
+  "tests": [],
+  "columns": [
+    {
+      "name": "order_id",
+      "type": "bigint",
+      "description": "Order key.",
+      "tests": [
+        {
+          "name": "unique",
+          "column": "order_id",
+          "args": {}
+        }
+      ],
+      "profile": {
+        "type": "bigint",
+        "empty_pct": 0.0,
+        "distinct": 62,
+        "min": 1.0,
+        "max": 60.0,
+        "top_values": []
+      }
+    },
+    {
+      "name": "customer_id",
+      "type": "string",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "string",
+        "empty_pct": 0.0,
+        "distinct": 63,
+        "min": null,
+        "max": null,
+        "top_values": []
+      }
+    },
+    {
+      "name": "order_ts",
+      "type": "timestamp",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "timestamp",
+        "empty_pct": 0.0,
+        "distinct": 28,
+        "min": "2026-11-01T10:00:00",
+        "max": "2026-11-28T10:00:00",
+        "top_values": []
+      }
+    },
+    {
+      "name": "total_amount",
+      "type": "decimal(12,2)",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "decimal(12,2)",
+        "empty_pct": 0.0,
+        "distinct": 58,
+        "min": 11.5,
+        "max": 70.5,
+        "top_values": []
+      }
+    },
+    {
+      "name": "discount_amount",
+      "type": "decimal(12,2)",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "decimal(12,2)",
+        "empty_pct": 20.0,
+        "distinct": 1,
+        "min": 1.0,
+        "max": 1.0,
+        "top_values": [
+          {
+            "value": "1.00",
+            "count": 48
+          }
+        ]
+      }
+    },
+    {
+      "name": "is_test",
+      "type": "boolean",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "boolean",
+        "empty_pct": 0.0,
+        "distinct": 2,
+        "min": null,
+        "max": null,
+        "top_values": [
+          {
+            "value": false,
+            "count": 52
+          },
+          {
+            "value": true,
+            "count": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "status",
+      "type": "string",
+      "description": "open, complete, cancelled, refunded.",
+      "tests": [],
+      "profile": {
+        "type": "string",
+        "empty_pct": 0.0,
+        "distinct": 4,
+        "min": null,
+        "max": null,
+        "top_values": [
+          {
+            "value": "cancelled",
+            "count": 15
+          },
+          {
+            "value": "complete",
+            "count": 15
+          },
+          {
+            "value": "open",
+            "count": 15
+          },
+          {
+            "value": "refunded",
+            "count": 15
+          }
+        ]
+      }
+    },
+    {
+      "name": "ord_chan_cd",
+      "type": "string",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "string",
+        "empty_pct": 0.0,
+        "distinct": 3,
+        "min": null,
+        "max": null,
+        "top_values": [
+          {
+            "value": "app",
+            "count": 20
+          },
+          {
+            "value": "store",
+            "count": 20
+          },
+          {
+            "value": "web",
+            "count": 20
+          }
+        ]
+      }
+    },
+    {
+      "name": "ord_ref_2",
+      "type": "string",
+      "description": "",
+      "tests": [],
+      "profile": {
+        "type": "string",
+        "empty_pct": 0.0,
+        "distinct": 59,
+        "min": null,
+        "max": null,
+        "top_values": []
+      }
+    }
+  ],
+  "generated_at": "2026-12-14T12:00:00Z"
+}

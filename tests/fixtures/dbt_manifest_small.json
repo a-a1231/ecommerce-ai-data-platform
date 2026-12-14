@@ -1,0 +1,165 @@
+{
+ "metadata": {
+  "dbt_version": "1.11.17"
+ },
+ "nodes": {
+  "model.edp.fact_orders": {
+   "resource_type": "model",
+   "name": "fact_orders",
+   "schema": "edp_beta_gold",
+   "description": "One row per order.",
+   "meta": {
+    "owner": "data-eng"
+   },
+   "columns": {
+    "order_id": {
+     "description": "Order key."
+    },
+    "status": {
+     "description": "Order status."
+    }
+   },
+   "depends_on": {
+    "nodes": [
+     "source.edp.silver.orders",
+     "model.edp.dim_customer",
+     "snapshot.edp.snap_customers"
+    ],
+    "macros": []
+   }
+  },
+  "model.edp.dim_customer": {
+   "resource_type": "model",
+   "name": "dim_customer",
+   "schema": "edp_beta_gold",
+   "description": "One row per customer version.",
+   "meta": {
+    "owner": "data-eng"
+   },
+   "columns": {},
+   "depends_on": {
+    "nodes": [
+     "snapshot.edp.snap_customers"
+    ],
+    "macros": []
+   }
+  },
+  "snapshot.edp.snap_customers": {
+   "resource_type": "snapshot",
+   "name": "snap_customers",
+   "schema": "edp_beta_gold",
+   "description": "",
+   "meta": {},
+   "columns": {},
+   "depends_on": {
+    "nodes": [
+     "source.edp.silver.customers"
+    ]
+   }
+  },
+  "seed.edp.ignored": {
+   "resource_type": "seed",
+   "name": "ignored",
+   "depends_on": {
+    "nodes": []
+   }
+  },
+  "test.edp.unique_fact_orders_order_id.1": {
+   "resource_type": "test",
+   "name": "unique_fact_orders_order_id",
+   "attached_node": "model.edp.fact_orders",
+   "column_name": "order_id",
+   "test_metadata": {
+    "name": "unique",
+    "kwargs": {
+     "column_name": "order_id",
+     "model": "{{ get_where_subquery(ref('fact_orders')) }}"
+    }
+   },
+   "depends_on": {
+    "nodes": [
+     "model.edp.fact_orders"
+    ]
+   }
+  },
+  "test.edp.accepted_values_fact_orders_status.2": {
+   "resource_type": "test",
+   "name": "accepted_values_fact_orders_status",
+   "attached_node": "model.edp.fact_orders",
+   "column_name": "status",
+   "test_metadata": {
+    "name": "accepted_values",
+    "kwargs": {
+     "values": [
+      "open",
+      "complete"
+     ],
+     "column_name": "status",
+     "model": "x"
+    }
+   },
+   "depends_on": {
+    "nodes": [
+     "model.edp.fact_orders"
+    ]
+   }
+  },
+  "test.edp.orders_have_rows": {
+   "resource_type": "test",
+   "name": "orders_have_rows",
+   "depends_on": {
+    "nodes": [
+     "model.edp.fact_orders"
+    ]
+   }
+  },
+  "test.edp.source_unique_silver_orders_order_id.3": {
+   "resource_type": "test",
+   "name": "source_unique_silver_orders_order_id",
+   "attached_node": null,
+   "column_name": "order_id",
+   "test_metadata": {
+    "name": "unique",
+    "kwargs": {
+     "column_name": "order_id"
+    }
+   },
+   "depends_on": {
+    "nodes": [
+     "source.edp.silver.orders"
+    ]
+   }
+  }
+ },
+ "sources": {
+  "source.edp.silver.orders": {
+   "resource_type": "source",
+   "name": "orders",
+   "schema": "edp_beta_silver",
+   "description": "Silver orders: one current row per order.",
+   "meta": {
+    "owner": "data-eng"
+   },
+   "columns": {
+    "order_id": {
+     "description": "Order key."
+    },
+    "status": {
+     "description": "open, complete, cancelled, refunded."
+    }
+   },
+   "depends_on": {}
+  },
+  "source.edp.silver.customers": {
+   "resource_type": "source",
+   "name": "customers",
+   "schema": "edp_beta_silver",
+   "description": "Silver customers (personal data).",
+   "meta": {
+    "owner": "data-eng"
+   },
+   "columns": {},
+   "depends_on": {}
+  }
+ }
+}
