@@ -59,7 +59,8 @@ def test_a_different_description_goes_to_the_judge_with_both_texts():
     assert asked == [(T, "status", "Order state.", "Current status of the order.")]
     assert (results[0]["description_correct"], results[0]["description_method"]) == ("yes", "judge")
     assert summary["description"] == (1, 1) and summary["judge_calls"] == 1
-    assert summary["judge_cost_usd"] == pytest.approx(0.00006 + 0.000024)  # 1k in, 100 out
+    assert summary["judge_model"] == "amazon.nova-pro-v1:0"  # the default
+    assert summary["judge_cost_usd"] == pytest.approx(0.0008 + 0.00032)  # 1k in, 100 out, Pro
 
 
 def test_a_judge_that_says_different_or_fails_counts_as_wrong():
@@ -159,7 +160,7 @@ class FakeBedrock:
                 "usage": {"inputTokens": 300, "outputTokens": 25}}
 
 
-def test_the_judge_uses_nova_lite_at_temperature_zero_and_both_texts():
+def test_the_judge_uses_the_model_it_is_given_at_temperature_zero_and_both_texts():
     bedrock = FakeBedrock('{"same_meaning": true, "reason": "same idea"}')
     got = se.judge(bedrock, "amazon.nova-lite-v1:0", T, "status", "Order state.", "Status.")
     assert got == {"same": True, "reason": "same idea", "calls": 1, "input_tokens": 300,
@@ -168,8 +169,36 @@ def test_the_judge_uses_nova_lite_at_temperature_zero_and_both_texts():
     assert model == "amazon.nova-lite-v1:0" and config["temperature"] == 0
     assert "DRAFT (written by a model): Order state." in prompt
     assert "APPROVED (written by a person): Status." in prompt and "Column: status" in prompt
-    assert json.loads((ROOT / "config/metadata/nova_lite_price.json").read_text())["model_id"] == (
-        "amazon.nova-lite-v1:0")
+
+
+def test_the_default_judge_is_nova_pro_and_only_amazon_nova_models_may_judge():
+    assert se.DEFAULT_JUDGE == "amazon.nova-pro-v1:0"
+    assert sorted(se.JUDGE_PRICE_FILES) == ["amazon.nova-lite-v1:0", "amazon.nova-pro-v1:0"]
+    for model, path in se.JUDGE_PRICE_FILES.items():
+        assert json.loads(path.read_text())["model_id"] == model  # the price file is its own
+    for other in ("anthropic.claude-3-haiku-20240307-v1:0", "amazon.titan-text-express-v1", ""):
+        with pytest.raises(ValueError, match="cannot judge"):
+            se.judge_price(other)
+
+
+def test_a_summary_uses_the_price_of_the_judge_it_was_scored_with():
+    rows = [sheet_row("a", draft_description="x", final_description="y")]
+    lite = se.score(rows, se.sheet_drafts(rows), lambda *a: verdict(True, tin=1000, tout=100),
+                    "amazon.nova-lite-v1:0")[1]
+    pro = se.score(rows, se.sheet_drafts(rows), lambda *a: verdict(True, tin=1000, tout=100))[1]
+    assert lite["judge_model"] == "amazon.nova-lite-v1:0" and pro["judge_model"] == se.DEFAULT_JUDGE
+    assert lite["judge_cost_usd"] == pytest.approx(0.000084)
+    assert pro["judge_cost_usd"] == pytest.approx(0.00112) and pro["judge_cost_usd"] > 10 * lite[
+        "judge_cost_usd"]
+    with pytest.raises(ValueError, match="cannot judge"):
+        se.score(rows, se.sheet_drafts(rows), lambda *a: verdict(True), "some.other-model")
+
+
+def test_the_command_takes_a_judge_model_and_refuses_an_unknown_one():
+    text = (ROOT / "scripts/score_enrichment.py").read_text()
+    assert 'parser.add_argument("--judge-model", default=DEFAULT_JUDGE' in text
+    assert "choices=sorted(JUDGE_PRICE_FILES)" in text
+    assert "judge(bedrock, args.judge_model" in text
 
 
 def test_a_fenced_answer_is_accepted_and_a_bad_one_is_asked_again_once():
@@ -200,10 +229,11 @@ def test_the_strict_score_counts_only_identical_drafts():
     assert "strict" in se.summary_text(1, summary) and "1/2 = 50.0%" in se.summary_text(1, summary)
 
 
-def test_the_price_file_is_nova_lite():
-    price = json.loads((ROOT / "config/metadata/nova_lite_price.json").read_text())
-    assert price["model_id"] == "amazon.nova-lite-v1:0"
-    assert price["usd_per_1k_input_tokens"] < price["usd_per_1k_output_tokens"] < 0.001
+def test_lite_is_cheaper_than_pro():
+    lite = se.judge_price("amazon.nova-lite-v1:0")
+    pro = se.judge_price("amazon.nova-pro-v1:0")
+    assert lite["usd_per_1k_input_tokens"] < pro["usd_per_1k_input_tokens"]
+    assert lite["usd_per_1k_input_tokens"] < lite["usd_per_1k_output_tokens"] < 0.001
 
 
 # ---------- the output ----------

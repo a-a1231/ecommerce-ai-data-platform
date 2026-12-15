@@ -3,6 +3,7 @@
     .venv/bin/python scripts/score_enrichment.py [--round 1] [--sheet review/metadata_review.csv]
                                                  [--bucket edp-beta-silver-<account>]
                                                  [--out-dir docs/numbers]
+                                                 [--judge-model amazon.nova-pro-v1:0]
 
 Labels are the final_* columns of the review sheet (the human's answers, 269 rows). Round 1 scores
 the draft_* columns of the same sheet: the drafts the reviewer saw. Round N (N >= 2) scores the
@@ -11,12 +12,14 @@ drafts the enrich job wrote to s3://<silver>/_metadata/eval/round_N/ (glue/metad
   business_area  exact match, on the table rows
   pii            exact match on the column rows: pii yes/no AND pii_kind (the yes/no alone is
                  reported too)
-  description    every row: the draft equal to the approved text is correct; otherwise Amazon Nova
-                 Lite (temperature 0) is asked whether the draft means the same as the approved text
+  description    every row: the draft equal to the approved text is correct; otherwise the judge
+                 (--judge-model, default Amazon Nova Pro, temperature 0) is asked whether the draft
+                 means the same as the approved text; "strict" counts only identical drafts
 A table or column the round has no draft for counts as wrong in all three. Writes
 <out-dir>/p3-accuracy-round_N.csv (one line per row) and .md (the summary), prints the summary and
 10 judge verdicts (5 "same meaning", 5 "different") for a spot check. Needs AWS credentials only to
-call Nova Lite (and to read the drafts for N >= 2).
+call the judge (and to read the drafts for N >= 2). Only Amazon Nova models with a price file in
+config/metadata/ can judge.
 """
 
 from __future__ import annotations
@@ -31,7 +34,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = "496744632397"
 SHEET = ROOT / "review" / "metadata_review.csv"
-PRICE_FILE = ROOT / "config" / "metadata" / "nova_lite_price.json"
+META = ROOT / "config" / "metadata"
+DEFAULT_JUDGE = "amazon.nova-pro-v1:0"
+JUDGE_PRICE_FILES = {  # the models that may judge, and where their price is
+    "amazon.nova-pro-v1:0": META / "nova_pro_price.json",
+    "amazon.nova-lite-v1:0": META / "nova_lite_price.json",
+}
 OUT_DIR = ROOT / "docs" / "numbers"
 EVAL_PREFIX = "_metadata/eval/round_{n}/"
 MAX_TOKENS = 300
@@ -101,6 +109,14 @@ def read_round(s3, bucket: str, number: int) -> list:
 
 
 # ---------- the judge ----------
+def judge_price(model_id: str) -> dict:
+    """The price file of an allowed judge model; ValueError for any other model."""
+    if model_id not in JUDGE_PRICE_FILES:
+        raise ValueError(f"{model_id!r} cannot judge; use one of {sorted(JUDGE_PRICE_FILES)}")
+    return json.loads(JUDGE_PRICE_FILES[model_id].read_text())
+
+
+
 def parse_verdict(text: str):
     """(same_meaning, reason) from the judge's answer; ValueError if it is not the asked JSON."""
     body = text.strip()
@@ -138,8 +154,9 @@ def judge(bedrock, model_id: str, table: str, column: str, draft: str, final: st
 
 
 # ---------- the scores ----------
-def score(rows: list, drafts: dict, judge_fn) -> tuple:
-    """(per-row results, summary). judge_fn(table, column, draft, final) -> the judge() dict."""
+def score(rows: list, drafts: dict, judge_fn, judge_model: str = DEFAULT_JUDGE) -> tuple:
+    """(per-row results, summary). judge_fn(table, column, draft, final) -> the judge() dict;
+    judge_model only names the model (and its price) in the summary."""
     results, usage = [], {"calls": 0, "input_tokens": 0, "output_tokens": 0}
     for r in rows:
         key = (r["table"], r["column"])
@@ -183,7 +200,7 @@ def score(rows: list, drafts: dict, judge_fn) -> tuple:
                 out["pii_flag_correct"] = yes_no(flag_ok)
                 out["pii_correct"] = yes_no(flag_ok and kind_ok)
         results.append(out)
-    return results, summarise(results, usage)
+    return results, summarise(results, usage, judge_model)
 
 
 def yes_no(value: bool) -> str:
@@ -201,8 +218,8 @@ def ratio_identical(results: list) -> tuple:
     return (sum(1 for r in results if r["description_method"] == "identical"), len(results))
 
 
-def summarise(results: list, usage: dict) -> dict:
-    price = json.loads(PRICE_FILE.read_text())
+def summarise(results: list, usage: dict, judge_model: str = DEFAULT_JUDGE) -> dict:
+    price = judge_price(judge_model)
     cost = round(usage["input_tokens"] / 1000 * price["usd_per_1k_input_tokens"]
                  + usage["output_tokens"] / 1000 * price["usd_per_1k_output_tokens"], 6)
     methods = {}
@@ -289,9 +306,10 @@ def main(argv=None) -> int:
     parser.add_argument("--sheet", type=Path, default=SHEET)
     parser.add_argument("--bucket", default=f"edp-beta-silver-{ACCOUNT}")
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    parser.add_argument("--judge-model", default=DEFAULT_JUDGE, choices=sorted(JUDGE_PRICE_FILES))
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     rows = read_sheet(args.sheet)
-    price = json.loads(PRICE_FILE.read_text())
+    price = judge_price(args.judge_model)
     if args.number == 1:
         drafts = sheet_drafts(rows)
     else:
@@ -304,7 +322,8 @@ def main(argv=None) -> int:
     bedrock = boto3.client("bedrock-runtime", region_name=price["region"],
                            config=Config(retries={"max_attempts": 8, "mode": "adaptive"}))
     results, summary = score(
-        rows, drafts, lambda t, c, d, f: judge(bedrock, price["model_id"], t, c, d, f))
+        rows, drafts, lambda t, c, d, f: judge(bedrock, args.judge_model, t, c, d, f),
+        args.judge_model)
     csv_path, md_path = write_results(results, summary, args.number, args.out_dir)
     print(summary_text(args.number, summary))
     print("Spot check (judge verdicts):")
