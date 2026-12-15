@@ -1,0 +1,7 @@
+{
+  "model_id": "amazon.nova-lite-v1:0",
+  "region": "us-east-1",
+  "usd_per_1k_input_tokens": 0.00006,
+  "usd_per_1k_output_tokens": 0.00024,
+  "note": "On-demand price per 1,000 tokens as published by AWS; not checked against the price list API. Used by scripts/score_enrichment.py (the judge), which stores the token counts in its summary."
+}
