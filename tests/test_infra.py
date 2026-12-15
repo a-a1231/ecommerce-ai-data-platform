@@ -123,8 +123,9 @@ def as_list(value) -> list:
 
 
 # ---------- shape of the app ----------
-def test_nine_stage_stacks_plus_the_account_stack(templates):
-    expected = {f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS} | {"edp-account"}
+def test_nine_stage_stacks_plus_beta_search_and_the_account_stack(templates):
+    expected = {f"edp-{s.name}-{c}" for s in STAGES for c in COMPONENTS} | {
+        "edp-account", "edp-beta-search"}  # the search stack is beta only (infra/stacks/search.py)
     assert set(templates) == expected
 
 

@@ -44,6 +44,10 @@ class Stage:
     # (glue/metadata_embed.py), run by hand or by a
     # later DAG. Beta only.
     metadata: bool = False
+    # The search stack (infra/stacks/search.py): one OpenSearch domain, billed by the hour, created
+    # and deleted on request. Beta only, and never in CD's deploy lists (.github/workflows/cd.yml),
+    # so a merge neither creates nor re-creates it; .github/workflows/destroy-search.yml deletes it.
+    search: bool = False
     # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
     # has no stage dimension in a way that matters (job names carry the stage) and the free tier
     # allows 10 custom metrics and 10 alarms in the account.
@@ -109,6 +113,10 @@ class Stage:
         return self.resource("metadata-embed")
 
     @property
+    def search_domain(self) -> str:
+        return self.resource("search")  # the stack and the OpenSearch domain share the name
+
+    @property
     def metadata_database(self) -> str:
         return f"edp_{self.name}_metadata"  # beta only; the review decisions (Iceberg)
 
@@ -146,6 +154,7 @@ BETA = Stage(
     perf=True,
     maintenance=True,
     metadata=True,
+    search=True,
     job_alarms=True,
     alarms=True,
     silver_nightly=True,
