@@ -75,8 +75,8 @@ Tables named that were not retrieved: none.
   `fact_returns`, as the Gold-for-reporting rule asks.
 - **The cancellation answer rests on reviewed text.** `order_status.ost_rsn_cd` reads
   "Cancellation reason; empty unless the order was cancelled" in the profile. That is a cryptic
-  source column the human review corrected (Day 10, Task 3); Nova's first draft had called it a
-  generic code.
+  source column the human review corrected (Day 10, Task 3): the first draft was "Code indicating
+  the reason for the order status", which would not have pointed anyone to cancellations.
 - **Off-topic is refused.** The weather question scores 0.5396 at best, and the top five are
   unrelated tables with nearly equal scores. Nova Lite answered `No good match`, as the rules ask.
   The scores alone would not have shown this: the retrieval always returns five tables. The model
