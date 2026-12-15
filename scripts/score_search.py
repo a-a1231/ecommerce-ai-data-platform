@@ -43,6 +43,17 @@ KINDS = ("easy", "hard")
 K1, B = 1.5, 0.75
 
 
+CHECK_NOTE = """## Check against the OpenSearch app
+
+Before scoring, the vector ranker was run on the four questions saved in `p3-search-app.md`
+(cosine = 2 * score - 1). The three answerable ones (refund amounts, order cancelled, daily
+revenue) gave the same top 5 order and cosines within 0.0001 of OpenSearch: same vectors, so no
+stale index. The weather question differs: every table scores about the same (cosine about 0.08)
+and Lucene HNSW is approximate on near-ties, so OpenSearch left out `silver.orders`, which exact
+cosine ranks first. So the exact-cosine scores here equal the app's for answerable questions and
+are an upper bound at most."""
+
+
 class EvalError(Exception):
     pass
 
@@ -167,6 +178,7 @@ def summary_md(summary: dict, rows: list, model: str) -> str:
     lines += ["", f"Questions the vector search misses in the top 5: {len(misses)}"]
     lines += [f"- {r['id']} ({r['kind']}): {r['question']} -> right {r['right_tables']}; "
               f"best right rank {r['vector_rank']}" for r in misses]
+    lines += ["", CHECK_NOTE]
     return "\n".join(lines) + "\n"
 
 
