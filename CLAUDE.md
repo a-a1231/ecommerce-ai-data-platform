@@ -30,7 +30,7 @@ docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-
 (cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk ls --no-notices)               # the 9 stacks (edp-<stage>-ingestion|lakehouse|orchestration), plus edp-beta-search and edp-account
 (cd infra && PATH="$PWD/../.venv/bin:$PATH" cdk synth --quiet --no-notices)    # local only, needs no AWS credentials
 # cdk bootstrap / import / deploy: beta only, not run yet. The order is in infra/README.md
-# Search (beta, billed by the hour while it exists): stack edp-beta-search = one OpenSearch domain (infra/stacks/search.py), NOT in CD's deploy lists (a merge never creates it); delete it with the destroy-search workflow (cdk destroy edp-beta-search, nothing else), never from the laptop.
+# Search (beta, billed by the hour while it exists): stack edp-beta-search = one OpenSearch domain (infra/stacks/search.py), NOT in CD's deploy lists (a merge never creates it); create it with the deploy-search workflow (cdk deploy edp-beta-search, nothing else) and delete it with the destroy-search workflow (cdk destroy edp-beta-search, nothing else), never from the laptop.
 .venv/bin/python scripts/search_index.py create|load|search "<question>" [--layer gold] [--area Returns] [--k 5]   # beta, AWS, SigV4: index table_profiles from s3 _metadata/embeddings/profiles.jsonl; the endpoint is looked up at run time
 .venv/bin/python scripts/stage_check.py --stage beta     # runs the Bronze job, then count(*) > 0 via Athena (AWS; CI uses it in cd.yml)
 .venv/bin/python scripts/build_review_sheet.py             # beta, AWS: 21 drafts from S3 -> review/metadata_review.csv (the PR merge is the approval)

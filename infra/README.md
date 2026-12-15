@@ -11,7 +11,7 @@ One app, three stacks per stage, nine in all. Account `496744632397`, region `us
 
 The account-level stack (GitHub OIDC role and deny policy) comes in a later step. There is a TODO in `app.py`.
 
-Beta also has a separate stack, `edp-beta-search` (`stacks/search.py`): one OpenSearch domain (2.19, one `t3.small.search` node, 10 GB gp3, one AZ, no dedicated masters; encrypted, HTTPS only, access policy for the IAM user `akshay-admin` and the embed job role only). It is **billed by the hour while it exists**. It is not in CD's deploy lists, so a merge neither creates nor re-creates it; create it with `cdk deploy edp-beta-search` (beta) and delete it with the `destroy-search` workflow (Actions > destroy-search > Run workflow, from main, type `edp-beta-search`). `scripts/search_index.py` makes, loads and searches its index.
+Beta also has a separate stack, `edp-beta-search` (`stacks/search.py`): one OpenSearch domain (2.19, one `t3.small.search` node, 10 GB gp3, one AZ, no dedicated masters; encrypted, HTTPS only, access policy for the IAM user `akshay-admin` and the embed job role only). It is **billed by the hour while it exists**. It is not in CD's deploy lists, so a merge neither creates nor re-creates it; create it with the `deploy-search` workflow and delete it with the `destroy-search` workflow (Actions > Run workflow, from main, type `edp-beta-search`). `scripts/search_index.py` makes, loads and searches its index.
 
 ```bash
 .venv/bin/pip install -e ".[infra]"

@@ -1,0 +1,70 @@
+name: deploy-search
+
+# Creates the beta search domain: `cdk deploy edp-beta-search`, that stack and no other. The
+# OpenSearch domain (infra/stacks/search.py) is billed by the hour from the moment it exists until
+# destroy-search deletes it. It is not in cd.yml's deploy lists, so a merge never creates it; this is
+# the only way, and it goes through the pipeline (OIDC role, no stored keys), not a laptop.
+# By hand only: Actions > deploy-search > Run workflow, from main, typing the stack name to confirm.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type the stack name to confirm: edp-beta-search"
+        required: true
+
+# One deploy or destroy of the search stack at a time (shared with destroy-search); never cancel one
+# half way.
+concurrency:
+  group: search-stack
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  DEPLOY_ROLE: arn:aws:iam::496744632397:role/edp-github-deploy
+  # The synth that `cdk deploy` runs builds every stack, and the alerts topic reads this address.
+  # It is a repository secret: nothing personal in git.
+  EDP_ALERT_EMAIL: ${{ secrets.EDP_ALERT_EMAIL }}
+
+jobs:
+  deploy:
+    # The role trusts main and the environments only; the beta environment is restricted to main.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: beta
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Check the confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "edp-beta-search" ]; then
+            echo "FAIL: type edp-beta-search to confirm (got: $CONFIRM)"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install -g aws-cdk
+      - run: pip install -e ".[infra]"
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: cdk deploy (edp-beta-search only)
+        working-directory: infra
+        run: cdk deploy edp-beta-search --require-approval never --no-notices

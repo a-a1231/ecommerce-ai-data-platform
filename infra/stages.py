@@ -46,7 +46,8 @@ class Stage:
     metadata: bool = False
     # The search stack (infra/stacks/search.py): one OpenSearch domain, billed by the hour, created
     # and deleted on request. Beta only, and never in CD's deploy lists (.github/workflows/cd.yml),
-    # so a merge neither creates nor re-creates it; .github/workflows/destroy-search.yml deletes it.
+    # so a merge neither creates nor re-creates it; .github/workflows/deploy-search.yml creates it
+    # and .github/workflows/destroy-search.yml deletes it.
     search: bool = False
     # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
     # has no stage dimension in a way that matters (job names carry the stage) and the free tier

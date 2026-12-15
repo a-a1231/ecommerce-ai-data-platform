@@ -12,9 +12,10 @@ on:
         description: "Type the stack name to confirm: edp-beta-search"
         required: true
 
-# One destroy at a time; never cancel one half way.
+# One deploy or destroy of the search stack at a time (shared with deploy-search); never cancel one
+# half way.
 concurrency:
-  group: destroy-search
+  group: search-stack
   cancel-in-progress: false
 
 permissions:

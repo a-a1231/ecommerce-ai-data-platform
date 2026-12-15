@@ -7,7 +7,8 @@ Deploys: beta from the laptop, gamma and prod only through the GitHub Actions pi
 
 The search stack (edp-beta-search, one OpenSearch domain billed by the hour) is separate on purpose:
 CD's deploy lists name only the three stacks per stage, so it is neither created nor re-created by
-a merge. It is deleted by the destroy-search workflow (.github/workflows/destroy-search.yml).
+a merge. It is created by the deploy-search workflow and deleted by the destroy-search workflow
+(.github/workflows/).
 """
 
 from __future__ import annotations
