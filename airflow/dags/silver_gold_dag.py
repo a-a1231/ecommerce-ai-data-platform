@@ -1,8 +1,16 @@
-"""silver_gold: Bronze -> Silver (the Glue loads, 4 at a time) -> Gold (dbt build).
+"""silver_gold: Bronze -> Silver (the Glue loads, 4 at a time) -> publish table text -> Gold (dbt build).
 
 The Silver tables and the Bronze sources come from config/silver/*.json (sorted). Runs when every
-one of those Bronze loads has produced fresh data (Datasets, not a clock). Fail closed: every task keeps the default trigger rule (all_success), so a
-failed Silver load skips dbt_build (it needs all four to succeed); a failed dbt test fails dbt_build, which alerts.
+one of those Bronze loads has produced fresh data (Datasets, not a clock). Fail closed: the loads
+and dbt_build keep the default trigger rule (all_success), so a failed Silver load skips dbt_build
+(it needs every load to succeed); a failed dbt test fails dbt_build, which alerts.
+
+publish_metadata (beta only) runs after the loads and before Gold: a Silver load rewrites each
+table in the Glue Catalog and drops its description and most column comments, so the job
+glue/metadata_publish.py writes the reviewed text back (about a minute, nothing to do when it
+already matches). Its failure alerts but must not block Gold: publish_settled runs once publish
+has ended in any state, and dbt_build waits for it as well as for the loads themselves, so a failed
+load still stops Gold and a failed publish does not.
 """
 import os
 from datetime import datetime, timedelta
@@ -13,6 +21,8 @@ from edp_silver_config import bronze_sources, silver_tables
 
 from airflow.datasets import Dataset
 from airflow.operators.bash import BashOperator
+from airflow.operators.empty import EmptyOperator
+from airflow.utils.trigger_rule import TriggerRule
 
 from airflow import DAG
 
@@ -27,6 +37,14 @@ DBT_DIR = "/opt/airflow/dbt"
 # glue/ is mounted here (docker-compose.yaml); dq_alerts.py puts the Gold errors and warnings
 DQ_ALERTS = "/opt/airflow/edp_lib/dq_alerts.py"
 RUN_RESULTS = "/tmp/dbt/target/run_results.json"
+# The reviewed table text (review/metadata_review.csv). The job and its sheet exist in beta only.
+PUBLISH = STAGE == "beta"
+PUBLISH_JOB = f"edp-{STAGE}-metadata-publish"
+PUBLISH_ARGS = {
+    "--stage": STAGE,
+    "--reviewer": "akshay",
+    "--csv_key": "_metadata/review/metadata_review.csv",
+}
 
 
 
@@ -80,3 +98,11 @@ with DAG(
         execution_timeout=timedelta(minutes=60),
     )
     loads >> dbt_build  # all_success: one failed load and dbt never runs
+    if PUBLISH:
+        publish = glue_run("publish_metadata", PUBLISH_JOB, PUBLISH_ARGS)
+        # Runs when publish has ended in any state (also when it was skipped because a load failed;
+        # dbt_build then still stops, on the load).
+        publish_settled = EmptyOperator(
+            task_id="publish_settled", trigger_rule=TriggerRule.ALL_DONE
+        )
+        loads >> publish >> publish_settled >> dbt_build

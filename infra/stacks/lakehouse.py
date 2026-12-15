@@ -685,12 +685,14 @@ class LakehouseStack(Stack):
                                 f"arn:aws:bedrock:{stage.region}::foundation-model/{model_id}"
                             ],
                         ),
-                        iam.PolicyStatement(  # Glue job logs
+                        iam.PolicyStatement(  # Glue job logs (Python shell: python-jobs)
                             actions=["logs:CreateLogGroup", "logs:CreateLogStream",
                                      "logs:PutLogEvents"],
                             resources=[
                                 f"arn:aws:logs:{stage.region}:{stage.account}"
-                                ":log-group:/aws-glue/jobs/*"
+                                ":log-group:/aws-glue/jobs/*",
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/python-jobs/*",
                             ],
                         ),
                     ]
@@ -832,12 +834,14 @@ class LakehouseStack(Stack):
                                 f":workgroup/{stage.metadata_workgroup}"
                             ],
                         ),
-                        iam.PolicyStatement(  # Glue job logs
+                        iam.PolicyStatement(  # Glue job logs (Python shell: python-jobs)
                             actions=["logs:CreateLogGroup", "logs:CreateLogStream",
                                      "logs:PutLogEvents"],
                             resources=[
                                 f"arn:aws:logs:{stage.region}:{stage.account}"
-                                ":log-group:/aws-glue/jobs/*"
+                                ":log-group:/aws-glue/jobs/*",
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/python-jobs/*",
                             ],
                         ),
                     ]
