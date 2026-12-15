@@ -35,6 +35,7 @@ docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-
 .venv/bin/python scripts/apply_gold_docs.py [--check]       # offline: reviewed Gold text -> dbt/models/schema.yml (refuses empty decisions)
 # glue/metadata_publish.py (job edp-beta-metadata-publish, --reviewer <name> [--validate_only true]): Silver text -> Glue Catalog, every decision -> edp_beta_metadata.review_decisions
 # A Silver load drops the Glue description and most column comments (Iceberg rewrites the table), so silver_gold runs publish_metadata after the loads (beta; its failure alerts, never blocks Gold). PII is table parameters pii.<column>=<kind>.
+# glue/metadata_embed.py (job edp-beta-metadata-embed [--only db.table,...] [--force true]): approved text (Silver catalog; Gold = live colour table behind the view, named by the view) -> one profile per table -> Titan V2 (config/metadata/embedding.json: 1024, cosine) -> s3 _metadata/embeddings/profiles.jsonl; re-embeds only changed fingerprints; refuses tables whose text is not complete (e.g. wiped by a Silver load)
 .venv/bin/python scripts/score_enrichment.py [--round N]    # beta, AWS (Nova Lite judge): drafts vs the reviewed labels -> docs/numbers/p3-accuracy-round_N.{csv,md}; round N>=2 reads s3 _metadata/eval/round_N/ written by the enrich job (--prompt_version v2 --out_prefix _metadata/eval/round_N/ --force true)
 # Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)

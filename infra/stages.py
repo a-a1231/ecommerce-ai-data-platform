@@ -40,7 +40,8 @@ class Stage:
     # The daily compaction job (glue/iceberg_maintenance.py, scheduled by Airflow). Beta only.
     maintenance: bool = False
     # The table context job (glue/metadata_context.py) and the LLM draft job
-    # (glue/metadata_enrich.py) and the publish job (glue/metadata_publish.py), run by hand or by a
+    # (glue/metadata_enrich.py), the publish job (glue/metadata_publish.py) and the embed job
+    # (glue/metadata_embed.py), run by hand or by a
     # later DAG. Beta only.
     metadata: bool = False
     # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
@@ -102,6 +103,10 @@ class Stage:
     @property
     def publish_job(self) -> str:
         return self.resource("metadata-publish")
+
+    @property
+    def embed_job(self) -> str:
+        return self.resource("metadata-embed")
 
     @property
     def metadata_database(self) -> str:

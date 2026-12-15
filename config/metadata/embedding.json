@@ -1,0 +1,9 @@
+{
+  "model_id": "amazon.titan-embed-text-v2:0",
+  "region": "us-east-1",
+  "dims": 1024,
+  "normalize": true,
+  "space": "cosine",
+  "usd_per_1k_input_tokens": 0.00002,
+  "note": "One vector per documented table, from glue/metadata_embed.py (s3 _metadata/embeddings/profiles.jsonl). The OpenSearch index reads dims and space from here. Vectors are normalized, so cosine and dot product rank the same. The price is the on-demand list price per 1,000 input tokens; not checked against the price list API."
+}

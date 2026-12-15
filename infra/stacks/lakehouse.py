@@ -44,6 +44,9 @@ REVIEW_PREFIX = f"{METADATA_PREFIX}review/"  # the merged review sheet (review/m
 REVIEW_TABLES_PREFIX = f"{METADATA_PREFIX}review_tables/"  # the Iceberg review table's files
 ATHENA_RESULTS_PREFIX = f"{METADATA_PREFIX}athena/"  # query results of the metadata workgroup
 NOVA_PRICE_FILE = REPO_ROOT / "config" / "metadata" / "nova_pro_price.json"  # the model id, once
+EMBED_PREFIX = f"{METADATA_PREFIX}embeddings/"  # profiles.jsonl: the embed role's only write
+EMBED_CODE_PREFIX = ENRICH_CODE_PREFIX  # the embed script lives next to the others
+EMBEDDING_FILE = REPO_ROOT / "config" / "metadata" / "embedding.json"  # the Titan model id, once
 DBT_MANIFEST_KEY = f"{METADATA_PREFIX}dbt/manifest.json"  # scripts/publish_dbt_manifest.sh
 
 
@@ -405,6 +408,7 @@ class LakehouseStack(Stack):
             self._metadata(stage, silver)
             self._enrich(stage, silver)
             self._publish(stage, silver)
+            self._embed(stage, silver)
 
         s3deploy.BucketDeployment(
             self,
@@ -747,6 +751,110 @@ class LakehouseStack(Stack):
                 prune=False,
                 retain_on_delete=True,
             )
+
+    def _embed(self, stage: Stage, silver) -> None:
+        """Table profile vectors (beta only): a small Python shell job that reads the approved text
+        of the 21 documented tables from the Glue Catalog and embeds one profile per table with
+        Amazon Titan Text Embeddings V2. Its role may read the catalog (the Silver, Gold and colour
+        databases; it changes nothing there), read _metadata/ in the Silver bucket, write only
+        _metadata/embeddings/, and invoke that one model."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        model_id = json.loads(EMBEDDING_FILE.read_text())["model_id"]
+        databases = [stage.silver_database, stage.gold_database,
+                     stage.gold_colour_database("blue"), stage.gold_colour_database("green")]
+        role = iam.Role(
+            self,
+            "MetadataEmbedRole",
+            role_name=stage.resource("metadata-embed-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("metadata-embed"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read _metadata/ (context list, config, the script)
+                            actions=["s3:GetObject"],
+                            resources=[f"{silver_arn}/{METADATA_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # write profiles.jsonl and nothing else
+                            actions=["s3:PutObject"],
+                            resources=[f"{silver_arn}/{EMBED_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # list only that prefix
+                            actions=["s3:ListBucket"],
+                            resources=[silver_arn],
+                            conditions={"StringLike": {"s3:prefix": [f"{METADATA_PREFIX}*"]}},
+                        ),
+                        iam.PolicyStatement(  # read the catalog; no create, update or delete
+                            actions=["glue:GetDatabase", "glue:GetTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                *[f"{glue_arn}:database/{d}" for d in databases],
+                                *[f"{glue_arn}:table/{d}/*" for d in databases],
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Amazon Titan Text Embeddings V2 only
+                            actions=["bedrock:InvokeModel"],
+                            resources=[
+                                f"arn:aws:bedrock:{stage.region}::foundation-model/{model_id}"
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs (Python shell: python-jobs)
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*",
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/python-jobs/*",
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "metadata")
+
+        job = glue.CfnJob(
+            self,
+            "MetadataEmbed",
+            name=stage.embed_job,
+            role=role.role_arn,
+            glue_version="3.0",  # Python shell jobs run Python 3.9 on Glue 3.0
+            command=glue.CfnJob.JobCommandProperty(
+                name="pythonshell",
+                python_version="3.9",
+                script_location=(
+                    f"s3://{stage.silver_bucket}/{EMBED_CODE_PREFIX}metadata_embed.py"
+                ),
+            ),
+            max_capacity=0.0625,  # the smallest Python shell size
+            timeout=30,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--stage": stage.name,
+                "--silver_bucket": stage.silver_bucket,
+                # the Python 3.9 environment's own boto3 predates the Titan V2 request fields
+                "--additional-python-modules": "boto3==1.35.99",
+                "--enable-continuous-cloudwatch-log": "true",
+            },
+        )
+        tag_component(job, "metadata")
+        tag_workload(job, "metadata")
+        retain(role, job)
+
+        # embedding.json (the model, dims, space) goes out with the other config files, in the
+        # MetadataConfig deployment of the enrich job: config/metadata/ -> _metadata/config/
+        s3deploy.BucketDeployment(
+            self,
+            "MetadataEmbedCode",
+            sources=[s3deploy.Source.asset(
+                str(REPO_ROOT / "glue"), exclude=["*", "!metadata_embed.py"])],
+            destination_bucket=silver,
+            destination_key_prefix=EMBED_CODE_PREFIX,
+            prune=False,
+            retain_on_delete=True,
+        )
 
     def _publish(self, stage: Stage, silver) -> None:
         """Publish reviewed text (beta only): a small Python shell job that reads the merged review
