@@ -161,8 +161,9 @@ def test_names_carry_the_stage(templates, stage):
     metadata_job = {f"edp-{n}-metadata-context"} if stage.metadata else set()
     enrich_job = {f"edp-{n}-metadata-enrich"} if stage.metadata else set()
     publish_job = {f"edp-{n}-metadata-publish"} if stage.metadata else set()
+    embed_job = {f"edp-{n}-metadata-embed"} if stage.metadata else set()
     assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
-                    | metadata_job | enrich_job | publish_job)
+                    | metadata_job | enrich_job | publish_job | embed_job)
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -178,7 +179,7 @@ def test_names_carry_the_stage(templates, stage):
     } | ({f"edp-{n}-perf-role"} if stage.perf else set()) | (
         {f"edp-{n}-maintenance-role"} if stage.maintenance else set()) | (
         {f"edp-{n}-metadata-context-role", f"edp-{n}-metadata-enrich-role",
-         f"edp-{n}-metadata-publish-role"}
+         f"edp-{n}-metadata-publish-role", f"edp-{n}-metadata-embed-role"}
         if stage.metadata else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
@@ -276,8 +277,9 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
         for name, res in resources(templates, lake, "AWS::IAM::Role").items()
         if "RoleName" in res["Properties"]
     }
-    # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 3 * stage.metadata
+    # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
+    # enrich, publish, embed)
+    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -691,6 +693,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
     perf_scripts = ["_jobs/glue/"] if stage.perf else []  # the perf scripts, beta only
     maintenance_config = ["_jobs/config/maintenance/"] if stage.maintenance else []
     enrich_files = ["_metadata/code/", "_metadata/code/",  # the enrich and publish scripts
+                    "_metadata/code/",  # the embed script
                     "_metadata/config/", "_metadata/prompts/",
                     "_metadata/review/"] if stage.metadata else []  # the merged review sheet
     assert prefixes == [
@@ -1239,6 +1242,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "metadata-context": "metadata",
         "metadata-enrich": "metadata",
         "metadata-publish": "metadata",
+        "metadata-embed": "metadata",
     }
     for stage in STAGES:
         found = {}
@@ -1246,7 +1250,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
             name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
         beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context",
-                     "metadata-enrich", "metadata-publish"}
+                     "metadata-enrich", "metadata-publish", "metadata-embed"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1416,7 +1420,7 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
         want = "STANDARD" if "-perf-" in name else "FLEX"
         assert props["ExecutionClass"] == want, name
     nightly = {n for n in jobs if "-perf-" not in n
-               and not n.endswith(("-metadata-enrich", "-metadata-publish"))}
+               and not n.endswith(("-metadata-enrich", "-metadata-publish", "-metadata-embed"))}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
         n for n in jobs if n.endswith(("-maintenance", "-metadata-context"))}
 
@@ -1465,6 +1469,49 @@ def test_metadata_context_job_is_beta_only_flex_and_reads_not_writes(templates):
     assert len(puts) == 1  # one place to write, and only these two prefixes
     assert puts[0]["Resource"] == [f"arn:aws:s3:::{BETA.silver_bucket}/_metadata/*",
                                    f"arn:aws:s3:::{BETA.silver_bucket}/_spark-logs/*"]
+
+
+def test_metadata_embed_job_can_only_read_the_catalog_write_embeddings_and_call_titan(templates):
+    lake = "edp-beta-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-metadata-embed")
+    props = job["Properties"]
+    assert props["Command"] == {
+        "Name": "pythonshell", "PythonVersion": "3.9",
+        "ScriptLocation": f"s3://{BETA.silver_bucket}/_metadata/code/metadata_embed.py"}
+    assert props["MaxCapacity"] == 0.0625 and "WorkerType" not in props
+    assert props["DefaultArguments"]["--additional-python-modules"] == "boto3==1.35.99"
+    assert as_dict(props["Tags"])["workload"] == "metadata" and job["DeletionPolicy"] == "Retain"
+    _, role = named(templates, lake, "AWS::IAM::Role", "RoleName", "edp-beta-metadata-embed-role")
+    (policy,) = role["Properties"]["Policies"]
+    statements = policy["PolicyDocument"]["Statement"]
+    by_action = {(st["Action"] if isinstance(st["Action"], str) else tuple(st["Action"])): st
+                 for st in statements}
+    bucket = f"arn:aws:s3:::{BETA.silver_bucket}"
+    assert by_action["bedrock:InvokeModel"]["Resource"] == (
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0")  # one model
+    assert by_action["s3:PutObject"]["Resource"] == f"{bucket}/_metadata/embeddings/*"  # only here
+    assert by_action["s3:GetObject"]["Resource"] == f"{bucket}/_metadata/*"
+    assert by_action["s3:ListBucket"]["Condition"] == {"StringLike": {"s3:prefix": ["_metadata/*"]}}
+    glue_read = by_action[("glue:GetDatabase", "glue:GetTable")]  # read only, named databases
+    arn = "arn:aws:glue:us-east-1:496744632397"
+    assert sorted(glue_read["Resource"]) == sorted(
+        [f"{arn}:catalog"]
+        + [f"{arn}:database/edp_beta_{d}" for d in ("silver", "gold", "gold_blue", "gold_green")]
+        + [f"{arn}:table/edp_beta_{d}/*" for d in ("silver", "gold", "gold_blue", "gold_green")])
+    actions = {a for st in statements for a in ([st["Action"]] if isinstance(st["Action"], str)
+                                                 else st["Action"])}
+    assert not [a for a in actions
+                if a.startswith("glue:") and not a.startswith("glue:Get")]  # read only
+    assert not [a for a in actions if a.startswith("bedrock:") and a != "bedrock:InvokeModel"]
+    assert not [a for a in actions if "*" in a]
+    for stage in (GAMMA, PROD):
+        assert "metadata-embed" not in json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+
+
+def test_the_embedding_config_is_deployed_and_names_titan_v2_with_cosine():
+    config = json.loads((REPO_ROOT / "config/metadata/embedding.json").read_text())
+    assert (config["model_id"], config["dims"], config["space"], config["normalize"]) == (
+        "amazon.titan-embed-text-v2:0", 1024, "cosine", True)
 
 
 def test_metadata_enrich_job_is_a_python_shell_job_that_can_only_call_nova_pro(templates):
@@ -1582,7 +1629,8 @@ def _log_statement(templates, role_name):
 def test_python_shell_roles_may_log_to_the_python_jobs_group_and_nothing_wider(templates):
     jobs = "arn:aws:logs:us-east-1:496744632397:log-group:/aws-glue/jobs/*"
     python_jobs = "arn:aws:logs:us-east-1:496744632397:log-group:/aws-glue/python-jobs/*"
-    for role in ("edp-beta-metadata-publish-role", "edp-beta-metadata-enrich-role"):
+    for role in ("edp-beta-metadata-publish-role", "edp-beta-metadata-enrich-role",
+                 "edp-beta-metadata-embed-role"):
         statement = _log_statement(templates, role)
         assert sorted(_as_list(statement["Action"])) == [
             "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], role
