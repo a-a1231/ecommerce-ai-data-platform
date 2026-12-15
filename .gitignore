@@ -24,6 +24,8 @@ cdk.out/
 
 # dbt
 target/
+# gold_build.sh: the run-operation's own results
+dbt/target_switch/
 dbt_packages/
 logs/
 .user.yml

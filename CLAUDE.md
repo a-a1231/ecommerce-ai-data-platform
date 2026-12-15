@@ -34,6 +34,7 @@ docker buildx build --platform linux/amd64 --target test -t edp-spark:$(git rev-
 .venv/bin/python scripts/build_review_sheet.py             # beta, AWS: 21 drafts from S3 -> review/metadata_review.csv (the PR merge is the approval)
 .venv/bin/python scripts/apply_gold_docs.py [--check]       # offline: reviewed Gold text -> dbt/models/schema.yml (refuses empty decisions)
 # glue/metadata_publish.py (job edp-beta-metadata-publish, --reviewer <name> [--validate_only true]): Silver text -> Glue Catalog, every decision -> edp_beta_metadata.review_decisions
+# A Silver load drops the Glue description and most column comments (Iceberg rewrites the table), so silver_gold runs publish_metadata after the loads (beta; its failure alerts, never blocks Gold). PII is table parameters pii.<column>=<kind>.
 # Data generator: generator/ (dry-run Parquet, plus writers for RDS PostgreSQL, MySQL and DynamoDB)
 # TODO: Glue jobs, dbt on Athena, Airflow DAG (not written yet)
 ```

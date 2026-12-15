@@ -10,10 +10,16 @@ review sheet (review/metadata_review.csv, deployed to _metadata/review/ by CDK) 
      area and the pii_kind are in config/metadata/business_areas.json, pii is yes or no, no
      description is empty, one table row per table, no row twice;
   2. Silver: reads each table from the Glue Catalog and writes it back with the table description,
-     one comment per column, the table parameter business_area and the column parameters pii and
-     pii_kind. It keeps every other field, parameter (Iceberg's metadata_location included) and
-     column parameter (Iceberg's field ids), and sends the table's VersionId, so a commit by the
-     Silver job between the read and the write makes Glue refuse the write instead of losing it;
+     one comment per column, the table parameter business_area, one table parameter pii.<column> =
+     <pii_kind> per personal-data column (a pii.<column> that is no longer one is removed) and the
+     column parameters pii and pii_kind. It keeps every other field, parameter (Iceberg's
+     metadata_location included) and column parameter (Iceberg's field ids), and sends the table's
+     VersionId, so a commit by the Silver job between the read and the write makes Glue refuse the
+     write instead of losing it. A table that already holds exactly this text, these comments and
+     these parameters is not written at all. The sheet is the source: a comment that differs from
+     the sheet's (Iceberg holds one for some columns) is replaced, and the job says so. A Silver
+     load rewrites the description and the comments Iceberg does not hold, so Airflow runs this
+     job after every Silver load (airflow/dags/silver_gold_dag.py);
   3. records every row (draft, final, changed yes/no, reviewer, date) in the Iceberg table
      <stage database>_metadata.review_decisions through Athena. The same sheet is recorded once:
      a second run finds its rows (by the sha256 of the sheet) and adds nothing.
@@ -45,6 +51,7 @@ FIELDS = [
     "flag", "decision",
     "final_description", "final_business_area", "final_pii", "final_pii_kind",
 ]
+PII_PARAM_PREFIX = "pii."  # table parameter pii.<column> = <pii_kind>; Iceberg keeps these
 GLUE_COLUMN_COMMENT_MAX = 255  # Glue's limit for a column comment
 GLUE_DESCRIPTION_MAX = 2048  # Glue's limit for a table description
 # What a Glue TableInput accepts; get_table returns more (CreateTime, DatabaseName, ...).
@@ -187,6 +194,11 @@ def table_input(glue_table: dict, rows: list) -> dict:
     result["Description"] = table_row["final_description"]
     result["Parameters"] = dict(glue_table.get("Parameters") or {})
     result["Parameters"]["business_area"] = table_row["final_business_area"]
+    wanted = {f"{PII_PARAM_PREFIX}{r['column']}": r["final_pii_kind"]
+              for r in column_rows.values() if r["final_pii"] == "yes"}
+    for key in [k for k in result["Parameters"] if k.startswith(PII_PARAM_PREFIX)]:
+        del result["Parameters"][key]  # a pii.<column> that is no longer personal data goes
+    result["Parameters"].update(wanted)
     storage = dict(result.get("StorageDescriptor") or {})
     known = set()
     for section, columns in (("StorageDescriptor", storage.get("Columns") or []),
@@ -222,26 +234,48 @@ def table_input(glue_table: dict, rows: list) -> dict:
     return result
 
 
-def prepare_silver(glue, silver_rows: list) -> dict:
-    """{table: (TableInput, VersionId)} for every Silver table in the sheet. Reads only; any
-    error here stops the job before the first write."""
-    prepared, errors = {}, []
+def current_input(glue_table: dict) -> dict:
+    """The table as a TableInput, before any change: what update_table would send back as is."""
+    return {k: glue_table[k] for k in TABLE_INPUT_KEYS if k in glue_table}
+
+
+def replaced_comments(glue_table: dict, new_input: dict) -> list:
+    """Columns that hold a different, non-empty comment than the sheet's (the sheet wins)."""
+    old = {}
+    for column in (glue_table.get("StorageDescriptor") or {}).get("Columns", []):
+        old[column["Name"]] = column.get("Comment")
+    return sorted(c["Name"] for c in (new_input.get("StorageDescriptor") or {}).get("Columns", [])
+                  if old.get(c["Name"]) and old[c["Name"]] != c.get("Comment"))
+
+
+def prepare_silver(glue, silver_rows: list) -> tuple:
+    """({table: (TableInput, VersionId)} for the tables that need a write, [tables that already
+    match the sheet]). Reads only; any error here stops the job before the first write."""
+    prepared, unchanged, errors = {}, [], []
     for table, rows in sorted(by_table(silver_rows).items()):
         database, name = table.split(".", 1)
         try:
             got = glue.get_table(DatabaseName=database, Name=name)["Table"]
-            prepared[table] = (table_input(got, rows), got.get("VersionId"))
+            new = table_input(got, rows)
+            if new == current_input(got):
+                unchanged.append(table)
+                continue
+            for column in replaced_comments(got, new):
+                print(f"note {table}.{column}: the catalog holds a different comment; the sheet's "
+                      "replaces it")
+            prepared[table] = (new, got.get("VersionId"))
         except Exception as err:  # noqa: BLE001 - collect them all
             errors.append(f"{table}: {type(err).__name__}: {err}")
     if errors:
         raise ValueError("cannot prepare the Silver tables:\n" + "\n".join(errors))
-    return prepared
+    return prepared, unchanged
 
 
 def write_silver(glue, silver_rows: list, prepared: dict) -> list:
     """update_table for each prepared table. With the table's VersionId, Glue refuses the write
     if the table changed since the read (the Silver job committed); then it is read again and the
-    text added again, up to WRITE_RETRIES times."""
+    text added again (and nothing is written if the table now matches), up to WRITE_RETRIES
+    times."""
     written = []
     rows_by_table = by_table(silver_rows)
     for table, (new_input, version) in sorted(prepared.items()):
@@ -258,6 +292,9 @@ def write_silver(glue, silver_rows: list, prepared: dict) -> list:
                     raise
                 got = glue.get_table(DatabaseName=database, Name=name)["Table"]
                 new_input, version = table_input(got, rows_by_table[table]), got.get("VersionId")
+                if new_input == current_input(got):
+                    print(f"glue {table}: already matches the sheet after the retry")
+                    break
     return written
 
 
@@ -371,10 +408,11 @@ def run(s3, glue, athena, args, now=None) -> dict:
         raise ValueError(f"the sheet cannot be published ({len(errors)} problem(s)), "
                          f"nothing was written:\n{shown}{more}")
     silver_rows, gold_rows = split_layers(rows, args.stage)
-    prepared = prepare_silver(glue, silver_rows)
-    summary = {"rows": len(rows), "silver_tables": len(prepared), "gold_rows": len(gold_rows),
-               "changed": sum(1 for r in rows if changed(r)), "validate_only": args.validate_only,
-               "glue_written": [], "review_rows_added": 0}
+    prepared, unchanged = prepare_silver(glue, silver_rows)
+    summary = {"rows": len(rows), "silver_tables": len(prepared) + len(unchanged),
+               "gold_rows": len(gold_rows), "changed": sum(1 for r in rows if changed(r)),
+               "validate_only": args.validate_only, "glue_written": [], "glue_unchanged": unchanged,
+               "review_rows_added": 0}
     if args.validate_only:
         print("validate only: the sheet is valid and every Silver table can be updated; "
               "nothing was written")

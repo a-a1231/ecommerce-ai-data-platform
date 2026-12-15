@@ -1568,3 +1568,31 @@ def test_metadata_publish_role_can_update_silver_definitions_and_nothing_wider(t
     athena_st = [st for st in statements if _as_list(st["Action"])[0].startswith("athena:")]
     assert [st["Resource"] for st in athena_st] == [
         "arn:aws:athena:us-east-1:496744632397:workgroup/edp-beta-metadata"]
+
+
+# ---------- Day 10 fix: Python shell jobs log to /aws-glue/python-jobs ----------
+def _log_statement(templates, role_name):
+    _, role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName", role_name)
+    (policy,) = role["Properties"]["Policies"]
+    (found,) = [st for st in policy["PolicyDocument"]["Statement"]
+                if any(a.startswith("logs:") for a in _as_list(st["Action"]))]
+    return found
+
+
+def test_python_shell_roles_may_log_to_the_python_jobs_group_and_nothing_wider(templates):
+    jobs = "arn:aws:logs:us-east-1:496744632397:log-group:/aws-glue/jobs/*"
+    python_jobs = "arn:aws:logs:us-east-1:496744632397:log-group:/aws-glue/python-jobs/*"
+    for role in ("edp-beta-metadata-publish-role", "edp-beta-metadata-enrich-role"):
+        statement = _log_statement(templates, role)
+        assert sorted(_as_list(statement["Action"])) == [
+            "logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], role
+        assert _as_list(statement["Resource"]) == [jobs, python_jobs], role
+        assert not [r for r in _as_list(statement["Resource"]) if r.endswith(":*")]
+    # the Spark context job writes to /aws-glue/jobs only
+    context = _log_statement(templates, "edp-beta-metadata-context-role")
+    assert python_jobs not in _as_list(context["Resource"])
+
+
+def test_dbt_target_switch_is_ignored_by_git():
+    ignored = (REPO_ROOT / ".gitignore").read_text().splitlines()
+    assert "dbt/target_switch/" in ignored

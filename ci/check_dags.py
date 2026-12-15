@@ -70,8 +70,10 @@ for dag_id in sorted(set(bag.dag_ids) & set(expected)):
 
 
 def check_silver_gold(stage):
-    """silver_gold: a Silver load per config (sorted) side by side in glue_silver, then dbt_build
-    only after all of them, on their Bronze Datasets."""
+    """silver_gold: a Silver load per config (sorted) side by side in glue_silver, then (beta only)
+    publish_metadata, then dbt_build only after all of the loads, on their Bronze Datasets.
+    publish_metadata may fail without stopping Gold (publish_settled, trigger rule all_done); a
+    failed load must still stop it."""
     dag = bag.dags.get(SILVER_GOLD)
     if dag is None:
         problems.append(f"no DAG {SILVER_GOLD}")
@@ -79,24 +81,51 @@ def check_silver_gold(stage):
     tables = silver_tables()
     if tables != sorted(tables):
         problems.append(f"{SILVER_GOLD}: the Silver table list is not sorted: {tables}")
-    ids = [f"silver_{t}" for t in tables] + ["dbt_build"]
+    publish = ["publish_metadata", "publish_settled"] if stage == "beta" else []
+    ids = [f"silver_{t}" for t in tables] + publish + ["dbt_build"]
     if sorted(t.task_id for t in dag.tasks) != sorted(ids):
         got = sorted(t.task_id for t in dag.tasks)
         problems.append(f"{SILVER_GOLD}: tasks are {got}, want {ids}")
         return
     by_id = {t.task_id: t for t in dag.tasks}
-    silver_ids = ids[:-1]
-    for here in silver_ids:  # side by side: each load feeds dbt_build and nothing else
-        if set(by_id[here].downstream_task_ids) != {"dbt_build"}:
+    silver_ids = [f"silver_{t}" for t in tables]
+    after_load = {"dbt_build"} | ({"publish_metadata"} if publish else set())
+    for here in silver_ids:  # side by side: each load feeds dbt_build (and publish) and no load
+        if set(by_id[here].downstream_task_ids) != after_load:
             got = sorted(by_id[here].downstream_task_ids)
-            problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want ['dbt_build']")
+            problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want {sorted(after_load)}")
         if by_id[here].upstream_task_ids:
             problems.append(f"{SILVER_GOLD}/{here}: must not wait for another Silver load")
     if by_id["dbt_build"].downstream_task_ids:
         problems.append(f"{SILVER_GOLD}/dbt_build must be last")
-    if set(by_id["dbt_build"].upstream_task_ids) != set(silver_ids):
+    # dbt_build keeps every load as a direct upstream (all_success), so a failed load stops Gold
+    if set(by_id["dbt_build"].upstream_task_ids) != set(silver_ids) | set(publish[1:]):
         problems.append(
-            f"{SILVER_GOLD}/dbt_build must run only after all {len(silver_ids)} Silver loads")
+            f"{SILVER_GOLD}/dbt_build must run only after all {len(silver_ids)} Silver loads "
+            "(and publish_settled)")
+    if publish:
+        pub, gate = by_id["publish_metadata"], by_id["publish_settled"]
+        problems.extend(glue_run_problems(f"{SILVER_GOLD}/publish_metadata", pub,
+                                          f"edp-{stage}-metadata-publish"))
+        if (pub.input or {}).get("arguments") != {
+                "--stage": stage, "--reviewer": "akshay",
+                "--csv_key": "_metadata/review/metadata_review.csv"}:
+            problems.append(f"{SILVER_GOLD}/publish_metadata: arguments are "
+                            f"{(pub.input or {}).get('arguments')!r}")
+        if set(pub.upstream_task_ids) != set(silver_ids):
+            problems.append(f"{SILVER_GOLD}/publish_metadata: must run after all Silver loads")
+        if set(pub.downstream_task_ids) != {"publish_settled"}:
+            problems.append(f"{SILVER_GOLD}/publish_metadata: only publish_settled may follow "
+                            "it (its failure must not block Gold)")
+        if set(gate.upstream_task_ids) != {"publish_metadata"} or set(
+                gate.downstream_task_ids) != {"dbt_build"}:
+            problems.append(f"{SILVER_GOLD}/publish_settled: must sit between publish_metadata "
+                            "and dbt_build")
+        if gate.trigger_rule != "all_done":
+            problems.append(f"{SILVER_GOLD}/publish_settled: trigger_rule is "
+                            f"{gate.trigger_rule!r}, want all_done")
+        if pub.pool != "default_pool":
+            problems.append(f"{SILVER_GOLD}/publish_metadata: must not take a Silver pool slot")
     pools = json.loads(Path("airflow/pools.json").read_text())
     if pools.get("glue_silver", {}).get("slots") != 4 or not pools[
             "glue_silver"].get("include_deferred"):
@@ -120,7 +149,8 @@ def check_silver_gold(stage):
     if not dbt.append_env:
         problems.append(f"{SILVER_GOLD}/dbt_build: append_env is off (AWS variables would be lost)")
     for task in dag.tasks:  # fail closed: a failed task must skip everything after it
-        if task.trigger_rule != "all_success":
+        want_rule = "all_done" if task.task_id == "publish_settled" else "all_success"
+        if task.trigger_rule != want_rule:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: trigger_rule is {task.trigger_rule!r}")
         if not task.on_failure_callback:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: needs a failure alert")

@@ -167,6 +167,77 @@ def test_table_input_sets_pii_kind_when_pii_is_yes():
     assert customer["Parameters"]["pii"] == "yes" and customer["Parameters"]["pii_kind"] == "email"
 
 
+def test_pii_columns_become_table_parameters_next_to_the_column_ones():
+    rows = [SILVER_ROWS[0], SILVER_ROWS[1],
+            row(SILVER, "customer_id", decision="fix", final_pii="yes", final_pii_kind="email")]
+    new = mp.table_input(glue_table(), rows)
+    assert new["Parameters"]["pii.customer_id"] == "email"
+    assert "pii.order_id" not in new["Parameters"]  # only personal-data columns
+    assert new["Parameters"]["metadata_location"] == "s3://m/1.json"  # the others stay
+    customer = new["StorageDescriptor"]["Columns"][1]
+    assert customer["Parameters"]["pii"] == "yes"
+    assert customer["Parameters"]["iceberg.field.id"] == "2"
+
+
+def test_a_pii_parameter_that_is_no_longer_personal_data_is_removed():
+    got = glue_table()
+    got["Parameters"].update({"pii.customer_id": "customer_id", "pii.ghost": "email"})
+    new = mp.table_input(got, SILVER_ROWS)  # the sheet says customer_id is not pii now
+    assert [k for k in new["Parameters"] if k.startswith("pii.")] == []
+    assert new["Parameters"]["business_area"] == "Payments"
+
+
+def test_a_table_that_already_matches_is_not_written():
+    glue = FakeGlue({SILVER: glue_table("1")})
+    prepared, unchanged = mp.prepare_silver(glue, SILVER_ROWS)
+    mp.write_silver(glue, SILVER_ROWS, prepared)
+    assert len(glue.updates) == 1
+    prepared, unchanged = mp.prepare_silver(glue, SILVER_ROWS)  # the same sheet again
+    assert prepared == {} and unchanged == [SILVER]
+    assert mp.write_silver(glue, SILVER_ROWS, prepared) == [] and len(glue.updates) == 1
+
+
+def test_a_silver_load_that_drops_the_text_makes_the_next_run_write_it_again():
+    glue = FakeGlue({SILVER: glue_table("1")})
+    prepared, _ = mp.prepare_silver(glue, SILVER_ROWS)
+    mp.write_silver(glue, SILVER_ROWS, prepared)
+    glue.tables[SILVER]["Description"] = None  # what the load's Iceberg commit does
+    for column in glue.tables[SILVER]["StorageDescriptor"]["Columns"]:
+        column.pop("Comment", None)
+    prepared, unchanged = mp.prepare_silver(glue, SILVER_ROWS)
+    assert list(prepared) == [SILVER] and unchanged == []
+
+
+def test_a_different_comment_in_the_catalog_is_replaced_by_the_sheets_and_said_so(capsys):
+    got = glue_table()
+    got["StorageDescriptor"]["Columns"][0]["Comment"] = "someone else's words"
+    glue = FakeGlue({SILVER: got})
+    prepared, _ = mp.prepare_silver(glue, SILVER_ROWS)
+    assert prepared[SILVER][0]["StorageDescriptor"]["Columns"][0]["Comment"] == "The order key."
+    out = capsys.readouterr().out
+    assert f"note {SILVER}.order_id: the catalog holds a different comment" in out
+    assert f"{SILVER}.customer_id" in out  # it held "old"; the sheet says "draft text"
+    # once the sheet's text is there, the same text is no change and no note
+    mp.write_silver(glue, SILVER_ROWS, prepared)
+    capsys.readouterr()
+    prepared, unchanged = mp.prepare_silver(glue, SILVER_ROWS)
+    assert unchanged == [SILVER] and "holds a different comment" not in capsys.readouterr().out
+
+
+def test_if_the_table_matches_after_a_conflict_nothing_is_written():
+    glue = FakeGlue({SILVER: glue_table("1")}, conflicts=1)
+    prepared, _ = mp.prepare_silver(glue, SILVER_ROWS)
+    other = mp.table_input(glue_table("1"), SILVER_ROWS)  # a concurrent publish did the same write
+    original_get = glue.get_table
+
+    def get_after_other_writer(DatabaseName, Name):  # noqa: N803
+        got = original_get(DatabaseName, Name)
+        got["Table"].update({k: v for k, v in other.items()})
+        return got
+    glue.get_table = get_after_other_writer
+    assert mp.write_silver(glue, SILVER_ROWS, prepared) == [] and glue.updates == []
+
+
 def test_table_input_refuses_unknown_columns_and_long_comments():
     with pytest.raises(ValueError, match="does not have: ghost"):
         mp.table_input(glue_table(), SILVER_ROWS + [row(SILVER, "ghost")])
@@ -196,11 +267,15 @@ class FakeGlue:
             self.tables[f"{DatabaseName}.{TableInput['Name']}"]["VersionId"] = "2"
             raise Concurrent()
         self.updates.append((DatabaseName, TableInput, VersionId, SkipArchive))
+        key = f"{DatabaseName}.{TableInput['Name']}"
+        self.tables[key] = {**self.tables[key], **copy.deepcopy(TableInput),
+                            "VersionId": str(int(self.tables[key]["VersionId"]) + 1)}
 
 
 def test_write_silver_sends_the_version_and_skips_the_archive():
     glue = FakeGlue({SILVER: glue_table("7")})
-    prepared = mp.prepare_silver(glue, SILVER_ROWS)
+    prepared, unchanged = mp.prepare_silver(glue, SILVER_ROWS)
+    assert unchanged == []
     assert mp.write_silver(glue, SILVER_ROWS, prepared) == [SILVER]
     (db, new, version, skip) = glue.updates[0]
     assert (db, version, skip) == ("edp_beta_silver", "7", True) and new["Name"] == "orders"
@@ -208,14 +283,14 @@ def test_write_silver_sends_the_version_and_skips_the_archive():
 
 def test_a_commit_between_read_and_write_is_read_again_not_overwritten():
     glue = FakeGlue({SILVER: glue_table("1")}, conflicts=1)
-    prepared = mp.prepare_silver(glue, SILVER_ROWS)
+    prepared, _ = mp.prepare_silver(glue, SILVER_ROWS)
     mp.write_silver(glue, SILVER_ROWS, prepared)
     assert glue.updates[0][2] == "2"  # the second write carries the version just read
 
 
 def test_a_table_that_keeps_changing_fails_after_three_tries():
     glue = FakeGlue({SILVER: glue_table("1")}, conflicts=5)
-    prepared = mp.prepare_silver(glue, SILVER_ROWS)
+    prepared, _ = mp.prepare_silver(glue, SILVER_ROWS)
     with pytest.raises(Concurrent):
         mp.write_silver(glue, SILVER_ROWS, prepared)
     assert glue.updates == []
@@ -329,8 +404,19 @@ def test_run_writes_silver_then_the_review_table(monkeypatch):
     glue, athena = FakeGlue({SILVER: glue_table()}), FakeAthena()
     summary = mp.run(FakeS3(sheet(rows)), glue, athena, args(), NOW)
     assert summary["glue_written"] == [SILVER] and summary["gold_rows"] == 2
+    assert summary["glue_unchanged"] == []
     assert summary["review_rows_added"] == 5 and summary["changed"] == 2
     assert len(glue.updates) == 1  # Gold is not written to the catalog by this job
+
+
+def test_running_the_same_sheet_again_writes_nothing_anywhere(monkeypatch):
+    monkeypatch.setattr(mp.time, "sleep", lambda s: None)
+    rows = SILVER_ROWS + [row(GOLD), row(GOLD, "order_id")]
+    glue = FakeGlue({SILVER: glue_table()})
+    mp.run(FakeS3(sheet(rows)), glue, FakeAthena(), args(), NOW)
+    again = mp.run(FakeS3(sheet(rows)), glue, FakeAthena(existing=5), args(), NOW)
+    assert again["glue_written"] == [] and again["glue_unchanged"] == [SILVER]
+    assert again["review_rows_added"] == 0 and len(glue.updates) == 1
 
 
 def test_a_bad_sheet_writes_nothing_at_all():
