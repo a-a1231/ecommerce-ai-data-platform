@@ -1,9 +1,14 @@
 """The CDK app: three stacks per stage (beta, gamma, prod), plus one account-level stack.
 
-    cd infra && cdk ls            # the 10 stacks
+    cd infra && cdk ls            # the 10 stacks, plus edp-beta-search (beta only, see below)
     cd infra && cdk synth         # local only, needs no AWS credentials
 
 Deploys: beta from the laptop, gamma and prod only through the GitHub Actions pipeline.
+
+The search stack (edp-beta-search, one OpenSearch domain billed by the hour) is separate on purpose:
+CD's deploy lists name only the three stacks per stage, so it is neither created nor re-created by
+a merge. It is created by the deploy-search workflow and deleted by the destroy-search workflow
+(.github/workflows/).
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from stacks.account import AccountStack
 from stacks.ingestion import IngestionStack
 from stacks.lakehouse import LakehouseStack
 from stacks.orchestration import OrchestrationStack
+from stacks.search import SearchStack
 from stages import ACCOUNT, OWNER, REGION, STAGES
 
 STACKS = (
@@ -38,6 +44,17 @@ def build_app(outdir: str | None = None) -> cdk.App:
             cdk.Tags.of(stack).add("project", "edp")
             cdk.Tags.of(stack).add("stage", stage.name)
             cdk.Tags.of(stack).add("owner", OWNER)
+        if stage.search:
+            search = SearchStack(
+                app,
+                stage.search_domain,
+                stage=stage,
+                env=env,
+                description=f"edp {stage.name} search: one OpenSearch domain (billed by the hour)",
+            )
+            cdk.Tags.of(search).add("project", "edp")
+            cdk.Tags.of(search).add("stage", stage.name)
+            cdk.Tags.of(search).add("owner", OWNER)
     # Account level: deployed once, not per stage (GitHub OIDC role + deny policy).
     account = AccountStack(
         app,
