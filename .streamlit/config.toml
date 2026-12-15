@@ -1,0 +1,7 @@
+# The search app runs on this machine only: bound to localhost, no browser opened, no usage stats.
+[server]
+address = "127.0.0.1"
+headless = true
+
+[browser]
+gatherUsageStats = false

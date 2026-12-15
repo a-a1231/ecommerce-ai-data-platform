@@ -18,18 +18,19 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5", "pyyaml>=6"]  # pyyaml: tests/test_apply_gold_docs.py
 infra = ["aws-cdk-lib>=2.278,<3", "constructs>=10,<11"]  # the CDK app in infra/
+app = ["streamlit>=1.50", "langchain-core>=0.3", "langchain-aws>=0.2"]  # app/: the local search page
 
 [tool.setuptools.packages.find]
 include = ["generator*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "infra", "glue", "lambdas"]  # glue: bronze_load imports bronze_dq
+pythonpath = [".", "infra", "glue", "lambdas", "app"]  # glue: bronze_load imports bronze_dq
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = [".", "infra", "glue"]  # so ruff sorts `stages`, `stacks`, `bronze_dq` as our own modules
+src = [".", "infra", "glue", "app"]  # so ruff sorts `stages`, `stacks`, `bronze_dq` as our own modules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
