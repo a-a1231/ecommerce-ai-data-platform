@@ -1,6 +1,7 @@
 """Draft descriptions and tags for each table with Amazon Nova Pro (Day 10, Task 2).
 
     --stage beta  [--only edp_beta_silver.orders,...]  [--prompt_version v1]
+    [--out_prefix _metadata/drafts/]  [--force true]
 
 A small Glue Python shell job (Python 3.9, so nothing newer than that below). For each context JSON
 that metadata_context.py wrote to s3://<silver>/_metadata/context/ it:
@@ -19,6 +20,13 @@ that metadata_context.py wrote to s3://<silver>/_metadata/context/ it:
      and the answers) if the second answer is wrong too, and goes on with the next table.
 Nothing is written to the Glue Catalog. The role may invoke only the Nova Pro model and read and
 write only _metadata/ in the Silver bucket (infra/stacks/lakehouse.py).
+
+Accuracy rounds (Day 10 Task 4, scripts/score_enrichment.py): --out_prefix writes the drafts (and
+the rejects, in rejected/ below it) somewhere else, _metadata/eval/round_N/, so a round never
+touches the real drafts; --force sends every table again, ignoring the unchanged-table skip. From
+prompt version v2 on, each fact sheet also carries the glossary of generic abbreviations
+(config/metadata/glossary.json). Version v1 sends exactly what it always did. The job writes only
+under _metadata/drafts/ or _metadata/eval/: never the review sheet, the review table or the context.
 """
 
 from __future__ import annotations
@@ -35,6 +43,10 @@ REGION = "us-east-1"
 CONTEXT_PREFIX = "_metadata/context/"
 DRAFTS_PREFIX = "_metadata/drafts/"
 REJECTED_PREFIX = "_metadata/rejected/"
+EVAL_PREFIX = "_metadata/eval/"  # accuracy rounds: _metadata/eval/round_N/
+OUT_PREFIXES = (DRAFTS_PREFIX, EVAL_PREFIX)  # the only places the job may write
+GLOSSARY_KEY = "_metadata/config/glossary.json"
+GLOSSARY_FROM_VERSION = 2  # prompt versions v2, v3, ... add the glossary to the fact sheet
 PROMPT_KEY = "_metadata/prompts/enrich_{version}.txt"
 AREAS_KEY = "_metadata/config/business_areas.json"
 PRICE_KEY = "_metadata/config/nova_pro_price.json"
@@ -53,14 +65,37 @@ def parse_args(argv):
     parser.add_argument("--silver_bucket", default=None)
     parser.add_argument("--prompt_version", default="v1")
     parser.add_argument("--only", default="", help="comma-separated database.table names")
+    parser.add_argument("--out_prefix", default=DRAFTS_PREFIX,
+                        help="where the drafts go: _metadata/drafts/ or below _metadata/eval/")
+    parser.add_argument("--force", default="false", help="true: ignore the unchanged-table skip")
     args, _ = parser.parse_known_args(argv)  # Glue adds its own arguments
     args.silver_bucket = args.silver_bucket or f"edp-{args.stage}-silver-{ACCOUNT}"
     args.only = [t.strip() for t in args.only.split(",") if t.strip()]
+    args.force = str(args.force).lower() in ("true", "1", "yes")
+    try:
+        check_out_prefix(args.out_prefix)
+    except ValueError as err:
+        parser.error(str(err))
     return args
 
 
+def check_out_prefix(prefix: str) -> str:
+    """The job writes drafts only under _metadata/drafts/ or _metadata/eval/ (never next to the
+    review sheet, the review table or the context). Raises ValueError for any other prefix."""
+    if not prefix.endswith("/") or ".." in prefix or not prefix.startswith(OUT_PREFIXES):
+        raise ValueError(f"--out_prefix {prefix!r} must end with / and be {DRAFTS_PREFIX} or "
+                         f"below {EVAL_PREFIX}")
+    return prefix
+
+
+def uses_glossary(version: str) -> bool:
+    """True for prompt versions v2 and later."""
+    match = re.fullmatch(r"v(\d+)", version)
+    return bool(match) and int(match.group(1)) >= GLOSSARY_FROM_VERSION
+
+
 # ---------- the fact sheet ----------
-def fact_sheet(context: dict) -> dict:
+def fact_sheet(context: dict, glossary: dict | None = None) -> dict:
     """What the model sees. Built from the context JSON, which already passed the no-raw-values
     guard; the low-cardinality rule is applied once more here, so a context file written by
     anything else still cannot send a long list of values."""
@@ -79,7 +114,7 @@ def fact_sheet(context: dict) -> dict:
             "common_values": values,
             "stats": column_stats(col["type"], profile),
         })
-    return {
+    sheet = {
         "table": context["table"],
         "layer": context["layer"],
         "description": context.get("description") or "",
@@ -89,6 +124,9 @@ def fact_sheet(context: dict) -> dict:
         "row_count": context.get("row_count"),
         "columns": columns,
     }
+    if glossary:  # prompt v2 and later; v1 sends no such key, so its fact sheet hash is unchanged
+        sheet["glossary"] = dict(sorted(glossary.items()))
+    return sheet
 
 
 def column_stats(type_: str, profile: dict) -> dict:
@@ -234,12 +272,14 @@ def enrich_table(bedrock, model_id, template, sheet, areas, kinds):
 
 
 # ---------- the drafts ----------
-def draft_key(table: str) -> str:
-    return f"{DRAFTS_PREFIX}{table}.json"
+def draft_key(table: str, prefix: str = DRAFTS_PREFIX) -> str:
+    return f"{prefix}{table}.json"
 
 
-def rejected_key(table: str) -> str:
-    return f"{REJECTED_PREFIX}{table}.json"
+def rejected_key(table: str, prefix: str = DRAFTS_PREFIX) -> str:
+    """The real drafts keep their own rejected folder; a round's rejects sit below the round."""
+    folder = REJECTED_PREFIX if prefix == DRAFTS_PREFIX else f"{prefix}rejected/"
+    return f"{folder}{table}.json"
 
 
 def now_text(now=None) -> str:
@@ -311,6 +351,10 @@ def run(s3, bedrock, args, now=None) -> dict:
     config = json.loads(read_text(s3, bucket, AREAS_KEY))
     price = json.loads(read_text(s3, bucket, PRICE_KEY))
     areas, kinds, model_id = config["business_areas"], config["pii_kinds"], price["model_id"]
+    out_prefix = check_out_prefix(getattr(args, "out_prefix", DRAFTS_PREFIX))
+    force = bool(getattr(args, "force", False))
+    glossary = (json.loads(read_text(s3, bucket, GLOSSARY_KEY))["abbreviations"]
+                if uses_glossary(args.prompt_version) else None)
     summary = {"drafted": [], "skipped": [], "rejected": [], "errors": [], "input_tokens": 0,
                "output_tokens": 0, "cost_usd": 0.0}
     tables = list_contexts(s3, bucket)
@@ -319,10 +363,11 @@ def run(s3, bedrock, args, now=None) -> dict:
     for table in tables:
         try:
             context = json.loads(read_text(s3, bucket, f"{CONTEXT_PREFIX}{table}.json"))
-            sheet = fact_sheet(context)
+            sheet = fact_sheet(context, glossary)
             digest = fact_sheet_hash(sheet)
-            if unchanged(read_json_or_none(s3, bucket, draft_key(table)), digest,
-                         args.prompt_version):
+            if not force and unchanged(
+                    read_json_or_none(s3, bucket, draft_key(table, out_prefix)), digest,
+                    args.prompt_version):
                 summary["skipped"].append(table)
                 print(f"skip {table}: fact sheet unchanged")
                 continue
@@ -334,14 +379,14 @@ def run(s3, bedrock, args, now=None) -> dict:
             summary["output_tokens"] += tokens_out
             summary["cost_usd"] = round(summary["cost_usd"] + usage["cost_usd"], 6)
             if answer is None:
-                write_json(s3, bucket, rejected_key(table), {
+                write_json(s3, bucket, rejected_key(table, out_prefix), {
                     "table": context["table"], "fact_sheet_hash": digest,
                     "prompt_version": args.prompt_version, "generated_at": now_text(now),
                     "errors": attempts, "answers": raws, "usage": usage})
                 summary["rejected"].append(table)
                 print(f"REJECTED {table}: {attempts[-1]}")
                 continue
-            write_json(s3, bucket, draft_key(table), build_draft(
+            write_json(s3, bucket, draft_key(table, out_prefix), build_draft(
                 context, sheet, digest, answer, args.prompt_version, model_id, attempts, usage,
                 now))
             summary["drafted"].append(table)

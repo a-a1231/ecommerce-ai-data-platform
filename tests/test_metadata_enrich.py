@@ -344,6 +344,7 @@ def test_a_new_prompt_version_asks_again():
     s3, bedrock = bucket_with(CONTEXT), FakeBedrock(good_answer(), good_answer())
     me.run(s3, bedrock, args())
     s3.objects[me.PROMPT_KEY.format(version="v2")] = TEMPLATE
+    s3.objects[me.GLOSSARY_KEY] = json.dumps({"abbreviations": {"cd": "code"}})  # v2 needs it
     run_args = args()
     run_args.prompt_version = "v2"
     assert me.run(s3, bedrock, run_args)["drafted"] and len(bedrock.calls) == 2
@@ -377,3 +378,139 @@ def test_the_job_is_python_3_9_syntax_and_calls_no_catalog_api():
     assert "boto3.client(\"glue\")" not in source
     assert "amazon.nova-pro" not in source  # the model id lives in the price config, once
     assert PRICE["model_id"] == "amazon.nova-pro-v1:0"
+
+
+# ---------- Day 10 Task 4: accuracy rounds (--out_prefix, --force, the glossary) ----------
+GLOSSARY = json.loads((ROOT / "config/metadata/glossary.json").read_text())["abbreviations"]
+TEMPLATE_V2 = (ROOT / "prompts/enrich_v2.txt").read_text()
+ROUND = "_metadata/eval/round_2/"
+
+
+def bucket_v2(*contexts):
+    s3 = bucket_with(*contexts)
+    s3.objects[me.PROMPT_KEY.format(version="v2")] = TEMPLATE_V2
+    s3.objects[me.GLOSSARY_KEY] = json.dumps({"abbreviations": GLOSSARY})
+    return s3
+
+
+def test_defaults_are_unchanged_drafts_folder_and_no_glossary_for_v1():
+    parsed = me.parse_args(["--stage", "beta"])
+    assert parsed.prompt_version == "v1" and parsed.out_prefix == "_metadata/drafts/"
+    assert parsed.force is False
+    assert "glossary" not in me.fact_sheet(CONTEXT)  # v1 sends exactly what it always did
+    assert me.draft_key("t") == "_metadata/drafts/t.json"
+    assert me.rejected_key("t") == "_metadata/rejected/t.json"
+    s3, bedrock = bucket_with(CONTEXT), FakeBedrock(good_answer())
+    me.run(s3, bedrock, args())  # args() has neither option: the old callers still work
+    assert s3.puts == ["_metadata/drafts/edp_beta_silver.orders.json"]
+    assert "glossary" not in bedrock.calls[0]["messages"][0]["content"][0]["text"]
+
+
+def test_arguments_for_a_round():
+    parsed = me.parse_args(["--stage", "beta", "--prompt_version", "v2", "--force", "true",
+                            "--out_prefix", ROUND, "--JOB_NAME", "x"])
+    assert (parsed.prompt_version, parsed.out_prefix, parsed.force) == ("v2", ROUND, True)
+
+
+@pytest.mark.parametrize("prefix", [
+    "_metadata/review/", "_metadata/review_tables/", "_metadata/context/", "_metadata/config/",
+    "_metadata/", "orders/", "_metadata/eval/../review/", "_metadata/drafts", "_metadata/evalx/"])
+def test_the_job_refuses_to_write_anywhere_but_drafts_or_eval(prefix):
+    with pytest.raises(ValueError, match="out_prefix"):
+        me.check_out_prefix(prefix)
+    with pytest.raises(SystemExit):
+        me.parse_args(["--stage", "beta", "--out_prefix", prefix])
+    s3 = bucket_with(CONTEXT)
+    with pytest.raises(ValueError, match="out_prefix"):
+        me.run(s3, FakeBedrock(), args(out_prefix=prefix, force=False))
+    assert s3.puts == []
+
+
+def round_args(version="v2", force=False):
+    return SimpleNamespace(silver_bucket=BUCKET, prompt_version=version, only=[],
+                           out_prefix=ROUND, force=force)
+
+
+def test_a_round_writes_below_its_prefix_and_leaves_the_real_drafts_alone():
+    s3 = bucket_v2(CONTEXT)
+    s3.objects["_metadata/drafts/edp_beta_silver.orders.json"] = '{"keep": "me"}'
+    bedrock = FakeBedrock(good_answer())
+    summary = me.run(s3, bedrock, round_args(force=True))
+    assert summary["drafted"] == ["edp_beta_silver.orders"]
+    assert s3.puts == [f"{ROUND}edp_beta_silver.orders.json"]
+    assert s3.objects["_metadata/drafts/edp_beta_silver.orders.json"] == '{"keep": "me"}'
+    assert stored(s3, f"{ROUND}edp_beta_silver.orders.json")["prompt_version"] == "v2"
+
+
+def test_a_rejected_table_of_a_round_goes_below_the_round():
+    s3 = bucket_v2(CONTEXT)
+    bad = good_answer(business_area="Marketing")
+    me.run(s3, FakeBedrock(bad, bad), round_args())
+    assert s3.puts == [f"{ROUND}rejected/edp_beta_silver.orders.json"]
+
+
+def test_force_sends_an_unchanged_table_again_and_without_it_the_round_skips():
+    s3, bedrock = bucket_v2(CONTEXT), FakeBedrock(good_answer(), good_answer())
+    assert me.run(s3, bedrock, round_args())["drafted"]
+    assert me.run(s3, bedrock, round_args())["skipped"] == ["edp_beta_silver.orders"]
+    assert len(bedrock.calls) == 1
+    assert me.run(s3, bedrock, round_args(force=True))["drafted"] == ["edp_beta_silver.orders"]
+    assert len(bedrock.calls) == 2
+
+
+def test_v2_adds_the_glossary_to_the_fact_sheet_and_the_hash_changes():
+    s3, bedrock = bucket_v2(CONTEXT), FakeBedrock(good_answer())
+    me.run(s3, bedrock, round_args())
+    sent = bedrock.calls[0]["messages"][0]["content"][0]["text"]
+    assert '"glossary"' in sent and '"flg": "flag"' in sent and '"cd": "code"' in sent
+    assert "Meaning unclear" in sent  # the v2 prompt
+    draft = stored(s3, f"{ROUND}edp_beta_silver.orders.json")
+    assert draft["fact_sheet_hash"] == me.fact_sheet_hash(me.fact_sheet(CONTEXT, GLOSSARY))
+    assert draft["fact_sheet_hash"] != me.fact_sheet_hash(me.fact_sheet(CONTEXT))
+
+
+def test_the_glossary_applies_from_v2_on_only():
+    assert [me.uses_glossary(v) for v in ("v1", "v2", "v3", "v10", "v", "x2")] == [
+        False, True, True, True, False, False]
+
+
+def test_the_v2_prompt_is_the_v1_prompt_plus_two_rules():
+    v1 = TEMPLATE.splitlines()
+    v2 = TEMPLATE_V2.splitlines()
+    added = [line for line in v2 if line not in v1]
+    assert len(added) == 3  # the glossary sentence (in the intro paragraph) and the two rules
+    rules = [line for line in added if line.startswith("- ")]
+    assert len(rules) == 2
+    assert "Never state current numbers or statistics" in rules[0]
+    assert 'Meaning unclear: <what the values show>' in rules[1]
+    changed_v1 = [line for line in v1 if line not in v2]
+    assert len(changed_v1) == 1 and changed_v1[0].startswith("The fact sheet holds")
+    for placeholder in ("{business_areas}", "{pii_kinds}", "{fact_sheet}"):
+        assert placeholder in TEMPLATE_V2
+
+
+def test_the_glossary_is_generic_and_leaks_no_column_meaning():
+    assert len(GLOSSARY) >= 20
+    import csv
+    with (ROOT / "review/metadata_review.csv").open(newline="", encoding="utf-8") as handle:
+        columns = {r["column"] for r in csv.DictReader(handle) if r["column"]}
+    for key, meaning in GLOSSARY.items():
+        assert key.isalpha() and key.islower() and len(key) <= 5, key  # a word part, never a name
+        assert key not in columns and "_" not in key
+        assert len(meaning.split()) <= 2, (key, meaning)  # a word, not an explanation
+    # the abbreviations the reviewer listed as examples are there
+    for key in ("flg", "cd", "carr", "rsn", "ost", "attr", "ref", "chan"):
+        assert key in GLOSSARY
+    text = json.dumps(GLOSSARY).lower()
+    for specific in ("promo", "gift", "opt-in", "opt in", "brand", "cancellation", "marketing",
+                     "acquisition", "mobile", "web"):
+        assert specific not in text, specific
+
+
+def test_v2_without_a_glossary_file_fails_before_any_call_or_write():
+    s3 = bucket_with(CONTEXT)
+    s3.objects[me.PROMPT_KEY.format(version="v2")] = TEMPLATE_V2
+    bedrock = FakeBedrock()
+    with pytest.raises(NoSuchKey):
+        me.run(s3, bedrock, round_args())
+    assert bedrock.calls == [] and s3.puts == []
