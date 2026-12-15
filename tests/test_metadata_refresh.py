@@ -366,3 +366,16 @@ def test_with_a_domain_it_loads_the_profiles_and_creates_a_missing_index_first(
     em.reload_search_index("beta", opensearch=domain, s3=FakeS3(), credentials=creds,
                            log=lambda _: None)
     assert "create" not in calls and ("load", BUCKET) in calls
+
+
+def test_no_task_variable_in_the_dag_file_hides_an_imported_helper():
+    """A bug found by the first real run: `detect = ShortCircuitOperator(...)` inside the DAG block
+    replaced the imported function detect(), so the task called an operator."""
+    import ast
+    tree = ast.parse(REFRESH)
+    imported = {a.asname or a.name for n in ast.walk(tree)
+                if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    functions = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+    assigned = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                for t in n.targets if isinstance(t, ast.Name)}
+    assert not (assigned & (imported | functions))

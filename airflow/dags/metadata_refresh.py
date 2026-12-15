@@ -90,9 +90,9 @@ with DAG(
                                   description="database.table names to refresh even if unchanged")},
     tags=["metadata"],
 ) as dag:
-    detect = ShortCircuitOperator(task_id="detect_changes", python_callable=detect_changes)
+    detect_task = ShortCircuitOperator(task_id="detect_changes", python_callable=detect_changes)
     run_context = glue_run("run_context", CONTEXT_JOB, {"--stage": STAGE, "--only": ONLY})
     run_enrich = glue_run("run_enrich", ENRICH_JOB, {"--stage": STAGE, "--only": ONLY})
     review = PythonOperator(task_id="pending_review", python_callable=pending_review)
     save_state = PythonOperator(task_id="update_state", python_callable=update_state)
-    detect >> run_context >> run_enrich >> review >> save_state
+    detect_task >> run_context >> run_enrich >> review >> save_state
