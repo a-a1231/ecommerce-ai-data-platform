@@ -14,6 +14,9 @@ services:
       EDP_CONFIG_DIR: /opt/airflow/edp_config
       EDP_SILVER_CONFIG_DIR: /opt/airflow/edp_silver_config
       EDP_STAGE: ${EDP_STAGE:-beta}
+      # edp_metadata.py imports glue/ and scripts/ the way they sit in the repo (mounted below)
+      EDP_REPO_DIR: /opt/airflow/repo
+      EDP_DBT_MODELS_DIR: /opt/airflow/dbt/models
       AWS_DEFAULT_REGION: us-east-1
       AWS_REGION: us-east-1
     volumes:
@@ -23,6 +26,10 @@ services:
       - ../config/silver:/opt/airflow/edp_silver_config:ro
       - ../dbt:/opt/airflow/dbt:ro
       - ../glue:/opt/airflow/edp_lib:ro
+      # the metadata DAGs: the embed/search code and the sheet builder, laid out as in the repo
+      - ../glue:/opt/airflow/repo/glue:ro
+      - ../scripts:/opt/airflow/repo/scripts:ro
+      - ../config/metadata:/opt/airflow/repo/config/metadata:ro
       # credentials come only from the host's ~/.aws (read-only); no key env vars.
       # The aws login token is short-lived and botocore rotates it by writing ~/.aws/login/cache,
       # so that one folder is writable (the host's own `aws` CLI reads the same rotated token).

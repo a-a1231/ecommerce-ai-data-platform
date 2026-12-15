@@ -11,17 +11,26 @@ glue/metadata_publish.py writes the reviewed text back (about a minute, nothing 
 already matches). Its failure alerts but must not block Gold: publish_settled runs once publish
 has ended in any state, and dbt_build waits for it as well as for the loads themselves, so a failed
 load still stops Gold and a failed publish does not.
+
+embed_metadata (beta only) runs after dbt_build, which itself runs after publish_metadata: it embeds
+the approved text of the tables whose text changed (glue/metadata_embed.py; the fingerprint skip
+makes a night with no change cost nothing), then reload_search_index loads the profiles into the
+search domain if one exists ("no domain" otherwise). Both may fail without failing the run:
+embed_settled runs once they have ended in any state, and chain_done, the run's last task, needs
+dbt_build and embed_settled, so a failed dbt_build still fails the run and a failed embed does not.
 """
 import os
 from datetime import datetime, timedelta
 
 from edp_alerts import notify_failure
 from edp_glue_run import glue_run
+from edp_metadata import reload_search_index
 from edp_silver_config import bronze_sources, silver_tables
 
 from airflow.datasets import Dataset
 from airflow.operators.bash import BashOperator
 from airflow.operators.empty import EmptyOperator
+from airflow.operators.python import PythonOperator
 from airflow.utils.trigger_rule import TriggerRule
 
 from airflow import DAG
@@ -45,6 +54,8 @@ PUBLISH_ARGS = {
     "--reviewer": "akshay",
     "--csv_key": "_metadata/review/metadata_review.csv",
 }
+EMBED_JOB = f"edp-{STAGE}-metadata-embed"
+EMBED_ARGS = {"--stage": STAGE}
 
 
 
@@ -106,3 +117,15 @@ with DAG(
             task_id="publish_settled", trigger_rule=TriggerRule.ALL_DONE
         )
         loads >> publish >> publish_settled >> dbt_build
+        # After Gold (which is after publish): embed the approved text, reload the search index.
+        # A failure of either alerts (the DAG's failure callback) but fails nothing else.
+        embed = glue_run("embed_metadata", EMBED_JOB, EMBED_ARGS)
+        reload_index = PythonOperator(
+            task_id="reload_search_index", python_callable=reload_search_index, retries=0
+        )
+        embed_settled = EmptyOperator(task_id="embed_settled", trigger_rule=TriggerRule.ALL_DONE)
+        # The last task: a failed dbt_build leaves it upstream_failed (so the run fails); embed and
+        # reload end in embed_settled, which always succeeds.
+        chain_done = EmptyOperator(task_id="chain_done")
+        dbt_build >> embed >> reload_index >> embed_settled
+        [dbt_build, embed_settled] >> chain_done
