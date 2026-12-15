@@ -201,6 +201,43 @@ def test_the_command_takes_a_judge_model_and_refuses_an_unknown_one():
     assert "judge(bedrock, args.judge_model" in text
 
 
+class Throttled(Exception):
+    def __init__(self, code="ThrottlingException"):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+class FlakyBedrock(FakeBedrock):
+    """Fails with the given errors first, then answers."""
+
+    def __init__(self, errors, *answers):
+        super().__init__(*answers)
+        self.errors = list(errors)
+
+    def converse(self, **request):
+        if self.errors:
+            raise self.errors.pop(0)
+        return super().converse(request["modelId"], request["messages"], request["inferenceConfig"])
+
+
+def test_a_throttled_call_is_tried_again_after_a_wait():
+    waits = []
+    bedrock = FlakyBedrock([Throttled(), Throttled()], '{"same_meaning": true, "reason": "r"}')
+    got = se.judge(bedrock, "m", T, "", "a", "b", sleep=waits.append)
+    assert got["same"] is True and waits == [2, 4]
+
+
+def test_a_call_that_keeps_failing_marks_the_row_and_does_not_stop_the_run():
+    bedrock = FlakyBedrock([Throttled()] * 10)
+    got = se.judge(bedrock, "m", T, "", "a", "b", sleep=lambda s: None)
+    assert got["same"] is None and "ThrottlingException" in got["reason"] and got["calls"] == 0
+    assert len(bedrock.errors) == 10 - se.CALL_TRIES
+    other = FlakyBedrock([Throttled("AccessDeniedException")])
+    got = se.judge(other, "m", T, "", "a", "b", sleep=lambda s: None)
+    assert got["same"] is None and "AccessDeniedException" in got["reason"]  # not retried
+    assert other.errors == []
+
+
 def test_a_fenced_answer_is_accepted_and_a_bad_one_is_asked_again_once():
     fenced = FakeBedrock('```json\n{"same_meaning": false, "reason": "r"}\n```')
     assert se.judge(fenced, "m", T, "", "a", "b")["same"] is False

@@ -29,6 +29,7 @@ import csv
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,17 +130,42 @@ def parse_verdict(text: str):
     return answer["same_meaning"], str(answer.get("reason", "")).strip()
 
 
-def judge(bedrock, model_id: str, table: str, column: str, draft: str, final: str) -> dict:
+RETRY_CODES = {"ThrottlingException", "ModelTimeoutException", "ServiceUnavailableException",
+               "InternalServerException", "ModelNotReadyException"}
+CALL_TRIES = 6  # one call is tried this often (2, 4, 8, ... seconds between) before the row fails
+
+
+def converse_with_backoff(bedrock, sleep=time.sleep, **request):
+    """bedrock.converse, tried again after a throttle or a timeout. Any other error, and the last
+    failure, is raised."""
+    for attempt in range(CALL_TRIES):
+        try:
+            return bedrock.converse(**request)
+        except Exception as err:  # noqa: BLE001 - botocore's ClientError carries the code
+            code = getattr(err, "response", {}).get("Error", {}).get("Code")
+            if code not in RETRY_CODES or attempt == CALL_TRIES - 1:
+                raise
+            sleep(2 ** (attempt + 1))
+
+
+def judge(bedrock, model_id: str, table: str, column: str, draft: str, final: str,
+          sleep=time.sleep) -> dict:
     """One verdict: {"same": bool | None, "reason", "calls", "input_tokens", "output_tokens"}.
-    A second call is made if the first answer is not the asked JSON; if that fails too, "same" is
-    None and the row counts as wrong."""
+    A second call is made if the first answer is not the asked JSON; if that fails too, or the
+    call itself keeps failing, "same" is None and the row counts as wrong (the run goes on)."""
     prompt = JUDGE_PROMPT.format(table=table, column=column or "(the table itself)",
                                  draft=draft, final=final)
     result = {"same": None, "reason": "", "calls": 0, "input_tokens": 0, "output_tokens": 0}
     for _ in range(2):
-        response = bedrock.converse(
-            modelId=model_id, messages=[{"role": "user", "content": [{"text": prompt}]}],
-            inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": 0})
+        try:
+            response = converse_with_backoff(
+                bedrock, sleep=sleep, modelId=model_id,
+                messages=[{"role": "user", "content": [{"text": prompt}]}],
+                inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": 0})
+        except Exception as err:  # noqa: BLE001 - one row must not lose the whole run
+            code = getattr(err, "response", {}).get("Error", {}).get("Code") or type(err).__name__
+            result["reason"] = f"judge call failed: {code}"
+            return result
         text = "".join(p.get("text", "") for p in response["output"]["message"]["content"])
         usage = response.get("usage", {})
         result["calls"] += 1
@@ -158,7 +184,10 @@ def score(rows: list, drafts: dict, judge_fn, judge_model: str = DEFAULT_JUDGE) 
     """(per-row results, summary). judge_fn(table, column, draft, final) -> the judge() dict;
     judge_model only names the model (and its price) in the summary."""
     results, usage = [], {"calls": 0, "input_tokens": 0, "output_tokens": 0}
-    for r in rows:
+    for number, r in enumerate(rows, start=1):
+        if number % 50 == 0:
+            print(f"scored {number}/{len(rows)} rows, {usage['calls']} judge calls",
+                  file=sys.stderr, flush=True)
         key = (r["table"], r["column"])
         table_row = r["column"] == ""
         d = drafts.get(key)
