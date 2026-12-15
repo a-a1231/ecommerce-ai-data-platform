@@ -40,7 +40,8 @@ class Stage:
     # The daily compaction job (glue/iceberg_maintenance.py, scheduled by Airflow). Beta only.
     maintenance: bool = False
     # The table context job (glue/metadata_context.py) and the LLM draft job
-    # (glue/metadata_enrich.py), run by hand or by a later DAG. Beta only.
+    # (glue/metadata_enrich.py) and the publish job (glue/metadata_publish.py), run by hand or by a
+    # later DAG. Beta only.
     metadata: bool = False
     # "A Glue job's DPU-seconds jumped" alarms (infra/stacks/job_metrics.py). Beta only: the metric
     # has no stage dimension in a way that matters (job names carry the stage) and the free tier
@@ -97,6 +98,18 @@ class Stage:
     @property
     def enrich_job(self) -> str:
         return self.resource("metadata-enrich")
+
+    @property
+    def publish_job(self) -> str:
+        return self.resource("metadata-publish")
+
+    @property
+    def metadata_database(self) -> str:
+        return f"edp_{self.name}_metadata"  # beta only; the review decisions (Iceberg)
+
+    @property
+    def metadata_workgroup(self) -> str:
+        return self.resource("metadata")
 
     @property
     def perf_database(self) -> str:
