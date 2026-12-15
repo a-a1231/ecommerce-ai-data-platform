@@ -46,7 +46,12 @@ APPROVED (written by a person): {final}
 
 Does the DRAFT mean the same as the APPROVED text? Answer true when it says the same thing, even \
 in different words, and false when it says something different, leaves out what the approved text \
-says, is wrong, or states a claim the approved text does not.
+says, or is wrong.
+
+Answer false too when the DRAFT states facts about the data (a current value, a count, "all \
+empty", "always empty", "often empty", "constant", a percentage) that the APPROVED text does not \
+state, even if the rest means the same: such a fact describes today's rows, not what the column \
+is.
 
 Answer with ONE JSON object and nothing else:
 {{"same_meaning": true or false, "reason": "one short sentence"}}"""
@@ -191,6 +196,11 @@ def ratio(results: list, field: str, level: str | None = None) -> tuple:
     return right, len(chosen)
 
 
+def ratio_identical(results: list) -> tuple:
+    """The description score without the judge: only a draft equal to the approved text counts."""
+    return (sum(1 for r in results if r["description_method"] == "identical"), len(results))
+
+
 def summarise(results: list, usage: dict) -> dict:
     price = json.loads(PRICE_FILE.read_text())
     cost = round(usage["input_tokens"] / 1000 * price["usd_per_1k_input_tokens"]
@@ -204,6 +214,7 @@ def summarise(results: list, usage: dict) -> dict:
         "pii": ratio(results, "pii_correct"),
         "pii_flag_only": ratio(results, "pii_flag_correct"),
         "description": ratio(results, "description_correct"),
+        "description_strict": ratio_identical(results),
         "description_methods": methods,
         "judge_calls": usage["calls"], "judge_input_tokens": usage["input_tokens"],
         "judge_output_tokens": usage["output_tokens"], "judge_model": price["model_id"],
@@ -225,7 +236,9 @@ def summary_text(number: int, summary: dict) -> str:
         f"| pii yes/no and pii_kind (column rows, exact) | {pct(summary['pii'])} |",
         f"| pii yes/no only (for information) | {pct(summary['pii_flag_only'])} |",
         f"| description (identical, or the judge says same meaning) | "
-        f"{pct(summary['description'])} |", "",
+        f"{pct(summary['description'])} |",
+        f"| description, strict (identical to the approved text only) | "
+        f"{pct(summary['description_strict'])} |", "",
         f"Descriptions by method: {summary['description_methods']}.",
         f"Judge: {summary['judge_model']}, {summary['judge_calls']} calls, "
         f"{summary['judge_input_tokens']} input and {summary['judge_output_tokens']} output "

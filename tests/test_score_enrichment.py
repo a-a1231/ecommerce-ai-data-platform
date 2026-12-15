@@ -183,6 +183,23 @@ def test_a_fenced_answer_is_accepted_and_a_bad_one_is_asked_again_once():
     assert got["same"] is None and got["calls"] == 2 and "unusable" in got["reason"]
 
 
+def test_the_judge_prompt_calls_a_draft_with_extra_data_facts_different():
+    prompt = se.JUDGE_PROMPT
+    assert "Answer false too when the DRAFT states facts about the data" in prompt
+    for example in ("a current value", "a count", '"all empty"', '"constant"', "a percentage"):
+        assert example in prompt, example
+    assert "that the APPROVED text does not state" in prompt
+    filled = prompt.format(table=T, column="c", draft="d", final="f")
+    assert filled.count("{") == 1 and '"same_meaning": true or false' in filled  # the JSON shape
+
+
+def test_the_strict_score_counts_only_identical_drafts():
+    rows = [sheet_row("a"), sheet_row("b", draft_description="x", final_description="y")]
+    _, summary = se.score(rows, se.sheet_drafts(rows), lambda *a: verdict(True))
+    assert summary["description"] == (2, 2) and summary["description_strict"] == (1, 2)
+    assert "strict" in se.summary_text(1, summary) and "1/2 = 50.0%" in se.summary_text(1, summary)
+
+
 def test_the_price_file_is_nova_lite():
     price = json.loads((ROOT / "config/metadata/nova_lite_price.json").read_text())
     assert price["model_id"] == "amazon.nova-lite-v1:0"
