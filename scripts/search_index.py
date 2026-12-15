@@ -44,7 +44,12 @@ REGION = me.REGION
 LAYERS = ("silver", "gold")
 SPACE_TYPES = {"cosine": "cosinesimil", "l2": "l2", "dot": "innerproduct"}
 DOC_FIELDS = ("id", "layer", "business_area", "text", "vector")
+HIT_FIELDS = ("id", "layer", "business_area")  # what a search returns by default
 TIMEOUT = 60
+
+
+def domain_name(stage: str) -> str:
+    return f"edp-{stage}-search"  # infra/stacks/search.py
 
 
 class SearchError(Exception):
@@ -114,7 +119,8 @@ def bulk_body(records: list, config: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def search_body(vector: list, k: int, layer: str | None = None, area: str | None = None) -> dict:
+def search_body(vector: list, k: int, layer: str | None = None, area: str | None = None,
+                source: tuple = HIT_FIELDS) -> dict:
     """kNN query; the filters are inside the knn clause, so k hits come back when k match."""
     knn = {"vector": vector, "k": k}
     filters = []
@@ -124,14 +130,12 @@ def search_body(vector: list, k: int, layer: str | None = None, area: str | None
         filters.append({"term": {"business_area": area}})
     if filters:
         knn["filter"] = {"bool": {"filter": filters}}
-    return {"size": k, "_source": ["id", "layer", "business_area"],
-            "query": {"knn": {"vector": knn}}}
+    return {"size": k, "_source": list(source), "query": {"knn": {"vector": knn}}}
 
 
-def format_hits(response: dict) -> list:
-    hits = response.get("hits", {}).get("hits", [])
-    return [f"{rank:>2}  {hit['_source']['id']}  {hit['_score']:.4f}"
-            for rank, hit in enumerate(hits, start=1)]
+def format_hits(hits: list) -> list:
+    """One line per hit from search_hits: rank, table, score."""
+    return [f"{hit['rank']:>2}  {hit['id']}  {hit['score']:.4f}" for hit in hits]
 
 
 # ---------- talking to the domain ----------
@@ -230,13 +234,27 @@ def cmd_load(client: Client, s3, config: dict, bucket: str) -> list:
             f"{count.get('count')}"]
 
 
+def search_hits(client: Client, bedrock, config: dict, question: str, k: int = 5,
+                layer: str | None = None, area: str | None = None,
+                with_text: bool = False) -> list:
+    """The top k tables for a question: [{rank, id, layer, business_area, score[, text]}]. The
+    question is embedded with the same Titan settings as the profiles (me.embed); the filters are
+    applied inside the kNN search. with_text adds the profile text, which app/rag.py gives to the
+    model."""
+    vector, _ = me.embed(bedrock, config, question)
+    source = HIT_FIELDS + (("text",) if with_text else ())
+    _, reply = client.request("POST", f"/{INDEX}/_search",
+                              search_body(vector, k, layer, area, source))
+    return [{"rank": rank, **hit["_source"], "score": hit["_score"]}
+            for rank, hit in enumerate(reply.get("hits", {}).get("hits", []), start=1)]
+
+
 def cmd_search(client: Client, bedrock, config: dict, question: str, k: int = 5,
                layer: str | None = None, area: str | None = None) -> list:
-    vector, _ = me.embed(bedrock, config, question)
-    _, reply = client.request("POST", f"/{INDEX}/_search", search_body(vector, k, layer, area))
+    hits = search_hits(client, bedrock, config, question, k, layer, area)
     filters = ", ".join(f"{n}={v}" for n, v in (("layer", layer), ("area", area)) if v)
     head = f'top {k} for "{question}"' + (f" ({filters})" if filters else "")
-    return [head, *(format_hits(reply) or ["no hits"])]
+    return [head, *(format_hits(hits) or ["no hits"])]
 
 
 # ---------- the command line ----------
@@ -268,7 +286,7 @@ def main(argv=None) -> int:
     config = load_config()
     session = boto3.Session(region_name=REGION)
     try:
-        endpoint = domain_endpoint(session.client("opensearch"), f"edp-{args.stage}-search")
+        endpoint = domain_endpoint(session.client("opensearch"), domain_name(args.stage))
         credentials = session.get_credentials()
         if credentials is None:
             raise SearchError("no AWS credentials found")
