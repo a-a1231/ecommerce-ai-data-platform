@@ -34,7 +34,9 @@ for dag_id in sorted(set(expected) - set(bag.dag_ids)):
 SILVER_GOLD = "silver_gold"  # not built from a config file
 BACKFILL = "backfill_silver"  # nor this one
 MAINTENANCE = "iceberg_maintenance"  # nor this one
-for dag_id in sorted(set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL, MAINTENANCE}):
+REFRESH = "metadata_refresh"  # nor this one
+for dag_id in sorted(
+        set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL, MAINTENANCE, REFRESH}):
     problems.append(f"DAG {dag_id} has no config file")
 
 stage = os.environ.get("EDP_STAGE", "beta")
@@ -82,7 +84,9 @@ def check_silver_gold(stage):
     if tables != sorted(tables):
         problems.append(f"{SILVER_GOLD}: the Silver table list is not sorted: {tables}")
     publish = ["publish_metadata", "publish_settled"] if stage == "beta" else []
-    ids = [f"silver_{t}" for t in tables] + publish + ["dbt_build"]
+    embed = (["embed_metadata", "reload_search_index", "embed_settled", "chain_done"]
+             if stage == "beta" else [])
+    ids = [f"silver_{t}" for t in tables] + publish + ["dbt_build"] + embed
     if sorted(t.task_id for t in dag.tasks) != sorted(ids):
         got = sorted(t.task_id for t in dag.tasks)
         problems.append(f"{SILVER_GOLD}: tasks are {got}, want {ids}")
@@ -96,8 +100,11 @@ def check_silver_gold(stage):
             problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want {sorted(after_load)}")
         if by_id[here].upstream_task_ids:
             problems.append(f"{SILVER_GOLD}/{here}: must not wait for another Silver load")
-    if by_id["dbt_build"].downstream_task_ids:
-        problems.append(f"{SILVER_GOLD}/dbt_build must be last")
+    want_after_dbt = {"embed_metadata", "chain_done"} if embed else set()
+    if set(by_id["dbt_build"].downstream_task_ids) != want_after_dbt:
+        problems.append(f"{SILVER_GOLD}/dbt_build: downstream is "
+                        f"{sorted(by_id['dbt_build'].downstream_task_ids)}, want "
+                        f"{sorted(want_after_dbt)}")
     # dbt_build keeps every load as a direct upstream (all_success), so a failed load stops Gold
     if set(by_id["dbt_build"].upstream_task_ids) != set(silver_ids) | set(publish[1:]):
         problems.append(
@@ -148,8 +155,11 @@ def check_silver_gold(stage):
         problems.append(f"{SILVER_GOLD}/dbt_build: EDP_STAGE is not {stage!r}")
     if not dbt.append_env:
         problems.append(f"{SILVER_GOLD}/dbt_build: append_env is off (AWS variables would be lost)")
+    if embed:
+        check_embed(dag, by_id, stage)
     for task in dag.tasks:  # fail closed: a failed task must skip everything after it
-        want_rule = "all_done" if task.task_id == "publish_settled" else "all_success"
+        want_rule = ("all_done" if task.task_id in ("publish_settled", "embed_settled")
+                     else "all_success")
         if task.trigger_rule != want_rule:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: trigger_rule is {task.trigger_rule!r}")
         if not task.on_failure_callback:
@@ -176,6 +186,72 @@ def check_silver_gold(stage):
         want = [uri] if uri in want_uris else []
         if dag_id.startswith("bronze_") and outlets != want:
             problems.append(f"{dag_id}: outlets are {outlets}, want {want}")
+
+
+def check_embed(dag, by_id, stage):
+    """After dbt_build: embed_metadata, reload_search_index, embed_settled (all_done), and the run's
+    last task chain_done after dbt_build and embed_settled. A failed embed or reload alerts and
+    fails nothing else (embed_settled); a failed dbt_build still fails the run (chain_done)."""
+    where = f"{SILVER_GOLD}/embed_metadata"
+    embed = by_id["embed_metadata"]
+    problems.extend(glue_run_problems(where, embed, f"edp-{stage}-metadata-embed"))
+    if (embed.input or {}).get("arguments") != {"--stage": stage}:
+        problems.append(f"{where}: arguments are {(embed.input or {}).get('arguments')!r}")
+    if embed.pool != "default_pool":
+        problems.append(f"{where}: must not take a Silver pool slot")
+    edges = {
+        "embed_metadata": ({"dbt_build"}, {"reload_search_index"}),
+        "reload_search_index": ({"embed_metadata"}, {"embed_settled"}),
+        "embed_settled": ({"reload_search_index"}, {"chain_done"}),
+        "chain_done": ({"dbt_build", "embed_settled"}, set()),
+    }
+    for task_id, (up, down) in edges.items():
+        task = by_id[task_id]
+        if set(task.upstream_task_ids) != up or set(task.downstream_task_ids) != down:
+            problems.append(f"{SILVER_GOLD}/{task_id}: upstream {sorted(task.upstream_task_ids)}, "
+                            f"downstream {sorted(task.downstream_task_ids)}")
+    if type(by_id["reload_search_index"]).__name__ != "PythonOperator":
+        problems.append(f"{SILVER_GOLD}/reload_search_index: must be a PythonOperator")
+    if by_id["reload_search_index"].retries != 0:
+        problems.append(f"{SILVER_GOLD}/reload_search_index: retries must be 0")
+
+
+def check_refresh(stage):
+    """metadata_refresh: weekly and by hand with a force_tables param; detect_changes (ShortCircuit)
+    -> context -> enrich (both for only the changed tables) -> pending_review -> update_state.
+    Nothing publishes, and the state is written last."""
+    dag = bag.dags.get(REFRESH)
+    if dag is None:
+        problems.append(f"no DAG {REFRESH}")
+        return
+    ids = ["detect_changes", "run_context", "run_enrich", "pending_review", "update_state"]
+    got = sorted(t.task_id for t in dag.tasks)
+    if got != sorted(ids):
+        problems.append(f"{REFRESH}: tasks are {got}, want {sorted(ids)}")
+        return
+    by_id = {t.task_id: t for t in dag.tasks}
+    for here, there in zip(ids, ids[1:], strict=False):
+        if set(by_id[here].downstream_task_ids) != {there}:
+            problems.append(f"{REFRESH}/{here}: must be followed by {there} only")
+    if type(by_id["detect_changes"]).__name__ != "ShortCircuitOperator":
+        problems.append(f"{REFRESH}/detect_changes: must be a ShortCircuitOperator")
+    for task_id, job in (("run_context", f"edp-{stage}-metadata-context"),
+                         ("run_enrich", f"edp-{stage}-metadata-enrich")):
+        task = by_id[task_id]
+        problems.extend(glue_run_problems(f"{REFRESH}/{task_id}", task, job))
+        args = (task.input or {}).get("arguments") or {}
+        if set(args) != {"--stage", "--only"} or "detect_changes" not in args.get("--only", ""):
+            problems.append(f"{REFRESH}/{task_id}: arguments are {args!r}; --only must come from "
+                            "detect_changes")
+    for task in dag.tasks:
+        if "publish" in str((getattr(task, "input", None) or {}).get("job_name", "")):
+            problems.append(f"{REFRESH}/{task.task_id}: must never run the publish job")
+        if task.trigger_rule != "all_success" or not task.on_failure_callback:
+            problems.append(f"{REFRESH}/{task.task_id}: needs all_success and a failure alert")
+    if "force_tables" not in dag.params:
+        problems.append(f"{REFRESH}: missing param force_tables")
+    if dag.timetable.summary != "0 9 * * 1" or dag.catchup or dag.max_active_runs != 1:
+        problems.append(f"{REFRESH}: must be weekly (0 9 * * 1), no catchup, one at a time")
 
 
 def check_backfill(stage):
@@ -242,6 +318,8 @@ def check_maintenance(stage):
 check_silver_gold(stage)
 check_backfill(stage)
 check_maintenance(stage)
+if stage == "beta":  # the metadata jobs exist in beta only
+    check_refresh(stage)
 
 # Glue allows one run per job and still counts a finished run for a few seconds, so every Glue task
 # needs a few quick retries (see the comment on the tasks).
@@ -254,4 +332,4 @@ if problems:
     print("\n".join(f"FAIL: {p}" for p in problems))
     sys.exit(1)
 print(f"OK: {len(expected)} DAGs, one per config file: {', '.join(sorted(expected))}; "
-      f"plus {SILVER_GOLD}, {BACKFILL} and {MAINTENANCE}")
+      f"plus {SILVER_GOLD}, {BACKFILL}, {MAINTENANCE} and {REFRESH}")

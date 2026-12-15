@@ -39,3 +39,29 @@ def notify_failure(context, client=None):
         client.publish(TopicArn=TOPIC_ARN, Subject=subject, Message=body)
     except Exception as err:
         print(f"alert not sent to {TOPIC_ARN}: {err}")
+
+
+def review_message(rows, key, tables):
+    """(subject, body) of the "drafts wait for review" message: rows, where, which tables."""
+    subject = f"[INFO] {rows} metadata row(s) wait for review ({len(tables)} table(s))"[:100]
+    body = (
+        f"[INFO] {rows} metadata row(s) wait for review\n"
+        f"stage: {STAGE}\nsheet: s3://edp-{STAGE}-silver-{ACCOUNT}/{key}\n"
+        f"tables: {', '.join(tables)}\n"
+        "Nothing is published: review the rows in a PR (review/metadata_review.csv), then "
+        "run the publish job."
+    )
+    return subject, body
+
+
+def notify_review(rows, key, tables, client=None):
+    """One SNS message saying how many rows wait for review. Unlike notify_failure it RAISES when
+    the message cannot be sent: metadata_refresh updates its state only after this succeeded, so a
+    week whose alert was lost is repeated instead of forgotten."""
+    subject, body = review_message(rows, key, tables)
+    print(f"ALERT: {subject}")
+    if client is None:
+        import boto3
+
+        client = boto3.client("sns", region_name=REGION)
+    client.publish(TopicArn=TOPIC_ARN, Subject=subject, Message=body)
