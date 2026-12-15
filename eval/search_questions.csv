@@ -1,0 +1,42 @@
+id,question,right_tables,kind
+q01,Which acquisition channel brings in the most customers?,edp_beta_silver.customers;edp_beta_gold.dim_customer,easy
+q02,Who agreed to receive marketing messages?,edp_beta_silver.customers;edp_beta_gold.dim_customer,hard
+q03,How has a customer's details changed over time?,edp_beta_gold.dim_customer,easy
+q04,Which products are currently active in the catalog?,edp_beta_silver.products;edp_beta_gold.dim_product,easy
+q05,What do we sell that is the heaviest to ship?,edp_beta_silver.products;edp_beta_gold.dim_product,hard
+q06,What is the price of each product and which brand makes it?,edp_beta_silver.products;edp_beta_gold.dim_product,easy
+q07,"Which sales channel do shoppers use more, the website or the phone app?",edp_beta_silver.orders;edp_beta_gold.fact_orders,hard
+q08,How many orders used a promo code?,edp_beta_silver.orders,hard
+q09,Show me the individual orders placed on the online shop with their status.,edp_beta_silver.orders;edp_beta_gold.fact_orders,easy
+q10,Which orders were flagged as bad data and why?,edp_beta_silver.orders,hard
+q11,"What was in each basket we sold, line by line?",edp_beta_silver.order_items;edp_beta_gold.fact_order_items,hard
+q12,Which purchased items were gifts?,edp_beta_silver.order_items,hard
+q13,How much discount did we give on each product sold?,edp_beta_silver.order_items;edp_beta_gold.fact_order_items,easy
+q14,When did an order leave the warehouse and when did it arrive?,edp_beta_silver.order_status,hard
+q15,Why do customers cancel their orders?,edp_beta_silver.order_status,hard
+q16,Which delivery company carried the parcel?,edp_beta_silver.order_status,hard
+q17,How many orders are still waiting to be delivered?,edp_beta_silver.order_status,easy
+q18,"How do customers pay: card, wallet or something else?",edp_beta_silver.payments;edp_beta_gold.fact_payments,hard
+q19,Which card payments were declined by the bank?,edp_beta_silver.payments;edp_beta_gold.fact_payments,hard
+q20,Show every payment transaction made on the platform.,edp_beta_silver.payments;edp_beta_gold.fact_payments,easy
+q21,How much money did we give back to customers?,edp_beta_silver.returns_refunds;edp_beta_gold.fact_returns,hard
+q22,Why do shoppers send items back?,edp_beta_silver.returns_refunds;edp_beta_gold.fact_returns,hard
+q23,List the returned order lines and whether the refund was paid.,edp_beta_silver.returns_refunds;edp_beta_gold.fact_returns,easy
+q24,"Is there a calendar I can use to group results by week, month or weekday?",edp_beta_gold.dim_date,easy
+q25,Which upcoming days are working days and which fall on a weekend?,edp_beta_gold.dim_date,hard
+q26,What did each order really earn us after discounts and refunds?,edp_beta_gold.order_revenue,hard
+q27,Which orders count as revenue and what is their net amount?,edp_beta_gold.order_revenue,easy
+q28,Which orders were successfully delivered and kept by the customer?,edp_beta_gold.completed_orders,hard
+q29,"List the completed orders, leaving out cancelled and test ones.",edp_beta_gold.completed_orders,easy
+q30,How much did we sell each day?,edp_beta_gold.daily_revenue;edp_beta_gold.agg_daily_sales_by_category,hard
+q31,What is the average order value per business day?,edp_beta_gold.daily_revenue,easy
+q32,Did yesterday's checks on our data pass or fail?,edp_beta_gold.dq_daily;edp_beta_gold.dq_history,hard
+q33,Has the quality of our data gotten better or worse over the past month?,edp_beta_gold.dq_history;edp_beta_gold.dq_daily,hard
+q34,Which data quality rule failed on which table in a given run?,edp_beta_gold.dq_history,easy
+q35,"How healthy was the data on each business day, by layer?",edp_beta_gold.dq_daily,easy
+q36,Which product categories sell best day by day?,edp_beta_gold.agg_daily_sales_by_category,easy
+q37,How many units and how much money did each type of product bring in per day?,edp_beta_gold.agg_daily_sales_by_category,hard
+q38,Which products get sent back most often each week?,edp_beta_gold.agg_weekly_returns_by_product;edp_beta_gold.fact_returns,hard
+q39,What is the weekly return rate for each product?,edp_beta_gold.agg_weekly_returns_by_product,easy
+q40,Which customers spend the most with us?,edp_beta_gold.order_revenue;edp_beta_gold.fact_orders,hard
+q41,What is the typical number of items per order?,edp_beta_gold.fact_order_items;edp_beta_silver.order_items,hard
