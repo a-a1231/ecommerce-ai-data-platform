@@ -32,6 +32,7 @@ TAGGABLE = {
     "AWS::Lambda::Function",
     "AWS::Lambda::EventSourceMapping",
     "AWS::Glue::Job",  # AWS::Glue::Database has no Tags property in CloudFormation
+    "AWS::SageMaker::FeatureGroup",
     "AWS::SNS::Topic",
     "AWS::Events::Rule",
     "AWS::Athena::WorkGroup",
@@ -156,7 +157,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp_{n}_gold_blue",  # blue-green Gold: dbt builds into one, the views in edp_<n>_gold
         f"edp_{n}_gold_green",  # point at the other
     } | ({f"edp_{n}_metadata"} if stage.metadata else set()) | (  # the review decisions (Iceberg)
-        {f"edp_{n}_features"} if stage.features else set())  # the daily features (Iceberg)
+        {f"edp_{n}_features", f"edp_{n}_featurestore"}  # the daily features (Iceberg), and the
+        if stage.features else set())  # Feature Store's offline tables
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
     maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
@@ -164,7 +166,8 @@ def test_names_carry_the_stage(templates, stage):
     enrich_job = {f"edp-{n}-metadata-enrich"} if stage.metadata else set()
     publish_job = {f"edp-{n}-metadata-publish"} if stage.metadata else set()
     embed_job = {f"edp-{n}-metadata-embed"} if stage.metadata else set()
-    features_job = {f"edp-{n}-feature-build"} if stage.features else set()
+    features_job = ({f"edp-{n}-feature-build", f"edp-{n}-feature-ingest"}
+                    if stage.features else set())
     assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
                     | metadata_job | enrich_job | publish_job | embed_job | features_job)
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
@@ -184,7 +187,8 @@ def test_names_carry_the_stage(templates, stage):
         {f"edp-{n}-metadata-context-role", f"edp-{n}-metadata-enrich-role",
          f"edp-{n}-metadata-publish-role", f"edp-{n}-metadata-embed-role"}
         if stage.metadata else set()) | (
-        {f"edp-{n}-features-role"} if stage.features else set())
+        {f"edp-{n}-features-role", f"edp-{n}-feature-ingest-role",
+         f"edp-{n}-featurestore-offline-role"} if stage.features else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -283,7 +287,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
     }
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
     # enrich, publish, embed)
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + stage.features
+    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + 3 * stage.features
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -1248,6 +1252,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "metadata-publish": "metadata",
         "metadata-embed": "metadata",
         "feature-build": "features",
+        "feature-ingest": "features",
     }
     for stage in STAGES:
         found = {}
@@ -1255,7 +1260,8 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
             name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
         beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context",
-                     "metadata-enrich", "metadata-publish", "metadata-embed", "feature-build"}
+                     "metadata-enrich", "metadata-publish", "metadata-embed", "feature-build",
+                     "feature-ingest"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1427,7 +1433,8 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
     nightly = {n for n in jobs if "-perf-" not in n
                and not n.endswith(("-metadata-enrich", "-metadata-publish", "-metadata-embed"))}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
-        n for n in jobs if n.endswith(("-maintenance", "-metadata-context", "-feature-build"))}
+        n for n in jobs if n.endswith(("-maintenance", "-metadata-context", "-feature-build",
+                                      "-feature-ingest"))}
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -1676,3 +1683,97 @@ def test_only_beta_has_the_feature_job_and_its_role_writes_only_the_features_pre
                    if "glue:CreateTable" in s["Action"] or "glue:UpdateTable" in s["Action"]]
     assert len(glue_writes) == 1 and "edp_beta_features" in glue_writes[0]
     assert "bronze" not in json.dumps(statements)
+
+
+# ---------- Day 11 Task 3: the Feature Store ----------
+def feature_groups(templates):
+    found = resources(templates, "edp-beta-lakehouse", "AWS::SageMaker::FeatureGroup").values()
+    return {r["Properties"]["FeatureGroupName"]: r["Properties"] for r in found}
+
+
+def test_two_feature_groups_with_the_agreed_types_and_stores(templates):
+    groups = feature_groups(templates)
+    assert set(groups) == {"edp-beta-customer-features", "edp-beta-product-features"}
+    wanted = {
+        "edp-beta-customer-features": ("customer_id", {
+            "customer_id": "String", "event_time": "String", "feature_date": "String",
+            "order_count_30d": "Integral", "avg_order_value_90d": "Fractional",
+            "return_rate_90d": "Fractional", "days_since_last_order": "Integral"}),
+        "edp-beta-product-features": ("product_id", {
+            "product_id": "Integral", "event_time": "String", "feature_date": "String",
+            "product_return_rate_90d": "Fractional"}),
+    }
+    for name, props in groups.items():
+        key, types = wanted[name]
+        assert props["RecordIdentifierFeatureName"] == key
+        assert props["EventTimeFeatureName"] == "event_time"  # an ISO-8601 String
+        assert {d["FeatureName"]: d["FeatureType"] for d in props["FeatureDefinitions"]} == types
+        # online store on, Standard (never InMemory); offline store on, Iceberg, featurestore/
+        assert props["OnlineStoreConfig"] == {"EnableOnlineStore": True, "StorageType": "Standard"}
+        offline = props["OfflineStoreConfig"]
+        assert offline["TableFormat"] == "Iceberg"
+        assert offline["S3StorageConfig"]["S3Uri"] == (
+            "s3://edp-beta-gold-496744632397/featurestore/")  # not features/
+        assert offline["DataCatalogConfig"]["Database"] == "edp_beta_featurestore"
+        tags = as_dict(props["Tags"])
+        assert (tags["workload"], tags["component"]) == ("features", "features")
+    assert "InMemory" not in json.dumps(templates["edp-beta-lakehouse"])
+
+
+def test_only_beta_has_the_feature_store(templates):
+    for stage in (GAMMA, PROD):
+        text = json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+        assert "SageMaker" not in text and "featurestore" not in text
+
+
+def policy_statements(templates, role_name):
+    role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName", role_name)[1]
+    return role["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+
+
+def test_the_offline_role_reaches_only_the_featurestore_prefix_and_its_two_glue_tables(templates):
+    statements = policy_statements(templates, "edp-beta-featurestore-offline-role")
+    gold = "arn:aws:s3:::edp-beta-gold-496744632397"
+    for st in statements:
+        actions = as_list(st["Action"])
+        resources_ = as_list(st["Resource"])
+        if any(a in ("s3:PutObject", "s3:GetObject", "s3:DeleteObject") for a in actions):
+            assert resources_ == [f"{gold}/featurestore/*"]
+        if any(a.startswith("glue:") for a in actions):
+            assert not any(a in ("glue:DeleteTable", "glue:DeleteDatabase") for a in actions)
+            assert set(resources_) == {
+                "arn:aws:glue:us-east-1:496744632397:catalog",
+                "arn:aws:glue:us-east-1:496744632397:database/edp_beta_featurestore",
+                "arn:aws:glue:us-east-1:496744632397:table/edp_beta_featurestore/customer_features",
+                "arn:aws:glue:us-east-1:496744632397:table/edp_beta_featurestore/product_features"}
+    role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName",
+                 "edp-beta-featurestore-offline-role")[1]
+    principal = role["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]["Principal"]
+    assert principal == {"Service": "sagemaker.amazonaws.com"}
+    # nothing points at the daily feature tables' prefix (features/), only at featurestore/
+    assert "/features/" not in json.dumps(statements)
+
+
+def test_the_ingest_role_can_only_put_delete_and_get_records_of_the_two_groups(templates):
+    statements = policy_statements(templates, "edp-beta-feature-ingest-role")
+    arns = ["arn:aws:sagemaker:us-east-1:496744632397:feature-group/edp-beta-customer-features",
+            "arn:aws:sagemaker:us-east-1:496744632397:feature-group/edp-beta-product-features"]
+    sage = [st for st in statements
+            if any(a.startswith("sagemaker:") for a in as_list(st["Action"]))]
+    assert len(sage) == 1
+    assert sorted(as_list(sage[0]["Action"])) == [
+        "sagemaker:DeleteRecord", "sagemaker:GetRecord", "sagemaker:PutRecord"]
+    assert sorted(as_list(sage[0]["Resource"])) == arns
+    gold = "arn:aws:s3:::edp-beta-gold-496744632397"
+    writes = [as_list(st["Resource"]) for st in statements
+              if "s3:PutObject" in as_list(st["Action"])]
+    assert [f"{gold}/featurestore/_state/ingest.json"] in writes  # the watermark: one object
+    for resources_ in writes:  # the other write is its own Spark UI log folder
+        assert resources_ == [f"{gold}/featurestore/_state/ingest.json"] or all(
+            "/_spark-logs/edp-beta-feature-ingest/" in r for r in resources_)
+    glue_resources = {r for st in statements
+                      if any(a.startswith("glue:") for a in as_list(st["Action"]))
+                      for r in as_list(st["Resource"])}
+    assert all("edp_beta_features" in r or r.endswith(":catalog") for r in glue_resources)
+    assert not any(a.startswith(("glue:Create", "glue:Update", "glue:Delete"))
+                   for st in statements for a in as_list(st["Action"]))

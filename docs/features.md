@@ -54,6 +54,24 @@ The refund date is the one approximation: `payments` has no refund timestamp of 
 - **Checks before anything is written** (Deequ and plain Spark): unique (entity, `feature_date`); keys and `event_time` not null; counts, values and `days_since_last_order` ≥ 0; rates in [0, 1] or null; the first day of the range within 0.8 to 1.5 times the last day already written before it (only when that day has 20 rows or more; a first backfill has nothing to compare with, and days inside one run are not compared with each other, because cumulative rows grow fast in the first days of a history); and a reconciliation: the orders the job counts at the latest data day are exactly the orders of `order_revenue` where `counts_for_revenue` (from the live Gold colour), with the same `net_revenue`. The job counts at the latest event in Silver (never before the end of the latest order day), so a refund or cancellation after that day does not look like a difference. A critical failure writes nothing and fails the job, which alerts: every failure is logged first (`CHECK FAILED: ...`), then py4j's callback server is shut down and Spark stopped (as `silver_dq.stop_spark`), then the error is raised, so the job fails in seconds with its message.
 - **Run:** Airflow `silver_gold`, task `feature_build`, after `dbt_build` (beta). A failure alerts and blocks nothing else.
 
+## Feature Store
+
+The two feature tables are sent to SageMaker Feature Store (beta; CDK in `infra/stacks/lakehouse.py`, `_feature_store`).
+
+| Feature group | Record identifier | Features (type) |
+|---|---|---|
+| `edp-<stage>-customer-features` | `customer_id` (String) | `order_count_30d` (Integral), `avg_order_value_90d` (Fractional), `return_rate_90d` (Fractional), `days_since_last_order` (Integral) |
+| `edp-<stage>-product-features` | `product_id` (Integral) | `product_return_rate_90d` (Fractional) |
+
+Both also have `event_time` (the event time feature, an ISO-8601 String in UTC, for example `2026-10-07T03:59:59.999Z`) and `feature_date` (String, `2026-10-06`).
+
+- **Stores:** online store on, storage type Standard (never InMemory); offline store on, table format Iceberg, in `s3://edp-<stage>-gold-<account>/featurestore/` (not `features/`, which holds the daily feature tables). The offline tables are `edp_<stage>_featurestore.customer_features` and `.product_features` (Glue). SageMaker writes them with the role `edp-<stage>-featurestore-offline-role`, which reaches only that prefix and those two Glue tables.
+- **Sending:** the Glue job `edp-<stage>-feature-ingest` (`glue/feature_ingest.py`, Airflow task `feature_ingest` after `feature_build`) sends only the days after the last ingested day. The watermark is `s3://<gold>/featurestore/_state/ingest.json` (`{"customer": "2026-10-06", "product": "2026-10-06"}`), written after a successful default run (no dates, no `--only_ids`). Nothing new ends with "nothing new". With explicit dates the watermark only moves forward; with `--only_ids` (a probe) it is never touched.
+- **Order:** the online store keeps the record with the newest `event_time` and ignores an older one, so the rows of one id are sent oldest first (repartition by id, sort by date, one `PutRecord` per row, retries with a growing wait on throttling and server errors).
+- **Nulls:** a null feature is left out of the record.
+- **D4, no row today:** an id that has a row on day D-1 but none on day D gets `DeleteRecord` (`SoftDelete`) with `event_time` = the end of D. The online store then returns no record (a model sees "no history"), and the offline store keeps the history and gets a record marked deleted. If the id comes back later, its next `PutRecord` (newer `event_time`) makes it live again.
+- **Role:** `edp-<stage>-feature-ingest-role` reads `edp_<stage>_features`, may only `PutRecord`, `DeleteRecord` and `GetRecord` on these two groups, and reads and writes only the one state object.
+
 ## Today's data
 
 The data spans about 45 days, so "90d" currently means all history. The 30-day and 90-day windows only differ once the history is longer than 30 days, and 90-day features will not be fully exercised until it is longer than 90.
