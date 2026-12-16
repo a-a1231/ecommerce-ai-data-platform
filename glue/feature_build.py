@@ -108,16 +108,24 @@ def end_of_day(day_column):
 # ---------- reading ----------
 
 
+def materialize(spark, sql, name):
+    """Run `sql` now and register the rows as temp view `name`, with the plan cut off.
+
+    Without this every view repeats the plan of the views below it, and the driver planned the
+    nested SQL for 27 minutes on the first beta run (nothing ran on the executors). A local
+    checkpoint keeps the (small) rows on the executors and starts the next plan from them."""
+    spark.sql(sql).localCheckpoint().createOrReplaceTempView(name)
+
+
 def register_sources(spark, silver):
-    """Temp views over the valid Silver rows. `silver` is the catalog-qualified database."""
+    """Temp views over the valid Silver rows, each table read once (`silver` = catalog database)."""
     for name in ("orders", "order_status", "payments", "order_items", "returns_refunds"):
-        spark.sql(f"SELECT * FROM {silver}.{name} WHERE _is_valid").createOrReplaceTempView(
-            f"src_{name}")
+        materialize(spark, f"SELECT * FROM {silver}.{name} WHERE _is_valid", f"src_{name}")
 
 
 def prepare(spark):
     """The per-order facts that do not depend on the day, as temp views f_*."""
-    spark.sql(f"""
+    materialize(spark, f"""
         SELECT o.order_id, o.customer_id, o.order_ts,
                {eastern_day('o.order_ts')} AS order_day,
                o.total_amount, o.discount_amount,
@@ -131,23 +139,23 @@ def prepare(spark):
                END AS cancel_ts
         FROM src_orders o LEFT JOIN src_order_status s ON s.order_id = o.order_id
         WHERE NOT coalesce(o.is_test, false)
-    """).createOrReplaceTempView("f_orders_base")
+    """, "f_orders_base")
     captured = ", ".join(f"'{s}'" for s in COUNTED)
-    spark.sql(f"""
+    materialize(spark, f"""
         SELECT order_id, min(payment_ts) AS capture_ts
         FROM src_payments WHERE payment_status IN ({captured}) GROUP BY order_id
-    """).createOrReplaceTempView("f_capture")
-    spark.sql("""
+    """, "f_capture")
+    materialize(spark, """
         SELECT b.*, c.capture_ts
         FROM f_orders_base b LEFT JOIN f_capture c ON c.order_id = b.order_id
-    """).createOrReplaceTempView("f_orders")
+    """, "f_orders")
     # What was paid and refunded, as dated events. Refunds: each returns_refunds amount at its own
     # refund_ts; whatever payments.refund_amount holds beyond them (a full refund, a cancellation)
     # at the payment's last change.
-    spark.sql("""
+    materialize(spark, """
         SELECT order_id, payment_ts AS ts, amount FROM src_payments WHERE payment_status <> 'failed'
-    """).createOrReplaceTempView("f_pay_events")
-    spark.sql("""
+    """, "f_pay_events")
+    materialize(spark, """
         WITH dated AS (
             SELECT order_id, refund_ts AS ts, coalesce(refund_amount, 0) AS amount
             FROM src_returns_refunds WHERE refund_ts IS NOT NULL
@@ -162,15 +170,15 @@ def prepare(spark):
         )
         SELECT order_id, ts, amount FROM dated
         UNION ALL SELECT order_id, ts, amount FROM rest WHERE amount > 0
-    """).createOrReplaceTempView("f_refund_events")
-    spark.sql("""
+    """, "f_refund_events")
+    materialize(spark, """
         SELECT i.order_item_id, i.order_id, i.product_id, i.quantity,
                r.first_return_ts
         FROM src_order_items i
         LEFT JOIN (SELECT order_item_id, min(return_ts) AS first_return_ts
                    FROM src_returns_refunds GROUP BY order_item_id) r
              ON r.order_item_id = i.order_item_id
-    """).createOrReplaceTempView("f_items")
+    """, "f_items")
 
 
 # ---------- the rules, as of each day ----------
@@ -183,26 +191,26 @@ def counted_orders(spark, days_view, name):
     Counted = the Day 5 revenue rules at that time: valid, not test (both fixed), placed, not
     cancelled and with a captured payment, all by event_time. value = net revenue by event_time
     (the order_revenue.sql formula, with the payments and refunds known by then)."""
-    spark.sql(f"""
+    materialize(spark, f"""
         SELECT d.feature_date, d.event_time, o.order_id, o.customer_id, o.order_day,
                o.total_amount, o.discount_amount
         FROM {days_view} d JOIN f_orders o ON o.order_ts <= d.event_time
         WHERE (o.cancel_ts IS NULL OR o.cancel_ts > d.event_time)
           AND o.capture_ts <= d.event_time
-    """).createOrReplaceTempView(f"{name}_orders")
-    spark.sql(f"""
+    """, f"{name}_orders")
+    materialize(spark, f"""
         SELECT c.feature_date, c.order_id, sum(e.amount) AS paid
         FROM {name}_orders c JOIN f_pay_events e
              ON e.order_id = c.order_id AND e.ts <= c.event_time
         GROUP BY c.feature_date, c.order_id
-    """).createOrReplaceTempView(f"{name}_paid")
-    spark.sql(f"""
+    """, f"{name}_paid")
+    materialize(spark, f"""
         SELECT c.feature_date, c.order_id, sum(e.amount) AS refunded
         FROM {name}_orders c JOIN f_refund_events e
              ON e.order_id = c.order_id AND e.ts <= c.event_time
         GROUP BY c.feature_date, c.order_id
-    """).createOrReplaceTempView(f"{name}_refunded")
-    spark.sql(f"""
+    """, f"{name}_refunded")
+    materialize(spark, f"""
         SELECT c.feature_date, c.event_time, c.order_id, c.customer_id, c.order_day,
                cast(round(
                    (c.total_amount - c.discount_amount) - cast(coalesce(
@@ -211,22 +219,22 @@ def counted_orders(spark, days_view, name):
         FROM {name}_orders c
         LEFT JOIN {name}_paid p ON p.feature_date = c.feature_date AND p.order_id = c.order_id
         LEFT JOIN {name}_refunded r ON r.feature_date = c.feature_date AND r.order_id = c.order_id
-    """).createOrReplaceTempView(name)
+    """, name)
 
 
 def build_features(spark, start, end):
     """(customer DataFrame, product DataFrame) for the days start..end, both inclusive."""
-    spark.sql(f"""
+    materialize(spark, f"""
         SELECT d AS feature_date, {end_of_day('d')} AS event_time
         FROM (SELECT explode(sequence(DATE '{start}', DATE '{end}')) AS d)
-    """).createOrReplaceTempView("f_days")
+    """, "f_days")
     counted_orders(spark, "f_days", "f_counted")
     # the lines of the counted orders, as of each day: whole-line returns known by event_time
-    spark.sql("""
+    materialize(spark, """
         SELECT c.feature_date, c.customer_id, c.order_id, c.order_day, i.product_id, i.quantity,
                CASE WHEN i.first_return_ts <= c.event_time THEN i.quantity ELSE 0 END AS returned
         FROM f_counted c JOIN f_items i ON i.order_id = c.order_id
-    """).createOrReplaceTempView("f_lines")
+    """, "f_lines")
     customers = spark.sql(f"""
         WITH orders AS (
             SELECT customer_id, feature_date, event_time,
@@ -266,7 +274,8 @@ def build_features(spark, start, end):
         WHERE l.product_id IS NOT NULL
         GROUP BY l.product_id, l.feature_date, d.event_time
     """)
-    return customers.select(*CUSTOMER_COLUMNS), products.select(*PRODUCT_COLUMNS)
+    return (customers.select(*CUSTOMER_COLUMNS).localCheckpoint(),
+            products.select(*PRODUCT_COLUMNS).localCheckpoint())
 
 
 # ---------- checks ----------
@@ -353,7 +362,7 @@ def reconciliation_frame(spark, last_day, cutoff_sql):
     spark.sql(f"SELECT DATE '{last_day}' AS feature_date, {cutoff_sql} AS event_time"
               ).createOrReplaceTempView("f_recon_day")
     counted_orders(spark, "f_recon_day", "f_recon")
-    return spark.table("f_recon").select("order_id", "net_revenue")
+    return spark.table("f_recon").select("order_id", "net_revenue").localCheckpoint()
 
 
 def view_colour(view_text, database):
