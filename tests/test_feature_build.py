@@ -344,9 +344,11 @@ def test_no_new_day_succeeds_without_writing(spark, monkeypatch, capsys):
     monkeypatch.setattr(fb, "register_sources", lambda *a: None)
     monkeypatch.setattr(fb, "read_state", lambda *a: {t_: day(1) for t_ in fb.TABLES})
     monkeypatch.setattr(fb, "write", lambda *a: pytest.fail("wrote"))
-    monkeypatch.setattr(spark, "stop", lambda: None, raising=False)
+    stopped = []
+    monkeypatch.setattr(fb, "stop_spark", stopped.append)
     fb.main(["--stage", "beta"])
     assert "no new day" in capsys.readouterr().out
+    assert stopped == [spark]  # the session is stopped on this path too
 
 
 def test_plan_range():
@@ -369,12 +371,35 @@ def test_args():
 # ---------- checks ----------
 
 
-def test_band():
-    assert fb.band_failures({day(2): 100, day(3): 120}, 100) == []
-    assert len(fb.band_failures({day(2): 50}, 100)) == 1  # fewer than 80 %
-    assert len(fb.band_failures({day(2): 100, day(3): 400}, 100)) == 1  # over 150 %
-    assert fb.band_failures({day(2): 5}, 10) == []  # too few rows to judge
-    assert fb.band_failures({day(2): 5}, None) == []  # no day before
+def test_band_compares_only_the_first_day_with_the_last_day_written_before():
+    before = (day(1), 100)
+    assert fb.band_failures({day(2): 120, day(3): 120}, before) == []
+    assert len(fb.band_failures({day(2): 79}, before)) == 1  # under 80 %
+    assert len(fb.band_failures({day(2): 151}, before)) == 1  # over 150 %
+    assert fb.band_failures({day(2): 150, day(3): 80}, before) == []  # edges are inside
+    assert fb.band_failures({day(2): 5}, (day(1), 10)) == []  # too few rows to judge
+    assert fb.band_failures({day(2): 5}, None) == []  # a first backfill: nothing to compare with
+    assert fb.band_failures({}, before) == []
+
+
+def test_days_inside_one_run_are_not_compared_with_each_other():
+    # the beta backfill: customers 1,713 -> 3,010 -> 3,994 -> ... (x1.76 on day 2) must pass
+    counts = {day(1): 1713, day(2): 3010, day(3): 3994, day(4): 4803, day(5): 5165, day(6): 5739}
+    assert fb.band_failures(counts, None) == []
+    # the daily run: only the first (only) day is compared with yesterday's rows
+    assert fb.band_failures({day(7): 5800}, (day(6), 5739)) == []
+    assert "5739 on 2026-10-06" in fb.band_failures({day(7): 12000}, (day(6), 5739))[0]
+
+
+def test_the_previous_day_is_the_last_day_written_before_the_start(spark):
+    spark.createDataFrame(
+        [(1, day(1)), (2, day(1)), (3, day(3)), (4, day(3)), (5, day(3)), (6, day(5))],
+        "customer_id bigint, feature_date date").createOrReplaceGlobalTempView(fb.CUSTOMER_TABLE)
+    last = fb.last_written_before
+    assert last(spark, "global_temp", fb.CUSTOMER_TABLE, day(5)) == (day(3), 3)  # a gap is fine
+    assert last(spark, "global_temp", fb.CUSTOMER_TABLE, day(4)) == (day(3), 3)
+    assert last(spark, "global_temp", fb.CUSTOMER_TABLE, day(2)) == (day(1), 2)
+    assert last(spark, "global_temp", fb.CUSTOMER_TABLE, day(1)) is None  # nothing before
 
 
 def test_reconcile_exact(spark):
@@ -453,19 +478,65 @@ def test_main_arms_the_hang_dump_and_always_cancels_it(spark, monkeypatch, capsy
     monkeypatch.setattr(fb, "build_session", lambda bucket: spark)
     monkeypatch.setattr(fb, "register_sources", lambda *a: None)
     monkeypatch.setattr(fb, "read_state", lambda *a: {t_: day(1) for t_ in fb.TABLES})
-    monkeypatch.setattr(spark, "stop", lambda: None, raising=False)
+    monkeypatch.setattr(fb, "stop_spark", lambda session: calls.append(("stop",)))
     Silver().order(1, "c1", t(1)).register(spark)
     fb.main(["--stage", "beta"])
-    assert calls[0] == ("arm", 300, True) and calls[-1] == ("cancel",)
+    assert calls[0] == ("arm", 300, True) and ("stop",) in calls
+    assert calls[-1] == ("cancel",)
     assert "no new day" in capsys.readouterr().out
     calls.clear()  # a failure inside the run cancels it too
     monkeypatch.setattr(fb, "register_sources", lambda *a: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         fb.main(["--stage", "beta"])
-    assert calls[-1] == ("cancel",)
+    assert ("stop",) in calls and calls[-1] == ("cancel",)  # stopped, and the dump cancelled
 
 
 def test_log_lines_carry_a_time(capsys):
     fb.log("checks")
     out = capsys.readouterr().out
     assert re.fullmatch(r"\[\d\d:\d\d:\d\d\] checks\n", out)
+
+
+def test_a_failed_check_is_logged_then_the_callback_server_and_spark_are_stopped(
+        spark, monkeypatch, capsys):
+    """The failure that hung the beta job: every message is logged first, then py4j's callback
+    server is shut down and Spark stopped, then the error is raised."""
+    order = []
+
+    class Gateway:
+        def shutdown_callback_server(self):
+            order.append("callback server")
+
+    class Session:
+        sparkContext = type("C", (), {"_gateway": Gateway()})()
+
+        def stop(self):
+            order.append("spark stop")
+
+    monkeypatch.setattr(fb, "build_session", lambda bucket: Session())
+    monkeypatch.setattr(fb, "build", lambda *a: (_ for _ in ()).throw(
+        fb.FeatureCheckError("customer_features_daily: unique (customer_id, feature_date): dup")))
+    with pytest.raises(fb.FeatureCheckError, match="unique"):
+        fb.main(["--stage", "beta"])
+    out = capsys.readouterr().out
+    assert "FAILED: FeatureCheckError: customer_features_daily: unique" in out
+    assert order == ["callback server", "spark stop"]
+
+
+def test_every_check_failure_is_logged_before_the_job_raises(deequ, capsys):
+    spark = deequ
+    s = Silver().order(1, "c1", t(1)).order(2, "c2", t(1))
+    s.register(spark)
+    fb.prepare(spark)
+    customers, products = fb.build_features(spark, day(1), day(1))
+    # 2 rows against 1,000 the day before: the band fails
+    previous = {fb.CUSTOMER_TABLE: (date(2026, 9, 30), 1000), fb.PRODUCT_TABLE: None}
+    theirs = spark.createDataFrame([(1, Decimal("100.00"))],
+                                   "order_id bigint, net_revenue decimal(12,2)")
+    with pytest.raises(fb.FeatureCheckError) as err:
+        fb.check_all(spark, customers, products, previous, theirs, day(1))
+    out = capsys.readouterr().out
+    # the band, and the reconciliation (order 2 is not in theirs)
+    assert out.count("CHECK FAILED:") == 2
+    assert "customer_features_daily: 2026-10-01: 2 rows after 1000 on 2026-09-30" in out
+    assert "reconciliation with order_revenue" in out and "reconciliation" in str(err.value)
