@@ -3,6 +3,7 @@ watermark. Local Spark and a fake runtime client; no AWS. In CI a skipped Spark 
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sys
@@ -14,7 +15,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "glue"))
-sys.path.insert(0, str(ROOT / "infra"))
 
 import feature_ingest as fi  # noqa: E402
 
@@ -27,8 +27,11 @@ def day(n):
 
 
 def test_the_groups_and_types_are_the_ones_the_stack_creates():
-    from stacks.lakehouse import FEATURE_GROUPS
-
+    # read from the stack's source: the CDK libraries are not installed in the tests job
+    tree = ast.parse((ROOT / "infra/stacks/lakehouse.py").read_text())
+    FEATURE_GROUPS = next(ast.literal_eval(node.value) for node in tree.body
+                          if isinstance(node, ast.Assign)
+                          and getattr(node.targets[0], "id", "") == "FEATURE_GROUPS")
     assert set(fi.ENTITIES) == set(FEATURE_GROUPS) == {"customer", "product"}
     for entity, (table, id_column, id_type, columns) in fi.ENTITIES.items():
         key, key_type, stack_columns = FEATURE_GROUPS[entity]
