@@ -23,8 +23,8 @@ feature_build (beta only) runs after dbt_build, beside embed_metadata: the daily
 (glue/feature_build.py, docs/features.md) for the default range, the days since the last one
 written. feature_ingest follows it: the new days into the Feature Store
 (glue/feature_ingest.py). A failure of either alerts (the state machine and the DAG's failure
-callback) but blocks nothing: the embed chain does not wait for it, feature_settled ends in any state, and chain_done waits
-for it.
+callback) but blocks nothing: the embed chain does not wait for it, feature_settled ends in
+any state, and chain_done waits for it.
 """
 import os
 from datetime import datetime, timedelta
