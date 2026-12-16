@@ -198,6 +198,14 @@ def order_for_sending(df):
     return df.repartition(PARTITIONS, "id").sortWithinPartitions("id", "feature_date")
 
 
+def blank_id_rows(spark, full, id_column, start, end):
+    """Rows of start..end with a null or blank id: they are not sent (the second guard)."""
+    return spark.sql(
+        f"SELECT count(*) FROM {full} WHERE feature_date >= DATE '{start}' "
+        f"AND feature_date <= DATE '{end}' AND ({id_column} IS NULL "
+        f"OR trim(cast({id_column} AS string)) = '')").first()[0]
+
+
 def actions(spark, features, entity, start, end, only_ids):
     """DataFrame of everything to send for one table: puts (the rows of start..end) and deletes
     (D4), with id, action, feature_date, event_time and the features, sorted per id."""
@@ -213,6 +221,7 @@ def actions(spark, features, entity, start, end, only_ids):
         "id", "'delete' AS action", "feature_date", "event_time",
         *[f"cast(NULL AS double) AS {n}" for n in names])
     both = puts.unionByName(deletes)
+    both = both.where("id IS NOT NULL AND trim(cast(id AS string)) <> ''")  # second guard
     if only_ids:
         both = both.where(f"cast(id AS string) IN ({listed})")
     return both.selectExpr(
@@ -254,6 +263,10 @@ def ingest_table(spark, features, entity, args, state, make_client=None):
                                                 else ""))
     df = actions(spark, features, entity, start, end, args.only_ids)
     group = group_name(args.stage, entity)
+    skipped = blank_id_rows(spark, f"{features}.{table}", ENTITIES[entity][1], start, end)
+    if skipped:
+        log(f"{entity}: skipping {skipped} row(s) with a blank or null id "
+            "(Feature Store refuses it)")
     ordered = order_for_sending(df)
 
     def run(rows, entity=entity, group=group):

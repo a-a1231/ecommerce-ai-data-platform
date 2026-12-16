@@ -54,6 +54,8 @@ The refund date is the one approximation: `payments` has no refund timestamp of 
 - **Checks before anything is written** (Deequ and plain Spark): unique (entity, `feature_date`); keys and `event_time` not null; counts, values and `days_since_last_order` ≥ 0; rates in [0, 1] or null; the first day of the range within 0.8 to 1.5 times the last day already written before it (only when that day has 20 rows or more; a first backfill has nothing to compare with, and days inside one run are not compared with each other, because cumulative rows grow fast in the first days of a history); and a reconciliation: the orders the job counts at the latest data day are exactly the orders of `order_revenue` where `counts_for_revenue` (from the live Gold colour), with the same `net_revenue`. The job counts at the latest event in Silver (never before the end of the latest order day), so a refund or cancellation after that day does not look like a difference. A critical failure writes nothing and fails the job, which alerts: every failure is logged first (`CHECK FAILED: ...`), then py4j's callback server is shut down and Spark stopped (as `silver_dq.stop_spark`), then the error is raised, so the job fails in seconds with its message.
 - **Run:** Airflow `silver_gold`, task `feature_build`, after `dbt_build` (beta). A failure alerts and blocks nothing else.
 
+Orders with no customer (a blank or null `customer_id`) count for revenue and in the reconciliation but give no customer feature row; the job logs how many, a check fails if a blank id reaches the table, and the ingest skips a blank id as a second guard.
+
 ## Feature Store
 
 The two feature tables are sent to SageMaker Feature Store (beta; CDK in `infra/stacks/lakehouse.py`, `_feature_store`).

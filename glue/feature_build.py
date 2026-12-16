@@ -241,6 +241,13 @@ def build_features(spark, start, end):
                CASE WHEN i.first_return_ts <= c.event_time THEN i.quantity ELSE 0 END AS returned
         FROM f_counted c JOIN f_items i ON i.order_id = c.order_id
     """, "f_lines")
+    # Orders with no customer count for revenue (and in the reconciliation) but give no customer
+    # feature row: a blank id is not a customer, and Feature Store refuses it.
+    anonymous = spark.sql("""
+        SELECT count(DISTINCT feature_date) AS days, count(DISTINCT order_id) AS orders
+        FROM f_counted WHERE customer_id IS NULL OR trim(customer_id) = ''""").first()
+    log(f"customer features: skipping orders with no customer id ({anonymous['orders']} orders "
+        f"on {anonymous['days']} day(s), no feature row)")
     customers = spark.sql(f"""
         WITH orders AS (
             SELECT customer_id, feature_date, event_time,
@@ -249,7 +256,7 @@ def build_features(spark, start, end):
                    avg(CASE WHEN order_day > date_sub(feature_date, {WINDOW_LONG})
                             THEN net_revenue END) AS avg_value,
                    datediff(feature_date, max(order_day)) AS days_since_last_order
-            FROM f_counted WHERE customer_id IS NOT NULL
+            FROM f_counted WHERE customer_id IS NOT NULL AND trim(customer_id) <> ''
             GROUP BY customer_id, feature_date, event_time
         ), units AS (
             SELECT customer_id, feature_date,
@@ -257,7 +264,8 @@ def build_features(spark, start, end):
                             THEN quantity END) AS sold,
                    sum(CASE WHEN order_day > date_sub(feature_date, {WINDOW_LONG})
                             THEN returned END) AS returned
-            FROM f_lines WHERE customer_id IS NOT NULL GROUP BY customer_id, feature_date
+            FROM f_lines WHERE customer_id IS NOT NULL AND trim(customer_id) <> ''
+            GROUP BY customer_id, feature_date
         )
         SELECT o.customer_id, o.feature_date, o.event_time,
                cast(o.order_count_30d AS int) AS order_count_30d,
@@ -296,6 +304,9 @@ def deequ_rules(entity, columns):
               lambda c: c.hasUniqueness([entity, "feature_date"], one))]
     for column in (entity, "feature_date", "event_time"):
         rules.append((f"{column} not null", lambda c, col=column: c.isComplete(col)))
+    if entity == "customer_id":
+        rules.append(("customer_id not blank", lambda c: c.satisfies(
+            "customer_id IS NOT NULL AND trim(customer_id) <> ''", "customer_id not blank", one)))
     for column in columns:
         if column.endswith("_rate_90d"):
             cond = f"{column} IS NULL OR ({column} >= 0 AND {column} <= 1)"
