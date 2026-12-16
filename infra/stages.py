@@ -44,6 +44,9 @@ class Stage:
     # (glue/metadata_embed.py), run by hand or by a
     # later DAG. Beta only.
     metadata: bool = False
+    # The daily feature job (glue/feature_build.py), its role and the database edp_<stage>_features
+    # (docs/features.md). Beta only until the pipeline carries it.
+    features: bool = False
     # The search stack (infra/stacks/search.py): one OpenSearch domain, billed by the hour, created
     # and deleted on request. Beta only, and never in CD's deploy lists (.github/workflows/cd.yml),
     # so a merge neither creates nor re-creates it; .github/workflows/deploy-search.yml creates it
@@ -126,6 +129,14 @@ class Stage:
         return self.resource("metadata")
 
     @property
+    def features_database(self) -> str:
+        return f"edp_{self.name}_features"  # beta only; made by CDK, filled by the feature job
+
+    @property
+    def features_job(self) -> str:
+        return self.resource("feature-build")
+
+    @property
     def perf_database(self) -> str:
         return f"edp_{self.name}_perf"  # beta only; made by the perf-build job
 
@@ -155,6 +166,7 @@ BETA = Stage(
     perf=True,
     maintenance=True,
     metadata=True,
+    features=True,
     search=True,
     job_alarms=True,
     alarms=True,

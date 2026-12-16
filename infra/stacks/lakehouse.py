@@ -37,6 +37,7 @@ JAR_PREFIX = "_jobs/jars/"
 PYTHON_PREFIX = "_jobs/python/"
 DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
 PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
+FEATURES_PREFIX = "features/"  # in the Gold bucket: the Iceberg files of the feature tables
 METADATA_PREFIX = "_metadata/"  # context JSON per table, and the published dbt manifest
 ENRICH_CODE_PREFIX = f"{METADATA_PREFIX}code/"  # the enrich script, inside its role's one prefix
 PUBLISH_CODE_PREFIX = ENRICH_CODE_PREFIX  # the publish script lives next to it
@@ -404,6 +405,8 @@ class LakehouseStack(Stack):
             self._perf(stage, silver)
         if stage.maintenance:
             self._maintenance(stage, silver)
+        if stage.features:
+            self._features(stage)
         if stage.metadata:
             self._metadata(stage, silver)
             self._enrich(stage, silver)
@@ -432,6 +435,7 @@ class LakehouseStack(Stack):
                         "!dq_alerts.py",
                         "!iceberg_maintenance.py",
                         "!metadata_context.py",
+                        "!feature_build.py",
                     ],
                 )
             ],
@@ -453,6 +457,122 @@ class LakehouseStack(Stack):
                 prune=False,
                 retain_on_delete=True,
             )
+
+    def _features(self, stage: Stage) -> None:
+        """Daily features (beta only): the database edp_<stage>_features, the Glue job that fills
+        it (glue/feature_build.py, run by Airflow after dbt_build) and its role. The role reads
+        Silver and Gold (tables and data), and writes only the features prefix of the Gold bucket
+        and the tables of the features database. It cannot delete a table or touch another
+        database."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        feat_db, gold_db = stage.features_database, stage.gold_database
+        database = glue.CfnDatabase(
+            self,
+            "FeaturesDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=feat_db,
+                description="Daily ML features, frozen per day (Iceberg; docs/features.md)",
+                location_uri=f"s3://{stage.gold_bucket}/{FEATURES_PREFIX}",
+            ),
+        )
+        tag_component(database, "features")
+
+        read_dbs = [stage.silver_database, gold_db,
+                    stage.gold_colour_database("blue"), stage.gold_colour_database("green")]
+        role = iam.Role(
+            self,
+            "FeaturesRole",
+            role_name=stage.resource("features-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("features-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read Silver and Gold data, the script, the jars
+                            actions=["s3:GetObject"],
+                            resources=[f"{silver_arn}/*", f"{gold_arn}/*"],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:ListBucket", "s3:GetBucketLocation"],
+                            resources=[silver_arn, gold_arn],
+                        ),
+                        iam.PolicyStatement(  # the only writes: the feature tables' files
+                            actions=["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+                            resources=[f"{gold_arn}/{FEATURES_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # and this job's Spark UI logs
+                            actions=["s3:PutObject", "s3:AbortMultipartUpload"],
+                            resources=[f"{silver_arn}/{SPARK_LOGS_PREFIX}{stage.features_job}/*"],
+                        ),
+                        iam.PolicyStatement(  # read Silver and Gold tables (Gold views too)
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions"],
+                            resources=[f"{glue_arn}:catalog"] + [
+                                arn for db in read_dbs
+                                for arn in (f"{glue_arn}:database/{db}", f"{glue_arn}:table/{db}/*")
+                            ],
+                        ),
+                        iam.PolicyStatement(  # the feature tables: make them, commit to them
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions", "glue:CreateTable", "glue:UpdateTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{feat_db}",
+                                f"{glue_arn}:table/{feat_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "features")
+
+        scripts = f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}"
+        job = glue.CfnJob(
+            self,
+            "FeatureBuild",
+            name=stage.features_job,
+            role=role.role_arn,
+            glue_version="5.0",
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl", python_version="3", script_location=f"{scripts}feature_build.py"
+            ),
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,  # like the other nightly jobs
+            timeout=60,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--datalake-formats": "iceberg",
+                "--stage": stage.name,
+                "--gold_bucket": stage.gold_bucket,
+                "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.features_job}/"
+                ),
+                "--extra-jars": ",".join(
+                    f"s3://{stage.silver_bucket}/{JAR_PREFIX}{jar}" for jar in DEEQU_JARS
+                ),
+                "--additional-python-modules": (
+                    f"s3://{stage.silver_bucket}/{PYTHON_PREFIX}{PYDEEQU_WHEEL}"
+                ),
+            },
+        )
+        tag_component(job, "features")
+        tag_workload(job, "features")
+        retain(database, role, job)
 
     def _perf(self, stage: Stage, silver) -> None:
         """Perf copy (beta only): two one-off jobs, run by hand, and the role they share. The

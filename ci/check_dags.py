@@ -84,8 +84,8 @@ def check_silver_gold(stage):
     if tables != sorted(tables):
         problems.append(f"{SILVER_GOLD}: the Silver table list is not sorted: {tables}")
     publish = ["publish_metadata", "publish_settled"] if stage == "beta" else []
-    embed = (["embed_metadata", "reload_search_index", "embed_settled", "chain_done"]
-             if stage == "beta" else [])
+    embed = (["embed_metadata", "reload_search_index", "embed_settled", "feature_build",
+              "feature_settled", "chain_done"] if stage == "beta" else [])
     ids = [f"silver_{t}" for t in tables] + publish + ["dbt_build"] + embed
     if sorted(t.task_id for t in dag.tasks) != sorted(ids):
         got = sorted(t.task_id for t in dag.tasks)
@@ -100,7 +100,7 @@ def check_silver_gold(stage):
             problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want {sorted(after_load)}")
         if by_id[here].upstream_task_ids:
             problems.append(f"{SILVER_GOLD}/{here}: must not wait for another Silver load")
-    want_after_dbt = {"embed_metadata", "chain_done"} if embed else set()
+    want_after_dbt = {"embed_metadata", "feature_build", "chain_done"} if embed else set()
     if set(by_id["dbt_build"].downstream_task_ids) != want_after_dbt:
         problems.append(f"{SILVER_GOLD}/dbt_build: downstream is "
                         f"{sorted(by_id['dbt_build'].downstream_task_ids)}, want "
@@ -158,7 +158,8 @@ def check_silver_gold(stage):
     if embed:
         check_embed(dag, by_id, stage)
     for task in dag.tasks:  # fail closed: a failed task must skip everything after it
-        want_rule = ("all_done" if task.task_id in ("publish_settled", "embed_settled")
+        want_rule = ("all_done" if task.task_id in ("publish_settled", "embed_settled",
+                                                  "feature_settled")
                      else "all_success")
         if task.trigger_rule != want_rule:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: trigger_rule is {task.trigger_rule!r}")
@@ -189,9 +190,10 @@ def check_silver_gold(stage):
 
 
 def check_embed(dag, by_id, stage):
-    """After dbt_build: embed_metadata, reload_search_index, embed_settled (all_done), and the run's
-    last task chain_done after dbt_build and embed_settled. A failed embed or reload alerts and
-    fails nothing else (embed_settled); a failed dbt_build still fails the run (chain_done)."""
+    """After dbt_build: embed_metadata, reload_search_index, embed_settled (all_done), feature_build
+    and feature_settled (all_done), and the run's last task chain_done after dbt_build,
+    embed_settled and feature_settled. A failed embed, reload or feature build alerts and fails
+    nothing else; a failed dbt_build still fails the run (chain_done)."""
     where = f"{SILVER_GOLD}/embed_metadata"
     embed = by_id["embed_metadata"]
     problems.extend(glue_run_problems(where, embed, f"edp-{stage}-metadata-embed"))
@@ -203,13 +205,23 @@ def check_embed(dag, by_id, stage):
         "embed_metadata": ({"dbt_build"}, {"reload_search_index"}),
         "reload_search_index": ({"embed_metadata"}, {"embed_settled"}),
         "embed_settled": ({"reload_search_index"}, {"chain_done"}),
-        "chain_done": ({"dbt_build", "embed_settled"}, set()),
+        "feature_build": ({"dbt_build"}, {"feature_settled"}),
+        "feature_settled": ({"feature_build"}, {"chain_done"}),
+        "chain_done": ({"dbt_build", "embed_settled", "feature_settled"}, set()),
     }
     for task_id, (up, down) in edges.items():
         task = by_id[task_id]
         if set(task.upstream_task_ids) != up or set(task.downstream_task_ids) != down:
             problems.append(f"{SILVER_GOLD}/{task_id}: upstream {sorted(task.upstream_task_ids)}, "
                             f"downstream {sorted(task.downstream_task_ids)}")
+    feature = by_id["feature_build"]
+    problems.extend(glue_run_problems(f"{SILVER_GOLD}/feature_build", feature,
+                                      f"edp-{stage}-feature-build"))
+    if (feature.input or {}).get("arguments") != {"--stage": stage}:  # no dates: default range
+        problems.append(f"{SILVER_GOLD}/feature_build: arguments are "
+                        f"{(feature.input or {}).get('arguments')!r}")
+    if feature.pool != "default_pool":
+        problems.append(f"{SILVER_GOLD}/feature_build: must not take a Silver pool slot")
     if type(by_id["reload_search_index"]).__name__ != "PythonOperator":
         problems.append(f"{SILVER_GOLD}/reload_search_index: must be a PythonOperator")
     if by_id["reload_search_index"].retries != 0:

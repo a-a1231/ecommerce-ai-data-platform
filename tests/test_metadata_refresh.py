@@ -279,9 +279,9 @@ def test_silver_gold_embeds_after_dbt_and_reloads_the_index_after_embed():
 
 def test_a_failed_embed_or_reload_fails_nothing_but_a_failed_dbt_build_still_does():
     assert 'task_id="embed_settled", trigger_rule=TriggerRule.ALL_DONE' in SILVER_GOLD
-    assert "[dbt_build, embed_settled] >> chain_done" in SILVER_GOLD
+    assert "[dbt_build, embed_settled, feature_settled] >> chain_done" in SILVER_GOLD
     # the only all_done gates; dbt_build itself keeps the default rule
-    assert SILVER_GOLD.count("trigger_rule=") == 2
+    assert SILVER_GOLD.count("trigger_rule=") == 3
     check = (ROOT / "ci/check_dags.py").read_text()
     for need in ("embed_settled", "chain_done", "reload_search_index",
                  "check_embed(dag, by_id, stage)"):
@@ -379,3 +379,13 @@ def test_no_task_variable_in_the_dag_file_hides_an_imported_helper():
     assigned = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                 for t in n.targets if isinstance(t, ast.Name)}
     assert not (assigned & (imported | functions))
+
+
+def test_silver_gold_builds_the_features_after_dbt_without_blocking_anything():
+    assert 'glue_run("feature_build", FEATURES_JOB, FEATURES_ARGS)' in SILVER_GOLD
+    assert 'FEATURES_ARGS = {"--stage": STAGE}' in SILVER_GOLD  # no dates: the default range
+    assert "dbt_build >> features >> feature_settled" in SILVER_GOLD
+    assert 'task_id="feature_settled", trigger_rule=TriggerRule.ALL_DONE' in SILVER_GOLD
+    assert "features >> embed" not in SILVER_GOLD and "embed >> features" not in SILVER_GOLD
+    start = SILVER_GOLD.index("features = glue_run")
+    assert "pool=" not in SILVER_GOLD[start:SILVER_GOLD.index("feature_settled", start)]

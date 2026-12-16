@@ -155,7 +155,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp_{n}_gold",
         f"edp_{n}_gold_blue",  # blue-green Gold: dbt builds into one, the views in edp_<n>_gold
         f"edp_{n}_gold_green",  # point at the other
-    } | ({f"edp_{n}_metadata"} if stage.metadata else set())  # the review decisions (Iceberg)
+    } | ({f"edp_{n}_metadata"} if stage.metadata else set()) | (  # the review decisions (Iceberg)
+        {f"edp_{n}_features"} if stage.features else set())  # the daily features (Iceberg)
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
     maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
@@ -163,8 +164,9 @@ def test_names_carry_the_stage(templates, stage):
     enrich_job = {f"edp-{n}-metadata-enrich"} if stage.metadata else set()
     publish_job = {f"edp-{n}-metadata-publish"} if stage.metadata else set()
     embed_job = {f"edp-{n}-metadata-embed"} if stage.metadata else set()
+    features_job = {f"edp-{n}-feature-build"} if stage.features else set()
     assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
-                    | metadata_job | enrich_job | publish_job | embed_job)
+                    | metadata_job | enrich_job | publish_job | embed_job | features_job)
     fn = one(templates, ing, "AWS::Lambda::Function")["Properties"]["FunctionName"]
     assert fn == f"edp-{n}-ddb-stream-to-landing"
     role_names = {
@@ -181,7 +183,8 @@ def test_names_carry_the_stage(templates, stage):
         {f"edp-{n}-maintenance-role"} if stage.maintenance else set()) | (
         {f"edp-{n}-metadata-context-role", f"edp-{n}-metadata-enrich-role",
          f"edp-{n}-metadata-publish-role", f"edp-{n}-metadata-embed-role"}
-        if stage.metadata else set())
+        if stage.metadata else set()) | (
+        {f"edp-{n}-features-role"} if stage.features else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -280,7 +283,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
     }
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
     # enrich, publish, embed)
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata
+    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + stage.features
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -1244,6 +1247,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "metadata-enrich": "metadata",
         "metadata-publish": "metadata",
         "metadata-embed": "metadata",
+        "feature-build": "features",
     }
     for stage in STAGES:
         found = {}
@@ -1251,7 +1255,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
             name = res["Properties"]["Name"].removeprefix(f"edp-{stage.name}-")
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
         beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context",
-                     "metadata-enrich", "metadata-publish", "metadata-embed"}
+                     "metadata-enrich", "metadata-publish", "metadata-embed", "feature-build"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1423,7 +1427,7 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
     nightly = {n for n in jobs if "-perf-" not in n
                and not n.endswith(("-metadata-enrich", "-metadata-publish", "-metadata-embed"))}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
-        n for n in jobs if n.endswith(("-maintenance", "-metadata-context"))}
+        n for n in jobs if n.endswith(("-maintenance", "-metadata-context", "-feature-build"))}
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -1645,3 +1649,30 @@ def test_python_shell_roles_may_log_to_the_python_jobs_group_and_nothing_wider(t
 def test_dbt_target_switch_is_ignored_by_git():
     ignored = (REPO_ROOT / ".gitignore").read_text().splitlines()
     assert "dbt/target_switch/" in ignored
+
+
+# ---------- Day 11: the feature job ----------
+def test_only_beta_has_the_feature_job_and_its_role_writes_only_the_features_prefix(templates):
+    for stage in (GAMMA, PROD):
+        assert "feature" not in json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+    lake = "edp-beta-lakehouse"
+    _, job = named(templates, lake, "AWS::Glue::Job", "Name", "edp-beta-feature-build")
+    tags = as_dict(job["Properties"]["Tags"])
+    assert (tags["workload"], tags["component"]) == ("features", "features")
+    assert job["Properties"]["ExecutionProperty"] == {"MaxConcurrentRuns": 1}
+    _, role = named(templates, lake, "AWS::IAM::Role", "RoleName", "edp-beta-features-role")
+    assert as_dict(role["Properties"]["Tags"]).get("component") == "features"
+    statements = role["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    assert not any("glue:DeleteTable" in s["Action"] or "glue:DeleteDatabase" in s["Action"]
+                   for s in statements)
+    # every S3 write is the features prefix of Gold or this job's own Spark UI log folder
+    writes = [json.dumps(s["Resource"]) for s in statements
+              if any(a in ("s3:PutObject", "s3:DeleteObject") for a in s["Action"])]
+    assert len(writes) == 2
+    assert "/features/*" in writes[0] and "gold" in writes[0] and "silver" not in writes[0]
+    assert "_spark-logs/edp-beta-feature-build/" in writes[1]
+    # Glue writes (create, update) only in the features database
+    glue_writes = [json.dumps(s["Resource"]) for s in statements
+                   if "glue:CreateTable" in s["Action"] or "glue:UpdateTable" in s["Action"]]
+    assert len(glue_writes) == 1 and "edp_beta_features" in glue_writes[0]
+    assert "bronze" not in json.dumps(statements)
