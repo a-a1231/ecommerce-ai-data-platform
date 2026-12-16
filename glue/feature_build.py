@@ -28,11 +28,12 @@ it). Nothing at import time touches Spark, AWS or Glue.
 
 import argparse
 import base64
+import faulthandler
 import json
 import os
 import re
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 os.environ["SPARK_VERSION"] = "3.5"  # pydeequ reads this when imported (Glue 5.0 is Spark 3.5.4)
 
@@ -58,6 +59,11 @@ DDL = {
     PRODUCT_TABLE: ("product_id bigint, feature_date date, event_time timestamp, "
                     "product_return_rate_90d double"),
 }
+
+
+def log(message):
+    """A timestamped line on stdout: a hang shows the last step reached."""
+    print(f"[{datetime.now(UTC):%H:%M:%S}] {message}", flush=True)
 
 
 class FeatureCheckError(Exception):
@@ -400,9 +406,11 @@ def check_all(spark, customers, products, previous, theirs, last_day):
               (PRODUCT_TABLE, "product_id", products, PRODUCT_COLUMNS))
     for table, entity, df, columns in frames:
         df = df.cache()
+        log(f"checks {table}: Deequ")
         rules = deequ_rules(entity, [c for c in columns if c not in (entity, "feature_date",
                                                                       "event_time")])
         failures += [f"{table}: {n}: {d}" for n, ok, d in run_deequ(df, rules) if not ok]
+        log(f"checks {table}: row-count band")
         counts = {r["feature_date"]: r["n"] for r in df.groupBy("feature_date").count()
                   .withColumnRenamed("count", "n").collect()}
         failures += [f"{table}: {f}" for f in band_failures(counts, previous.get(table))]
@@ -414,8 +422,10 @@ def check_all(spark, customers, products, previous, theirs, last_day):
             ("src_payments", "payment_ts"), ("src_payments", "updated_at"),
             ("src_order_status", "cancelled_at"), ("src_order_status", "updated_at"),
             ("src_returns_refunds", "return_ts"), ("src_returns_refunds", "refund_ts"))]) + ")")
+    log("reconciliation: counting the orders as of the cutoff")
     ours = reconciliation_frame(spark, last_day, cutoff)
     failures += [f"reconciliation with order_revenue: {f}" for f in reconcile(spark, ours, theirs)]
+    log(f"checks done: {len(failures)} failure(s)")
     if failures:
         raise FeatureCheckError("; ".join(failures))
 
@@ -429,11 +439,14 @@ def overwrite_condition(start, end):
 
 def write(spark, catalog_db, table, df, location, start, end):
     """Create the table if missing, then replace exactly the partitions start..end in one commit."""
+    log(f"{table}: CREATE TABLE IF NOT EXISTS")
     spark.sql(f"CREATE TABLE IF NOT EXISTS {catalog_db}.{table} ({DDL[table]}) USING iceberg "
               f"PARTITIONED BY (feature_date) LOCATION '{location}/{table}'")
+    log(f"{table}: table ready, overwriting {start}..{end}")
     from pyspark.sql import functions as F
 
     df.writeTo(f"{catalog_db}.{table}").overwrite(F.expr(overwrite_condition(start, end)))
+    log(f"{table}: overwrite committed")
 
 
 def read_state(spark, catalog_db):
@@ -461,17 +474,34 @@ def build_session(bucket):
         .config("spark.sql.catalog.glue", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.glue.catalog-impl", "org.apache.iceberg.aws.glue.GlueCatalog")
         .config("spark.sql.catalog.glue.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+        # The default pool (50) can run out under many Iceberg scans (as in iceberg_maintenance.py
+        # and perf_build.py, #51); a write that waits for a connection waits silently.
+        .config("spark.sql.catalog.glue.http-client.apache.max-connections", "500")
         .config("spark.sql.catalog.glue.warehouse", f"s3://{bucket}/features/")
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate())
 
 
+HANG_DUMP_SECONDS = 300  # a hang prints the Python stack of every thread this often
+
+
 def main(argv=None):
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:  # stderr is a real file on Glue; under a test runner it may not be
+        faulthandler.dump_traceback_later(HANG_DUMP_SECONDS, repeat=True, file=sys.stderr)
+    except (AttributeError, ValueError, OSError):
+        pass
+    try:
+        run(parse_args(sys.argv[1:] if argv is None else argv))
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+
+
+def run(args):
     spark = build_session(args.gold_bucket)
     silver = f"glue.edp_{args.stage}_silver"
     features = f"glue.edp_{args.stage}_features"
     location = f"s3://{args.gold_bucket}/features"
+    log("sources: reading Silver")
     register_sources(spark, silver)
     span = spark.sql(f"SELECT min({eastern_day('order_ts')}) AS first, "
                      f"max({eastern_day('order_ts')}) AS last FROM src_orders "
@@ -482,21 +512,25 @@ def main(argv=None):
         state.values()) else None
     plan = plan_range(args.start_date, args.end_date, last_written, span["first"], span["last"])
     if plan is None:
-        print("no new day")
+        log("no new day")
         spark.stop()
         return
     start, end = plan
-    print(f"building {start}..{end}")
+    log(f"building {start}..{end}")
+    log("prepare")
     prepare(spark)
+    log("build features")
     customers, products = build_features(spark, start, end)
     previous = {t: rows_on(spark, features, t, start - timedelta(days=1)) for t in state}
     theirs = live_order_revenue(spark, args.stage)
+    log("checks")
     check_all(spark, customers, products, previous, theirs, span["last"])
     write(spark, features, CUSTOMER_TABLE, customers, location, start, end)
     write(spark, features, PRODUCT_TABLE, products, location, start, end)
     for table in TABLES:
         done = spark.table(f"{features}.{table}").where(overwrite_condition(start, end))
-        print(table, done.count())
+        log(f"{table}: {done.count()} rows in {start}..{end}")
+    faulthandler.cancel_dump_traceback_later()
     spark.sparkContext._gateway.shutdown_callback_server()  # pydeequ's py4j callback server
     spark.stop()
 

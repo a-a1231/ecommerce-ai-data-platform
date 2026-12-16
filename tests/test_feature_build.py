@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import time
 from datetime import date, datetime
@@ -432,3 +433,39 @@ def test_view_colour_agrees_with_the_dbt_helper():
     text = 'select * from "edp_beta_gold_green"."order_revenue"'
     assert fb.view_colour(text, "edp_beta_gold") == dbt.live_colour_from_view(text, "edp_beta_gold")
     assert fb.view_colour("", "edp_beta_gold") is None
+
+
+def test_the_session_raises_the_http_pool_like_the_other_iceberg_jobs():
+    import inspect
+
+    src = inspect.getsource(fb.build_session)
+    assert '"spark.sql.catalog.glue.http-client.apache.max-connections", "500"' in src
+    for other in ("iceberg_maintenance.py", "perf_build.py"):
+        assert "http-client.apache.max-connections" in (ROOT / "glue" / other).read_text()
+
+
+def test_main_arms_the_hang_dump_and_always_cancels_it(spark, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(fb.faulthandler, "dump_traceback_later",
+                        lambda secs, repeat, file: calls.append(("arm", secs, repeat)))
+    monkeypatch.setattr(fb.faulthandler, "cancel_dump_traceback_later",
+                        lambda: calls.append(("cancel",)))
+    monkeypatch.setattr(fb, "build_session", lambda bucket: spark)
+    monkeypatch.setattr(fb, "register_sources", lambda *a: None)
+    monkeypatch.setattr(fb, "read_state", lambda *a: {t_: day(1) for t_ in fb.TABLES})
+    monkeypatch.setattr(spark, "stop", lambda: None, raising=False)
+    Silver().order(1, "c1", t(1)).register(spark)
+    fb.main(["--stage", "beta"])
+    assert calls[0] == ("arm", 300, True) and calls[-1] == ("cancel",)
+    assert "no new day" in capsys.readouterr().out
+    calls.clear()  # a failure inside the run cancels it too
+    monkeypatch.setattr(fb, "register_sources", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        fb.main(["--stage", "beta"])
+    assert calls[-1] == ("cancel",)
+
+
+def test_log_lines_carry_a_time(capsys):
+    fb.log("checks")
+    out = capsys.readouterr().out
+    assert re.fullmatch(r"\[\d\d:\d\d:\d\d\] checks\n", out)

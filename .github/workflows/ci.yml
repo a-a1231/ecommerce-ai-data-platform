@@ -70,7 +70,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Docker Hub rate-limits the runners (429 on moby/buildkit), so neither BuildKit nor the FROM
+      # base image comes from there: the BuildKit image is from Google's mirror, and the config
+      # makes BuildKit pull docker.io images through the same mirror.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build runtime image
         uses: docker/build-push-action@v7
         with:
