@@ -331,17 +331,21 @@ def run_deequ(df, rules):
     return out
 
 
-def band_failures(counts, previous_rows):
-    """Days whose rows are outside BAND of the day before. counts: {date: rows};
-    previous_rows: rows of the day before the first one (None when there is none)."""
-    failures, before = [], previous_rows
-    for day in sorted(counts):
-        rows = counts[day]
-        if before is not None and before >= BAND_MIN_ROWS and not (
-                BAND[0] * before <= rows <= BAND[1] * before):
-            failures.append(f"{day}: {rows} rows after {before} (band {BAND[0]}-{BAND[1]})")
-        before = rows
-    return failures
+def band_failures(counts, previous):
+    """The first day of the range against the last day already written before it, nothing else.
+
+    counts: {date: rows} of the range. previous: (day, rows) of the last day written before the
+    range, or None (a first backfill: nothing to compare with). Days inside one run are not
+    compared with each other: rows are cumulative, so the first days of a history grow fast."""
+    if previous is None or not counts:
+        return []
+    before_day, before = previous
+    first = min(counts)
+    rows = counts[first]
+    if before >= BAND_MIN_ROWS and not BAND[0] * before <= rows <= BAND[1] * before:
+        return [f"{first}: {rows} rows after {before} on {before_day} "
+                f"(band {BAND[0]}-{BAND[1]})"]
+    return []
 
 
 def reconcile(spark, ours, theirs):
@@ -400,7 +404,7 @@ def live_order_revenue(spark, stage):
 
 def check_all(spark, customers, products, previous, theirs, last_day):
     """Run every check; raise FeatureCheckError listing all failures. Nothing is written before
-    this returns. `previous` is {table: rows of the day before the range, or None}."""
+    this returns. `previous` is {table: (day, rows) of the last day written before the range}."""
     failures = []
     frames = ((CUSTOMER_TABLE, "customer_id", customers, CUSTOMER_COLUMNS),
               (PRODUCT_TABLE, "product_id", products, PRODUCT_COLUMNS))
@@ -426,6 +430,8 @@ def check_all(spark, customers, products, previous, theirs, last_day):
     ours = reconciliation_frame(spark, last_day, cutoff)
     failures += [f"reconciliation with order_revenue: {f}" for f in reconcile(spark, ours, theirs)]
     log(f"checks done: {len(failures)} failure(s)")
+    for failure in failures:  # each one in the log first: the job's error may not be read
+        log(f"CHECK FAILED: {failure}")
     if failures:
         raise FeatureCheckError("; ".join(failures))
 
@@ -459,10 +465,14 @@ def read_state(spark, catalog_db):
     return state
 
 
-def rows_on(spark, catalog_db, table, day):
-    """Rows the table holds for one day, or None when it holds none (nothing to compare with)."""
-    rows = spark.table(f"{catalog_db}.{table}").where(f"feature_date = DATE '{day}'").count()
-    return rows or None
+def last_written_before(spark, catalog_db, table, start):
+    """(day, rows) of the last feature_date in the table before `start`, or None when there is
+    none (nothing to compare with)."""
+    old = spark.table(f"{catalog_db}.{table}").where(f"feature_date < DATE '{start}'")
+    day = old.agg({"feature_date": "max"}).first()[0]
+    if day is None:
+        return None
+    return day, old.where(f"feature_date = DATE '{day}'").count()
 
 
 def build_session(bucket):
@@ -482,6 +492,15 @@ def build_session(bucket):
         .getOrCreate())
 
 
+def stop_spark(spark):
+    """pydeequ's assertions start a py4j callback server; left running it keeps the process
+    alive, so a failed run never ended (the same as silver_dq.stop_spark)."""
+    try:
+        spark.sparkContext._gateway.shutdown_callback_server()
+    finally:
+        spark.stop()
+
+
 HANG_DUMP_SECONDS = 300  # a hang prints the Python stack of every thread this often
 
 
@@ -498,6 +517,17 @@ def main(argv=None):
 
 def run(args):
     spark = build_session(args.gold_bucket)
+    try:
+        build(spark, args)
+    except BaseException as err:  # the message first, then (finally) the clean stop, then raise
+        log(f"FAILED: {type(err).__name__}: {err}")
+        raise
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        stop_spark(spark)
+
+
+def build(spark, args):
     silver = f"glue.edp_{args.stage}_silver"
     features = f"glue.edp_{args.stage}_features"
     location = f"s3://{args.gold_bucket}/features"
@@ -513,7 +543,6 @@ def run(args):
     plan = plan_range(args.start_date, args.end_date, last_written, span["first"], span["last"])
     if plan is None:
         log("no new day")
-        spark.stop()
         return
     start, end = plan
     log(f"building {start}..{end}")
@@ -521,7 +550,7 @@ def run(args):
     prepare(spark)
     log("build features")
     customers, products = build_features(spark, start, end)
-    previous = {t: rows_on(spark, features, t, start - timedelta(days=1)) for t in state}
+    previous = {t: last_written_before(spark, features, t, start) for t in state}
     theirs = live_order_revenue(spark, args.stage)
     log("checks")
     check_all(spark, customers, products, previous, theirs, span["last"])
@@ -530,9 +559,6 @@ def run(args):
     for table in TABLES:
         done = spark.table(f"{features}.{table}").where(overwrite_condition(start, end))
         log(f"{table}: {done.count()} rows in {start}..{end}")
-    faulthandler.cancel_dump_traceback_later()
-    spark.sparkContext._gateway.shutdown_callback_server()  # pydeequ's py4j callback server
-    spark.stop()
 
 
 if __name__ == "__main__":
