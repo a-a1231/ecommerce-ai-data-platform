@@ -331,3 +331,20 @@ def test_one_partition_holds_all_of_an_ids_rows_oldest_first(spark):
             assert seen.setdefault(id_, number) == number  # an id is in one partition only
     assert sorted(seen) == list("ABCDEFGHIJ")
     assert all(len([r for p in partitions for r in p if r[0] == i]) == 4 for i in seen)
+
+
+def test_blank_and_null_ids_are_not_sent_and_are_counted(spark):
+    from datetime import datetime
+
+    data = [("A", day(2), datetime(2026, 10, 3, 3, 59, 59), 1, 1.0, None, 0),
+            ("", day(2), datetime(2026, 10, 3, 3, 59, 59), 1, 1.0, None, 0),
+            ("  ", day(2), datetime(2026, 10, 3, 3, 59, 59), 1, 1.0, None, 0),
+            (None, day(2), datetime(2026, 10, 3, 3, 59, 59), 1, 1.0, None, 0)]
+    spark.createDataFrame(
+        data, "customer_id string, feature_date date, event_time timestamp, "
+              "order_count_30d int, avg_order_value_90d double, return_rate_90d double, "
+              "days_since_last_order int").createOrReplaceGlobalTempView("customer_features_daily")
+    assert fi.blank_id_rows(spark, "global_temp.customer_features_daily", "customer_id",
+                            day(2), day(2)) == 3
+    df = fi.actions(spark, "global_temp", "customer", day(2), day(2), None)
+    assert [r["id"] for r in df.collect()] == ["A"]  # no put for a blank id, no delete either

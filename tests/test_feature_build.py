@@ -540,3 +540,29 @@ def test_every_check_failure_is_logged_before_the_job_raises(deequ, capsys):
     assert out.count("CHECK FAILED:") == 2
     assert "customer_features_daily: 2026-10-01: 2 rows after 1000 on 2026-09-30" in out
     assert "reconciliation with order_revenue" in out and "reconciliation" in str(err.value)
+
+
+def test_orders_with_no_customer_count_but_give_no_customer_feature_row(spark, capsys):
+    s = (Silver().order(1, "", t(1)).order(2, "  ", t(1)).order(3, None, t(1))
+         .order(4, "ok", t(1)))
+    customers, products = s.build(spark, day(1), day(1))
+    assert {c for c, _ in customers} == {"ok"}  # no blank or null customer row
+    assert {p for p, _ in products} == {10}  # the product rows still see all four orders
+    # the order set the reconciliation compares is untouched: all four are counted orders
+    counted = {r["order_id"] for r in spark.table("f_counted").collect()}
+    assert counted == {1, 2, 3, 4}
+    assert "skipping orders with no customer id (3 orders on 1 day(s)" in capsys.readouterr().out
+
+
+def test_the_blank_customer_rule_fails_a_blank_id_and_passes_real_ids(deequ):
+    keys = ("customer_id", "feature_date", "event_time")
+    cols = [c for c in fb.CUSTOMER_COLUMNS if c not in keys]
+    rules = fb.deequ_rules("customer_id", cols)
+    assert "customer_id not blank" in {n for n, _ in rules}
+    assert "customer_id not blank" not in {n for n, _ in fb.deequ_rules("product_id", [])}
+    schema = ("customer_id string, feature_date date, event_time timestamp, order_count_30d int, "
+              "avg_order_value_90d double, return_rate_90d double, days_since_last_order int")
+    ts = datetime(2026, 10, 2, 3, 59)
+    bad = deequ.createDataFrame(
+        [("a", day(1), ts, 1, 1.0, 0.5, 0), (" ", day(1), ts, 1, 1.0, 0.5, 0)], schema)
+    assert {n for n, ok, _ in fb.run_deequ(bad, rules) if not ok} == {"customer_id not blank"}
