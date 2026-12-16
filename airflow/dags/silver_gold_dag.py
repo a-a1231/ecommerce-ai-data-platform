@@ -18,6 +18,12 @@ makes a night with no change cost nothing), then reload_search_index loads the p
 search domain if one exists ("no domain" otherwise). Both may fail without failing the run:
 embed_settled runs once they have ended in any state, and chain_done, the run's last task, needs
 dbt_build and embed_settled, so a failed dbt_build still fails the run and a failed embed does not.
+
+feature_build (beta only) runs after dbt_build, beside embed_metadata: the daily ML features
+(glue/feature_build.py, docs/features.md) for the default range, the days since the last one
+written. A failure alerts (the state machine and the DAG's failure callback) but blocks nothing:
+the embed chain does not wait for it, feature_settled ends in any state, and chain_done waits
+for it.
 """
 import os
 from datetime import datetime, timedelta
@@ -56,6 +62,9 @@ PUBLISH_ARGS = {
 }
 EMBED_JOB = f"edp-{STAGE}-metadata-embed"
 EMBED_ARGS = {"--stage": STAGE}
+FEATURES = STAGE == "beta"
+FEATURES_JOB = f"edp-{STAGE}-feature-build"
+FEATURES_ARGS = {"--stage": STAGE}  # no dates: the days after the last one written
 
 
 
@@ -128,4 +137,12 @@ with DAG(
         # reload end in embed_settled, which always succeeds.
         chain_done = EmptyOperator(task_id="chain_done")
         dbt_build >> embed >> reload_index >> embed_settled
-        [dbt_build, embed_settled] >> chain_done
+        if FEATURES:
+            features = glue_run("feature_build", FEATURES_JOB, FEATURES_ARGS)
+            feature_settled = EmptyOperator(
+                task_id="feature_settled", trigger_rule=TriggerRule.ALL_DONE
+            )
+            dbt_build >> features >> feature_settled
+            [dbt_build, embed_settled, feature_settled] >> chain_done
+        else:
+            [dbt_build, embed_settled] >> chain_done
