@@ -384,8 +384,17 @@ def test_no_task_variable_in_the_dag_file_hides_an_imported_helper():
 def test_silver_gold_builds_the_features_after_dbt_without_blocking_anything():
     assert 'glue_run("feature_build", FEATURES_JOB, FEATURES_ARGS)' in SILVER_GOLD
     assert 'FEATURES_ARGS = {"--stage": STAGE}' in SILVER_GOLD  # no dates: the default range
-    assert "dbt_build >> features >> feature_settled" in SILVER_GOLD
+    assert "dbt_build >> features >> ingest >> feature_settled" in SILVER_GOLD
     assert 'task_id="feature_settled", trigger_rule=TriggerRule.ALL_DONE' in SILVER_GOLD
     assert "features >> embed" not in SILVER_GOLD and "embed >> features" not in SILVER_GOLD
     start = SILVER_GOLD.index("features = glue_run")
     assert "pool=" not in SILVER_GOLD[start:SILVER_GOLD.index("feature_settled", start)]
+
+
+def test_silver_gold_sends_the_new_feature_days_after_the_build_and_never_blocks():
+    assert 'glue_run("feature_ingest", INGEST_JOB, INGEST_ARGS)' in SILVER_GOLD
+    assert 'INGEST_JOB = f"edp-{STAGE}-feature-ingest"' in SILVER_GOLD
+    assert 'INGEST_ARGS = {"--stage": STAGE}' in SILVER_GOLD  # no dates: the watermark decides
+    start = SILVER_GOLD.index("ingest = glue_run")
+    assert "pool=" not in SILVER_GOLD[start:SILVER_GOLD.index("feature_settled", start)]
+    assert SILVER_GOLD.count("trigger_rule=") == 3  # ingest has no gate of its own

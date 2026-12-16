@@ -9,6 +9,7 @@ from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3_deployment as s3deploy
+from aws_cdk import aws_sagemaker as sagemaker
 from constructs import Construct
 
 from stacks.common import (
@@ -38,6 +39,16 @@ PYTHON_PREFIX = "_jobs/python/"
 DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
 PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
 FEATURES_PREFIX = "features/"  # in the Gold bucket: the Iceberg files of the feature tables
+FEATURESTORE_PREFIX = "featurestore/"  # Gold bucket: the offline store (NOT features/)
+INGEST_STATE_KEY = f"{FEATURESTORE_PREFIX}_state/ingest.json"  # the ingest watermark
+# (entity, record identifier, its type, the feature columns) of the two feature groups. The types
+# follow docs/features.md; every group also has event_time (ISO-8601 String) and feature_date.
+FEATURE_GROUPS = {
+    "customer": ("customer_id", "String", (
+        ("order_count_30d", "Integral"), ("avg_order_value_90d", "Fractional"),
+        ("return_rate_90d", "Fractional"), ("days_since_last_order", "Integral"))),
+    "product": ("product_id", "Integral", (("product_return_rate_90d", "Fractional"),)),
+}
 METADATA_PREFIX = "_metadata/"  # context JSON per table, and the published dbt manifest
 ENRICH_CODE_PREFIX = f"{METADATA_PREFIX}code/"  # the enrich script, inside its role's one prefix
 PUBLISH_CODE_PREFIX = ENRICH_CODE_PREFIX  # the publish script lives next to it
@@ -407,6 +418,7 @@ class LakehouseStack(Stack):
             self._maintenance(stage, silver)
         if stage.features:
             self._features(stage)
+            self._feature_store(stage, silver)
         if stage.metadata:
             self._metadata(stage, silver)
             self._enrich(stage, silver)
@@ -436,6 +448,7 @@ class LakehouseStack(Stack):
                         "!iceberg_maintenance.py",
                         "!metadata_context.py",
                         "!feature_build.py",
+                        "!feature_ingest.py",
                     ],
                 )
             ],
@@ -573,6 +586,185 @@ class LakehouseStack(Stack):
         tag_component(job, "features")
         tag_workload(job, "features")
         retain(database, role, job)
+
+    def _feature_store(self, stage: Stage, silver) -> None:
+        """SageMaker Feature Store (beta only): two feature groups with the online store (Standard,
+        never InMemory) and the offline store (Iceberg, in the Gold bucket under featurestore/),
+        the role SageMaker writes the offline store with, and the Glue job that sends the daily
+        feature rows (glue/feature_ingest.py) with its own role."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        store_db, features_db = stage.featurestore_database, stage.features_database
+        database = glue.CfnDatabase(
+            self,
+            "FeatureStoreDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=store_db,
+                description="Feature Store offline store tables (Iceberg), one per feature group",
+                location_uri=f"s3://{stage.gold_bucket}/{FEATURESTORE_PREFIX}",
+            ),
+        )
+        tag_component(database, "features")
+
+        groups = {entity: stage.feature_group(entity) for entity in FEATURE_GROUPS}
+        tables = {entity: f"{entity}_features" for entity in FEATURE_GROUPS}
+        offline_role = iam.Role(
+            self,
+            "FeatureStoreOfflineRole",
+            role_name=stage.resource("featurestore-offline-role"),
+            assumed_by=iam.ServicePrincipal("sagemaker.amazonaws.com"),
+            inline_policies={
+                stage.resource("featurestore-offline"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # the offline store's files: this prefix only
+                            actions=["s3:PutObject", "s3:GetObject", "s3:DeleteObject",
+                                     "s3:AbortMultipartUpload"],
+                            resources=[f"{gold_arn}/{FEATURESTORE_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # what SageMaker asks of the bucket (as the probe)
+                            actions=["s3:ListBucket", "s3:GetBucketLocation", "s3:GetBucketAcl"],
+                            resources=[gold_arn],
+                        ),
+                        iam.PolicyStatement(  # its Glue tables, and nothing else in the catalog
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:CreateTable",
+                                     "glue:UpdateTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{store_db}",
+                                *(f"{glue_arn}:table/{store_db}/{t}" for t in tables.values()),
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(offline_role, "features")
+
+        feature_groups = []
+        for entity, (key, key_type, columns) in FEATURE_GROUPS.items():
+            definitions = [(key, key_type), ("event_time", "String"), ("feature_date", "String"),
+                           *columns]
+            group = sagemaker.CfnFeatureGroup(
+                self,
+                f"FeatureGroup{entity.capitalize()}",
+                feature_group_name=groups[entity],
+                description=f"Daily {entity} features, frozen per day (docs/features.md)",
+                record_identifier_feature_name=key,
+                event_time_feature_name="event_time",
+                feature_definitions=[
+                    sagemaker.CfnFeatureGroup.FeatureDefinitionProperty(
+                        feature_name=name, feature_type=type_)
+                    for name, type_ in definitions
+                ],
+                # These two are JSON in the CloudFormation spec: CDK passes the keys as written,
+                # so they are the service's own names (PascalCase), not the typed classes'.
+                online_store_config={"EnableOnlineStore": True, "StorageType": "Standard"},
+                offline_store_config={
+                    "S3StorageConfig": {"S3Uri": f"s3://{stage.gold_bucket}/{FEATURESTORE_PREFIX}"},
+                    "TableFormat": "Iceberg",
+                    "DataCatalogConfig": {"Catalog": "AwsDataCatalog", "Database": store_db,
+                                          "TableName": tables[entity]},
+                },
+                role_arn=offline_role.role_arn,
+            )
+            group.node.add_dependency(database)
+            group.node.add_dependency(offline_role)
+            tag_component(group, "features")
+            tag_workload(group, "features")
+            feature_groups.append(group)
+
+        group_arns = [f"arn:aws:sagemaker:{stage.region}:{stage.account}:feature-group/{name}"
+                      for name in groups.values()]
+        ingest_role = iam.Role(
+            self,
+            "FeatureIngestRole",
+            role_name=stage.resource("feature-ingest-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("feature-ingest-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read the feature tables' files
+                            actions=["s3:GetObject"],
+                            resources=[f"{gold_arn}/{FEATURES_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:ListBucket", "s3:GetBucketLocation"],
+                            resources=[gold_arn],
+                        ),
+                        iam.PolicyStatement(  # the watermark: this one object
+                            actions=["s3:GetObject", "s3:PutObject"],
+                            resources=[f"{gold_arn}/{INGEST_STATE_KEY}"],
+                        ),
+                        iam.PolicyStatement(  # its script, and its Spark UI logs
+                            actions=["s3:GetObject"],
+                            resources=[f"{silver_arn}/{SCRIPT_PREFIX}{name}"
+                                       for name in ("feature_ingest.py", "feature_build.py")],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:PutObject", "s3:AbortMultipartUpload"],
+                            resources=[f"{silver_arn}/{SPARK_LOGS_PREFIX}{stage.ingest_job}/*"],
+                        ),
+                        iam.PolicyStatement(  # read edp_<stage>_features (the Iceberg tables)
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{features_db}",
+                                f"{glue_arn}:table/{features_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # the online store: these two groups, these calls
+                            actions=["sagemaker:PutRecord", "sagemaker:DeleteRecord",
+                                     "sagemaker:GetRecord"],
+                            resources=group_arns,
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(ingest_role, "features")
+
+        scripts = f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}"
+        job = glue.CfnJob(
+            self,
+            "FeatureIngest",
+            name=stage.ingest_job,
+            role=ingest_role.role_arn,
+            glue_version="5.0",
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl", python_version="3", script_location=f"{scripts}feature_ingest.py"
+            ),
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,
+            timeout=60,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--datalake-formats": "iceberg",
+                "--stage": stage.name,
+                "--gold_bucket": stage.gold_bucket,
+                "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.ingest_job}/"
+                ),
+                "--extra-py-files": f"{scripts}feature_build.py",  # its Spark session and helpers
+            },
+        )
+        tag_component(job, "features")
+        tag_workload(job, "features")
+        retain(database, offline_role, ingest_role, job, *feature_groups)
 
     def _perf(self, stage: Stage, silver) -> None:
         """Perf copy (beta only): two one-off jobs, run by hand, and the role they share. The

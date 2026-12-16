@@ -137,6 +137,18 @@ class Stage:
         return self.resource("feature-build")
 
     @property
+    def featurestore_database(self) -> str:
+        return f"edp_{self.name}_featurestore"  # beta only; the offline store's Glue tables
+
+    @property
+    def ingest_job(self) -> str:
+        return self.resource("feature-ingest")
+
+    def feature_group(self, entity: str) -> str:
+        """edp-<stage>-customer-features, edp-<stage>-product-features (SageMaker Feature Store)"""
+        return self.resource(f"{entity}-features")
+
+    @property
     def perf_database(self) -> str:
         return f"edp_{self.name}_perf"  # beta only; made by the perf-build job
 
