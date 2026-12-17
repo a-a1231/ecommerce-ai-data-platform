@@ -21,8 +21,8 @@ dbt_build and embed_settled, so a failed dbt_build still fails the run and a fai
 
 feature_build (beta only) runs after dbt_build, beside embed_metadata: the daily ML features
 (glue/feature_build.py, docs/features.md) for the default range, the days since the last one
-written. feature_ingest follows it: the new days into the Feature Store
-(glue/feature_ingest.py). A failure of either alerts (the state machine and the DAG's failure
+written. feature_ingest (the new days into the Feature Store, glue/feature_ingest.py) is OFF
+(FEATURE_INGEST = False, Day 11 Task 8: the online store was torn down). A failure alerts (the state machine and the DAG's failure
 callback) but blocks nothing: the embed chain does not wait for it, feature_settled ends in
 any state, and chain_done waits for it.
 """
@@ -66,6 +66,9 @@ EMBED_ARGS = {"--stage": STAGE}
 FEATURES = STAGE == "beta"
 FEATURES_JOB = f"edp-{STAGE}-feature-build"
 FEATURES_ARGS = {"--stage": STAGE}  # no dates: the days after the last one written
+# The Feature Store's online groups are gone (Day 11 Task 8); the ingest job, its role and the offline
+# tables stay. Switch the task back on only together with the feature groups (docs/features.md).
+FEATURE_INGEST = False
 INGEST_JOB = f"edp-{STAGE}-feature-ingest"
 INGEST_ARGS = {"--stage": STAGE}  # no dates: the days after the last one sent (the watermark)
 
@@ -145,11 +148,14 @@ with DAG(
             feature_settled = EmptyOperator(
                 task_id="feature_settled", trigger_rule=TriggerRule.ALL_DONE
             )
-            # then the Feature Store (glue/feature_ingest.py): only the days not sent yet. It needs
-            # the feature tables, so it runs after feature_build; a failure of either alerts and
-            # feature_settled (all_done) still lets the run end.
-            ingest = glue_run("feature_ingest", INGEST_JOB, INGEST_ARGS)
-            dbt_build >> features >> ingest >> feature_settled
+            if FEATURE_INGEST:
+                # the Feature Store (glue/feature_ingest.py): only the days not sent yet, after
+                # feature_build; a failure of either alerts and feature_settled (all_done) still
+                # lets the run end.
+                ingest = glue_run("feature_ingest", INGEST_JOB, INGEST_ARGS)
+                dbt_build >> features >> ingest >> feature_settled
+            else:
+                dbt_build >> features >> feature_settled
             [dbt_build, embed_settled, feature_settled] >> chain_done
         else:
             [dbt_build, embed_settled] >> chain_done

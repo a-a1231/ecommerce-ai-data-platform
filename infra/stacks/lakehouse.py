@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from aws_cdk import Stack
+from aws_cdk import RemovalPolicy, Stack
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
@@ -828,7 +828,12 @@ class LakehouseStack(Stack):
         )
         tag_component(job, "features")
         tag_workload(job, "features")
-        retain(database, offline_role, ingest_role, job, *feature_groups)
+        retain(database, offline_role, ingest_role, job)
+        # Day 11 Task 8: the online store is being torn down. The groups were RETAIN; DESTROY
+        # first (this deploy), then they leave the stack (the next one), which deletes them. Their
+        # offline tables and files are not deleted by SageMaker and stay.
+        for group in feature_groups:
+            group.apply_removal_policy(RemovalPolicy.DESTROY)
 
     def _training_set(self, stage: Stage) -> None:
         """The training set (beta only): glue/training_set.py, run BY HAND (not in Airflow). It

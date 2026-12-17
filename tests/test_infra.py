@@ -1922,3 +1922,19 @@ def test_the_code_archive_is_the_same_every_time_and_holds_the_script():
         assert sorted(tar.getnames()) == ["requirements.txt", "train_reorder.py"]
     assert (Path(first) / "train_reorder.py").read_bytes() == (
         REPO_ROOT / "ml" / "train_reorder.py").read_bytes()
+
+
+def test_the_feature_groups_are_marked_for_deletion_and_everything_else_of_the_store_is_kept(
+        templates):
+    """Day 11 Task 8, step 1: DESTROY on the two groups (so the next deploy can remove them);
+    the offline-store role, the ingest role and job, and the Glue database are kept."""
+    lake = templates["edp-beta-lakehouse"]["Resources"]
+    groups = [r for r in lake.values() if r["Type"] == "AWS::SageMaker::FeatureGroup"]
+    assert len(groups) == 2
+    assert all(r["DeletionPolicy"] == "Delete" for r in groups)
+    kept = [r for r in lake.values() if r["Type"] in (
+        "AWS::IAM::Role", "AWS::Glue::Job", "AWS::Glue::Database")
+        and any(t in json.dumps(r["Properties"]) for t in (
+            "edp-beta-featurestore-offline-role", "edp-beta-feature-ingest",
+            "edp_beta_featurestore"))]
+    assert len(kept) >= 3 and all(r["DeletionPolicy"] == "Retain" for r in kept)

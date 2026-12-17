@@ -74,6 +74,10 @@ Both also have `event_time` (the event time feature, an ISO-8601 String in UTC, 
 - **D4, no row today:** an id that has a row on day D-1 but none on day D gets `DeleteRecord` (`SoftDelete`) with `event_time` = the end of D. The online store then returns no record (a model sees "no history"), and the offline store keeps the history and gets a record marked deleted. If the id comes back later, its next `PutRecord` (newer `event_time`) makes it live again.
 - **Role:** `edp-<stage>-feature-ingest-role` reads `edp_<stage>_features`, may only `PutRecord`, `DeleteRecord` and `GetRecord` on these two groups, and reads and writes only the one state object.
 
+### Online store torn down (Day 11 Task 8)
+
+The online store was a proof, not a need: `docs/numbers/p4-online-offline.md` shows that for C0007850, C0000001, C0002518 and product 1 every online feature value, `feature_date` and `event_time` equals the offline store's latest record. The two feature groups are removed in two steps (a group is deleted by CloudFormation only when it leaves the stack, and only if its removal policy was already DESTROY): first the Airflow task `feature_ingest` is switched off (`FEATURE_INGEST = False` in the DAG; `feature_build` stays on) and the groups are set to DESTROY, then the groups leave the stack. **Kept:** the ingest job and its role, the offline-store role, the Glue database `edp_<stage>_featurestore` with its two tables, and every file under `featurestore/`; SageMaker does not delete the offline data when a group is deleted. The training set reads the offline tables, so it keeps working. The ingest job cannot run without the groups.
+
 ## Training set
 
 Run by hand (Glue job `edp-<stage>-training-set`, `glue/training_set.py`; not in Airflow). Arguments `--stage`, `--start_date/--end_date` (feature days; default every day D with D+3 <= the latest order day), `--verify_run <run id>`.
