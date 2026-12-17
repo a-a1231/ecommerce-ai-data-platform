@@ -84,8 +84,9 @@ def check_silver_gold(stage):
     if tables != sorted(tables):
         problems.append(f"{SILVER_GOLD}: the Silver table list is not sorted: {tables}")
     publish = ["publish_metadata", "publish_settled"] if stage == "beta" else []
+    # feature_ingest is OFF (Day 11 Task 8, FEATURE_INGEST in the DAG): the online store is gone
     embed = (["embed_metadata", "reload_search_index", "embed_settled", "feature_build",
-              "feature_ingest", "feature_settled", "chain_done"] if stage == "beta" else [])
+              "feature_settled", "chain_done"] if stage == "beta" else [])
     ids = [f"silver_{t}" for t in tables] + publish + ["dbt_build"] + embed
     if sorted(t.task_id for t in dag.tasks) != sorted(ids):
         got = sorted(t.task_id for t in dag.tasks)
@@ -205,9 +206,8 @@ def check_embed(dag, by_id, stage):
         "embed_metadata": ({"dbt_build"}, {"reload_search_index"}),
         "reload_search_index": ({"embed_metadata"}, {"embed_settled"}),
         "embed_settled": ({"reload_search_index"}, {"chain_done"}),
-        "feature_build": ({"dbt_build"}, {"feature_ingest"}),
-        "feature_ingest": ({"feature_build"}, {"feature_settled"}),
-        "feature_settled": ({"feature_ingest"}, {"chain_done"}),
+        "feature_build": ({"dbt_build"}, {"feature_settled"}),
+        "feature_settled": ({"feature_build"}, {"chain_done"}),
         "chain_done": ({"dbt_build", "embed_settled", "feature_settled"}, set()),
     }
     for task_id, (up, down) in edges.items():
@@ -223,14 +223,6 @@ def check_embed(dag, by_id, stage):
                         f"{(feature.input or {}).get('arguments')!r}")
     if feature.pool != "default_pool":
         problems.append(f"{SILVER_GOLD}/feature_build: must not take a Silver pool slot")
-    ingest = by_id["feature_ingest"]
-    problems.extend(glue_run_problems(f"{SILVER_GOLD}/feature_ingest", ingest,
-                                      f"edp-{stage}-feature-ingest"))
-    if (ingest.input or {}).get("arguments") != {"--stage": stage}:  # no dates: the watermark
-        problems.append(f"{SILVER_GOLD}/feature_ingest: arguments are "
-                        f"{(ingest.input or {}).get('arguments')!r}")
-    if ingest.pool != "default_pool":
-        problems.append(f"{SILVER_GOLD}/feature_ingest: must not take a Silver pool slot")
     if type(by_id["reload_search_index"]).__name__ != "PythonOperator":
         problems.append(f"{SILVER_GOLD}/reload_search_index: must be a PythonOperator")
     if by_id["reload_search_index"].retries != 0:
