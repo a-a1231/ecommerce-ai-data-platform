@@ -154,7 +154,7 @@ class FakeS3:
             pass
 
     def __init__(self, body=None):
-        self.body, self.put = body, None
+        self.body, self.put, self.events = body, None, []
 
     def get_object(self, Bucket, Key):  # noqa: N803
         if self.body is None:
@@ -163,6 +163,7 @@ class FakeS3:
 
     def put_object(self, **kw):
         self.put = kw
+        self.events.append(("watermark", None))
 
 
 def test_state_is_read_and_written_as_json_at_the_one_key():
@@ -199,6 +200,10 @@ def run_env(monkeypatch):
     monkeypatch.setattr(fi, "build_session", lambda bucket: Session(None))
     stopped = []
     monkeypatch.setattr(fi, "stop_spark", stopped.append)
+    import feature_docs
+
+    monkeypatch.setattr(feature_docs, "apply_feature_metadata",
+                        lambda sm, groups, docs, log=print: s3.events.append(("docs", groups)))
     return s3, stopped
 
 
@@ -348,3 +353,28 @@ def test_blank_and_null_ids_are_not_sent_and_are_counted(spark):
                             day(2), day(2)) == 3
     df = fi.actions(spark, "global_temp", "customer", day(2), day(2), None)
     assert [r["id"] for r in df.collect()] == ["A"]  # no put for a blank id, no delete either
+
+
+def test_the_feature_descriptions_follow_a_successful_run_even_when_nothing_is_new(
+        run_env, monkeypatch):
+    s3, _ = run_env
+    monkeypatch.setattr(fi, "ingest_table", lambda spark, f, entity, a, st: day(6))
+    fi.main(["--stage", "beta"])
+    groups = {"customer": "edp-beta-customer-features", "product": "edp-beta-product-features"}
+    assert s3.events == [("watermark", None), ("docs", groups)]  # after the watermark
+    s3.events.clear()
+    monkeypatch.setattr(fi, "ingest_table", lambda *a: None)
+    fi.main(["--stage", "beta"])  # nothing new: the text is still applied
+    assert s3.events == [("docs", groups)]
+
+
+def test_no_descriptions_are_set_when_the_send_failed(run_env, monkeypatch):
+    s3, _ = run_env
+
+    def fail(*a):
+        raise fi.IngestError("put failed")
+
+    monkeypatch.setattr(fi, "ingest_table", fail)
+    with pytest.raises(fi.IngestError):
+        fi.main(["--stage", "beta"])
+    assert s3.events == []

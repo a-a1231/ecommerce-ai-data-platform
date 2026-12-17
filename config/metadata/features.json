@@ -1,0 +1,53 @@
+{
+ "_note": "The one place for the text of the feature tables and groups. Taken from docs/features.md (no generated text). Read by glue/feature_build.py, glue/training_set.py and glue/feature_ingest.py (feature_docs.py); tests/test_feature_docs.py checks every column is covered.",
+ "tables": {
+  "customer_features_daily": {
+   "description": "Daily ML features per customer (Iceberg, partitioned by feature_date). Grain: one row per business day (calendar day, America/New_York) for each day on which the customer has at least one counted order so far, counted as known at that day's event_time. A counted order is an order that counts for revenue (the Day 5 rules). Rows are frozen once written: a late cancellation or refund does not change past days. Orders with no customer give no row.",
+   "columns": {
+    "customer_id": "Entity key: the customer the row is about (the record identifier of the customer feature group).",
+    "feature_date": "The business day the row is for: a calendar day in America/New_York (weekends included).",
+    "event_time": "The end of that business day (23:59:59.999 US-Eastern, stored in UTC). Feature values use only data known by event_time, so training joins by point in time cannot leak the future.",
+    "order_count_30d": "Counted orders of the customer in the 30 days up to and including the feature day. 0 when there is no counted order in the window.",
+    "avg_order_value_90d": "Mean net_revenue of the customer's counted orders in the last 90 days. Null when there is no counted order in the window.",
+    "return_rate_90d": "Units returned ÷ units sold, over the customer's counted orders in the last 90 days. Null when there is no counted order in the window.",
+    "days_since_last_order": "Whole calendar days (America/New_York) from the date of the customer's latest counted order to the feature day; 0 if it was that day"
+   }
+  },
+  "product_features_daily": {
+   "description": "Daily ML features per product (Iceberg, partitioned by feature_date). Grain: one row per business day (calendar day, America/New_York) for each day on which the product has at least one counted order so far, counted as known at that day's event_time. A counted order is an order that counts for revenue (the Day 5 rules). Rows are frozen once written.",
+   "columns": {
+    "product_id": "Entity key: the product the row is about (the record identifier of the product feature group).",
+    "feature_date": "The business day the row is for: a calendar day in America/New_York (weekends included).",
+    "event_time": "The end of that business day (23:59:59.999 US-Eastern, stored in UTC). Feature values use only data known by event_time, so training joins by point in time cannot leak the future.",
+    "product_return_rate_90d": "Units returned ÷ units sold for the product, over counted orders in the last 90 days. Null when the product sold fewer than 5 units in the window."
+   }
+  },
+  "customer_labels": {
+   "description": "Training label per customer and feature day (Iceberg, partitioned by feature_date): label(customer, D) = 1 if the customer has a counted order (order_revenue.counts_for_revenue, live Gold colour, as known today) with a New York order day in D+1..D+3, else 0. Only customers with a row in customer_features_daily on D, and only days D where D+3 is not after the latest order day.",
+   "columns": {
+    "customer_id": "The customer the label is for (the same key as customer_features_daily).",
+    "feature_date": "D: the feature day the label belongs to (a calendar day in America/New_York). The label looks at order days D+1..D+3.",
+    "label_time": "The end of D+3 (America/New_York, stored in UTC): the moment the label is fully known.",
+    "label": "1 if the customer has a counted order with a New York order day in D+1..D+3, else 0."
+   }
+  },
+  "customer_training_set": {
+   "description": "Customer training set (Iceberg, partitioned by feature_date): the label of customer_labels joined AS OF the end of D to the customer's latest Feature Store offline record (event_time <= end of D; a record from a later day is never used; a customer whose latest record is a delete has no row). Checked before it is written: feature_event_time <= end of D < label_time, one row per customer and day.",
+   "columns": {
+    "customer_id": "The customer (the same key as customer_features_daily).",
+    "feature_date": "D: the feature day the row is for (a calendar day in America/New_York).",
+    "order_count_30d": "Counted orders of the customer in the 30 days up to and including the feature day. 0 when there is no counted order in the window.",
+    "avg_order_value_90d": "Mean net_revenue of the customer's counted orders in the last 90 days. Null when there is no counted order in the window.",
+    "return_rate_90d": "Units returned ÷ units sold, over the customer's counted orders in the last 90 days. Null when there is no counted order in the window.",
+    "days_since_last_order": "Whole calendar days (America/New_York) from the date of the customer's latest counted order to the feature day; 0 if it was that day",
+    "feature_event_time": "event_time of the Feature Store record the features come from: the customer's latest record with event_time <= the end of D.",
+    "label_time": "The end of D+3 (America/New_York, stored in UTC): the moment the label is fully known.",
+    "label": "1 if the customer has a counted order with a New York order day in D+1..D+3, else 0."
+   }
+  }
+ },
+ "feature_groups": {
+  "customer": "customer_features_daily",
+  "product": "product_features_daily"
+ }
+}

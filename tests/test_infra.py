@@ -725,8 +725,10 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
                     "_metadata/config/", "_metadata/prompts/",
                     "_metadata/review/"] if stage.metadata else []  # the merged review sheet
     ml_code = ["ml/reorder/code/"] if stage.features else []  # the reorder model's script
+    features_docs = ["_jobs/config/features/"] if stage.features else []  # the table text
     assert prefixes == [
         "_jobs/config/dq/",
+        *features_docs,
         *maintenance_config,
         "_jobs/config/silver/",  # for the Silver job
         "_jobs/config/silver/",  # the Bronze job's copy, for its column check
@@ -755,7 +757,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
 
     to_silver, to_bronze = into(silver_id), into(bronze_id)
     assert to_silver == [
-        *maintenance_config, "_jobs/config/silver/", "_jobs/glue/", *perf_scripts,
+        *features_docs, *maintenance_config, "_jobs/config/silver/", "_jobs/glue/", *perf_scripts,
         "_jobs/jars/", "_jobs/python/", *enrich_files,
     ]
     assert to_bronze == [
@@ -1785,10 +1787,13 @@ def test_the_ingest_role_can_only_put_delete_and_get_records_of_the_two_groups(t
             "arn:aws:sagemaker:us-east-1:496744632397:feature-group/edp-beta-product-features"]
     sage = [st for st in statements
             if any(a.startswith("sagemaker:") for a in as_list(st["Action"]))]
-    assert len(sage) == 1
-    assert sorted(as_list(sage[0]["Action"])) == [
-        "sagemaker:DeleteRecord", "sagemaker:GetRecord", "sagemaker:PutRecord"]
-    assert sorted(as_list(sage[0]["Resource"])) == arns
+    assert len(sage) == 2  # the records, and the feature descriptions (Day 11 Task 7)
+    by_actions = {tuple(sorted(as_list(st["Action"]))): st for st in sage}
+    assert set(by_actions) == {
+        ("sagemaker:DeleteRecord", "sagemaker:GetRecord", "sagemaker:PutRecord"),
+        ("sagemaker:DescribeFeatureGroup", "sagemaker:UpdateFeatureMetadata")}
+    for st in sage:  # both only on the two groups
+        assert sorted(as_list(st["Resource"])) == arns
     gold = "arn:aws:s3:::edp-beta-gold-496744632397"
     writes = [as_list(st["Resource"]) for st in statements
               if "s3:PutObject" in as_list(st["Action"])]
