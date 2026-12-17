@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from aws_cdk import RemovalPolicy, Stack
+from aws_cdk import Stack
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
@@ -696,39 +696,10 @@ class LakehouseStack(Stack):
         )
         tag_component(offline_role, "features")
 
-        feature_groups = []
-        for entity, (key, key_type, columns) in FEATURE_GROUPS.items():
-            definitions = [(key, key_type), ("event_time", "String"), ("feature_date", "String"),
-                           *columns]
-            group = sagemaker.CfnFeatureGroup(
-                self,
-                f"FeatureGroup{entity.capitalize()}",
-                feature_group_name=groups[entity],
-                description=f"Daily {entity} features, frozen per day (docs/features.md)",
-                record_identifier_feature_name=key,
-                event_time_feature_name="event_time",
-                feature_definitions=[
-                    sagemaker.CfnFeatureGroup.FeatureDefinitionProperty(
-                        feature_name=name, feature_type=type_)
-                    for name, type_ in definitions
-                ],
-                # These two are JSON in the CloudFormation spec: CDK passes the keys as written,
-                # so they are the service's own names (PascalCase), not the typed classes'.
-                online_store_config={"EnableOnlineStore": True, "StorageType": "Standard"},
-                offline_store_config={
-                    "S3StorageConfig": {"S3Uri": f"s3://{stage.gold_bucket}/{FEATURESTORE_PREFIX}"},
-                    "TableFormat": "Iceberg",
-                    "DataCatalogConfig": {"Catalog": "AwsDataCatalog", "Database": store_db,
-                                          "TableName": tables[entity]},
-                },
-                role_arn=offline_role.role_arn,
-            )
-            group.node.add_dependency(database)
-            group.node.add_dependency(offline_role)
-            tag_component(group, "features")
-            tag_workload(group, "features")
-            feature_groups.append(group)
-
+        # Day 11 Task 8: the two feature groups (and so the online store) are gone. SageMaker does
+        # not delete the offline store's Glue tables or files when a group is deleted: they stay,
+        # and the training set reads them. FEATURE_GROUPS above is the schema they were created
+        # with; the ingest job, its role and the group ARNs below stay for a later re-creation.
         group_arns = [f"arn:aws:sagemaker:{stage.region}:{stage.account}:feature-group/{name}"
                       for name in groups.values()]
         ingest_role = iam.Role(
@@ -829,11 +800,6 @@ class LakehouseStack(Stack):
         tag_component(job, "features")
         tag_workload(job, "features")
         retain(database, offline_role, ingest_role, job)
-        # Day 11 Task 8: the online store is being torn down. The groups were RETAIN; DESTROY
-        # first (this deploy), then they leave the stack (the next one), which deletes them. Their
-        # offline tables and files are not deleted by SageMaker and stay.
-        for group in feature_groups:
-            group.apply_removal_policy(RemovalPolicy.DESTROY)
 
     def _training_set(self, stage: Stage) -> None:
         """The training set (beta only): glue/training_set.py, run BY HAND (not in Airflow). It
