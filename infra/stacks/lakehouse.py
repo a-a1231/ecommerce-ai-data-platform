@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
+import shutil
+import tarfile
+import tempfile
+from pathlib import Path
 
 from aws_cdk import Stack
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3deploy
 from aws_cdk import aws_sagemaker as sagemaker
 from constructs import Construct
@@ -49,6 +56,13 @@ FEATURE_GROUPS = {
         ("return_rate_90d", "Fractional"), ("days_since_last_order", "Integral"))),
     "product": ("product_id", "Integral", (("product_return_rate_90d", "Fractional"),)),
 }
+ML_PREFIX = "ml/reorder/"  # in the Gold bucket: data/<training set run id>/, code/, models/
+# AWS's prebuilt scikit-learn training image (script mode), us-east-1 (AWS's own account).
+SKLEARN_IMAGE_ACCOUNT = "683313688378"
+SKLEARN_IMAGE_REPO = "sagemaker-scikit-learn"
+SKLEARN_IMAGE_TAG = "1.2-1-cpu-py3"
+TRAIN_MAX_SECONDS = 900
+TRAIN_GLUE_MODULES = "scikit-learn==1.6.1,pandas,pyarrow"  # Python shell: Python 3.9 on Glue 3.0
 METADATA_PREFIX = "_metadata/"  # context JSON per table, and the published dbt manifest
 ENRICH_CODE_PREFIX = f"{METADATA_PREFIX}code/"  # the enrich script, inside its role's one prefix
 PUBLISH_CODE_PREFIX = ENRICH_CODE_PREFIX  # the publish script lives next to it
@@ -60,6 +74,27 @@ EMBED_PREFIX = f"{METADATA_PREFIX}embeddings/"  # profiles.jsonl: the embed role
 EMBED_CODE_PREFIX = ENRICH_CODE_PREFIX  # the embed script lives next to the others
 EMBEDDING_FILE = REPO_ROOT / "config" / "metadata" / "embedding.json"  # the Titan model id, once
 DBT_MANIFEST_KEY = f"{METADATA_PREFIX}dbt/manifest.json"  # scripts/publish_dbt_manifest.sh
+
+
+def ml_code_dir() -> str:
+    """A folder with the training code for the deployment: train_reorder.py (the Glue Python shell
+    job runs it as is) and sourcedir.tar.gz (what a SageMaker training job downloads: the script and
+    its requirements.txt). The archive is built the same every time (no dates, no owner), so an
+    unchanged script is not redeployed."""
+    out = Path(tempfile.mkdtemp(prefix="edp-ml-code-"))
+    shutil.copy(REPO_ROOT / "ml" / "train_reorder.py", out / "train_reorder.py")
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        for name in ("train_reorder.py", "requirements.txt"):
+            data = (REPO_ROOT / "ml" / name).read_bytes()
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), 0, 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            tar.addfile(info, io.BytesIO(data))
+    with open(out / "sourcedir.tar.gz", "wb") as handle:
+        handle.write(gzip.compress(raw.getvalue(), mtime=0))
+    return str(out)
 
 
 class LakehouseStack(Stack):
@@ -420,6 +455,7 @@ class LakehouseStack(Stack):
             self._features(stage)
             self._feature_store(stage, silver)
             self._training_set(stage)
+            self._train_reorder(stage)
         if stage.metadata:
             self._metadata(stage, silver)
             self._enrich(stage, silver)
@@ -870,6 +906,185 @@ class LakehouseStack(Stack):
         tag_component(job, "features")
         tag_workload(job, "features")
         retain(role, job)
+
+    def _train_reorder(self, stage: Stage) -> None:
+        """A first model on the training set (beta only, run by hand, not in Airflow): a SageMaker
+        Pipeline with ONE training step (AWS's prebuilt scikit-learn image, ml.m5.large, one
+        instance, at most 900 s; no endpoint, no model registry), and, in case the Free plan refuses
+        SageMaker training, the same script in a Glue Python shell job. Each has its own role: read
+        ml/reorder/data/ and code/, write ml/reorder/models/, its logs."""
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        gold_uri = f"s3://{stage.gold_bucket}/{ML_PREFIX}"
+        train_role_name = stage.resource("train-reorder-role")
+        train_role_arn = f"arn:aws:iam::{stage.account}:role/{train_role_name}"
+        image = (f"{SKLEARN_IMAGE_ACCOUNT}.dkr.ecr.{stage.region}.amazonaws.com/"
+                 f"{SKLEARN_IMAGE_REPO}:{SKLEARN_IMAGE_TAG}")
+
+        def s3_read_write():
+            return [
+                iam.PolicyStatement(  # the exported training data and the code
+                    actions=["s3:GetObject"],
+                    resources=[f"{gold_arn}/{ML_PREFIX}data/*", f"{gold_arn}/{ML_PREFIX}code/*"],
+                ),
+                iam.PolicyStatement(
+                    actions=["s3:ListBucket", "s3:GetBucketLocation"],
+                    resources=[gold_arn],
+                ),
+                iam.PolicyStatement(  # the only writes: the model files
+                    actions=["s3:PutObject", "s3:AbortMultipartUpload"],
+                    resources=[f"{gold_arn}/{ML_PREFIX}models/*"],
+                ),
+            ]
+
+        role = iam.Role(
+            self,
+            "TrainReorderRole",
+            role_name=train_role_name,
+            assumed_by=iam.ServicePrincipal("sagemaker.amazonaws.com"),
+            inline_policies={
+                stage.resource("train-reorder"): iam.PolicyDocument(
+                    statements=[
+                        *s3_read_write(),
+                        iam.PolicyStatement(  # the pipeline starts, watches and stops its one job
+                            actions=["sagemaker:CreateTrainingJob", "sagemaker:DescribeTrainingJob",
+                                     "sagemaker:StopTrainingJob", "sagemaker:AddTags",
+                                     "sagemaker:ListTags"],
+                            resources=[f"arn:aws:sagemaker:{stage.region}:{stage.account}"
+                                       ":training-job/pipelines-*"],
+                        ),
+                        iam.PolicyStatement(  # the job runs as this role (named, not referenced)
+                            actions=["iam:PassRole"],
+                            resources=[train_role_arn],
+                            conditions={"StringEquals": {
+                                "iam:PassedToService": "sagemaker.amazonaws.com"}},
+                        ),
+                        iam.PolicyStatement(  # pull AWS's scikit-learn image
+                            actions=["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+                                     "ecr:BatchCheckLayerAvailability"],
+                            resources=[f"arn:aws:ecr:{stage.region}:{SKLEARN_IMAGE_ACCOUNT}"
+                                       f":repository/{SKLEARN_IMAGE_REPO}"],
+                        ),
+                        iam.PolicyStatement(  # cannot be limited to a repository
+                            actions=["ecr:GetAuthorizationToken"],
+                            resources=["*"],
+                        ),
+                        iam.PolicyStatement(  # the training job's logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents", "logs:DescribeLogStreams"],
+                            resources=[f"arn:aws:logs:{stage.region}:{stage.account}"
+                                       ":log-group:/aws/sagemaker/TrainingJobs:*"],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "features")
+
+        def join(*parts):
+            return {"Std:Join": {"On": "", "Values": list(parts)}}
+
+        run_id = {"Get": "Parameters.TrainingSetRunId"}
+        definition = {
+            "Version": "2020-12-01",
+            "Metadata": {},
+            "Parameters": [{"Name": "TrainingSetRunId", "Type": "String"}],
+            "Steps": [{
+                "Name": "TrainReorder",
+                "Type": "Training",
+                "Arguments": {
+                    "AlgorithmSpecification": {"TrainingInputMode": "File",
+                                               "TrainingImage": image},
+                    "RoleArn": train_role_arn,
+                    "InputDataConfig": [{
+                        "ChannelName": "train",
+                        "DataSource": {"S3DataSource": {
+                            "S3DataType": "S3Prefix",
+                            "S3Uri": join(f"{gold_uri}data/", run_id, "/"),
+                            "S3DataDistributionType": "FullyReplicated"}},
+                    }],
+                    "OutputDataConfig": {"S3OutputPath": f"{gold_uri}models/"},
+                    "ResourceConfig": {"InstanceCount": 1, "InstanceType": "ml.m5.large",
+                                       "VolumeSizeInGB": 5},
+                    "StoppingCondition": {"MaxRuntimeInSeconds": TRAIN_MAX_SECONDS},
+                    # script mode: the container downloads the archive and runs the script
+                    # (hyperparameter values are JSON, so a string is quoted)
+                    "HyperParameters": {
+                        "sagemaker_program": '"train_reorder.py"',
+                        "sagemaker_submit_directory": f'"{gold_uri}code/sourcedir.tar.gz"',
+                        "sagemaker_region": f'"{stage.region}"',
+                        "sagemaker_container_log_level": "20",
+                        "training_set_run_id": join('"', run_id, '"'),
+                    },
+                    "Tags": [{"Key": "project", "Value": "edp"},
+                             {"Key": "stage", "Value": stage.name},
+                             {"Key": "component", "Value": "features"},
+                             {"Key": "workload", "Value": "features"}],
+                },
+            }],
+        }
+        pipeline = sagemaker.CfnPipeline(
+            self,
+            "ReorderPipeline",
+            pipeline_name=stage.train_pipeline,
+            pipeline_definition={"PipelineDefinitionBody": json.dumps(definition)},
+            pipeline_description="One training step: the reorder model (ml/train_reorder.py)",
+            role_arn=train_role_arn,
+        )
+        pipeline.node.add_dependency(role)
+        tag_component(pipeline, "features")
+        tag_workload(pipeline, "features")
+
+        glue_role = iam.Role(
+            self,
+            "TrainReorderGlueRole",
+            role_name=stage.resource("train-reorder-glue-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("train-reorder-glue"): iam.PolicyDocument(
+                    statements=[
+                        *s3_read_write(),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[f"arn:aws:logs:{stage.region}:{stage.account}"
+                                       ":log-group:/aws-glue/python-jobs/*"],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(glue_role, "features")
+        job = glue.CfnJob(
+            self,
+            "TrainReorder",
+            name=stage.train_job,
+            role=glue_role.role_arn,
+            glue_version="3.0",  # Python shell jobs run Python 3.9 on Glue 3.0
+            command=glue.CfnJob.JobCommandProperty(
+                name="pythonshell", python_version="3.9",
+                script_location=f"{gold_uri}code/train_reorder.py"),
+            max_capacity=1.0,  # one DPU (16 GB): scikit-learn and pandas do not fit in 1/16
+            timeout=20,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--additional-python-modules": TRAIN_GLUE_MODULES,
+                "--enable-continuous-cloudwatch-log": "true",
+            },
+        )
+        tag_component(job, "features")
+        tag_workload(job, "features")
+
+        s3deploy.BucketDeployment(
+            self,
+            "ReorderCode",
+            sources=[s3deploy.Source.asset(ml_code_dir())],
+            destination_bucket=s3.Bucket.from_bucket_name(self, "GoldForCode", stage.gold_bucket),
+            destination_key_prefix=f"{ML_PREFIX}code/",
+            prune=False,
+            retain_on_delete=True,
+        )
+        retain(role, glue_role, job, pipeline)
 
     def _perf(self, stage: Stage, silver) -> None:
         """Perf copy (beta only): two one-off jobs, run by hand, and the role they share. The

@@ -84,6 +84,15 @@ Run by hand (Glue job `edp-<stage>-training-set`, `glue/training_set.py`; not in
 4. **Output** `edp_<stage>_features.customer_training_set`: `customer_id`, `feature_date`, the 4 features, `feature_event_time`, `label_time`, `label`; partitioned by `feature_date`, the range's partitions overwritten.
 5. **Reproducibility:** a run record `s3://<gold>/features/_runs/<run id>.json` holds the snapshot id of every input table read (feature days, the live `order_revenue` colour table, the offline store table) and of both outputs, the range, the drops, and a checksum of the output rows (the sum of a 64-bit hash of each row's columns, so row order does not matter). `--verify_run <run id>` rebuilds in memory from those input snapshots (Iceberg time travel), compares the checksums, also checks the written output snapshots against the record, and writes nothing. It works only while those snapshots exist (table maintenance that expires snapshots ends it).
 
+## Training a model (a proof of the path)
+
+`ml/train_reorder.py` (scikit-learn) turns the training set into a first model: will the customer place a counted order in the next 3 days? It proves features -> labels -> training set -> model, it is not a product model.
+
+- **Split by time:** test = the latest `feature_date` (3 Oct on beta), train = every earlier day (1-2 Oct). Nulls become the median of TRAIN plus a "was null" flag per feature; the scaler is fit on TRAIN only. Logistic regression on the 4 features (and their 4 flags).
+- **Output:** `model.joblib` and `metrics.json`: rows train/test, test AUC, test accuracy, the baseline accuracy (always the majority class of TRAIN), base rates, coefficients, and the training-set run id it used (lineage: run record -> snapshots -> model).
+- **Data:** `scripts/reorder_run.py export <training set run id>` unloads exactly that run's snapshot of `customer_training_set` (Athena UNLOAD, Parquet, `FOR VERSION AS OF`) to `s3://<gold>/ml/reorder/data/<run id>/`.
+- **Where it runs (beta, by hand, not in Airflow):** a SageMaker Pipeline `edp-<stage>-reorder-pipeline` with ONE training step (AWS prebuilt scikit-learn image, `ml.m5.large`, 1 instance, 900 s at most; no endpoint, no model registry). The code is `s3://<gold>/ml/reorder/code/sourcedir.tar.gz`, deployed by CD; the model goes to `ml/reorder/models/`. Start it with `scripts/reorder_run.py pipeline <run id>`. If the Free plan refuses SageMaker training, the same script runs in the Glue Python shell job `edp-<stage>-train-reorder` (`scripts/reorder_run.py glue <run id>`, models under `ml/reorder/models/glue/<run id>/`). Each has its own role: read `ml/reorder/data/` and `code/`, write `ml/reorder/models/`, its logs. `scripts/reorder_run.py check` confirms nothing is left running.
+
 ## Today's data
 
 The data spans about 45 days, so "90d" currently means all history. The 30-day and 90-day windows only differ once the history is longer than 30 days, and 90-day features will not be fully exercised until it is longer than 90.

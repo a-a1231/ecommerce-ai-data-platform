@@ -145,6 +145,15 @@ class Stage:
         return self.resource("feature-ingest")
 
     @property
+    def train_job(self) -> str:
+        """the Glue Python shell fallback of the reorder training (ml/train_reorder.py)"""
+        return self.resource("train-reorder")
+
+    @property
+    def train_pipeline(self) -> str:
+        return self.resource("reorder-pipeline")
+
+    @property
     def training_job(self) -> str:
         return self.resource("training-set")
 
