@@ -30,7 +30,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="generator", description="Synthetic e-commerce source data")
     p.add_argument("--dry-run", action="store_true", help="write local Parquet files")
     p.add_argument("--write", action="store_true", help="write one day to the beta sources")
-    p.add_argument("--day", type=int, help="0-based day to write (with --write)")
+    p.add_argument("--day", type=int, help="0-based day to write (with --write or --kafka)")
+    p.add_argument("--kafka", action="store_true", help="send funnel events to Kafka")
+    p.add_argument("--bootstrap", default="localhost:9092", help="Kafka address (with --kafka)")
+    p.add_argument("--topic", default="funnel_events", help="Kafka topic (with --kafka)")
+    p.add_argument("--start-time", default="12:00", help="HH:MM on --day to start from (--kafka)")
+    p.add_argument("--minutes", type=float, default=10, help="simulated minutes to send (--kafka)")
+    p.add_argument(
+        "--seconds-per-minute",
+        type=float,
+        default=5,
+        help="real seconds per simulated minute; 0 = as fast as possible (--kafka)",
+    )
+    p.add_argument(
+        "--continuous", action="store_true", help="keep sending until the last day (--kafka)"
+    )
     p.add_argument("--days", type=int, default=45)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--scale", choices=sorted(SCALES), default="small")
@@ -50,7 +64,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def build_cloud_writers() -> list[Writer]:
-    """The three real writers (beta only). funnel_events has none: Kafka comes later."""
+    """The three real writers (beta only). funnel_events goes to Kafka with --kafka."""
     return [PostgresWriter(), MySQLWriter(), DynamoDBWriter()]
 
 
@@ -77,7 +91,7 @@ def main_write(args: argparse.Namespace) -> int:
 
     def on_day(i: int, day: date, changesets: list[ChangeSet]) -> None:
         print(format_counts(i, day, changesets))
-        print("  (funnel_events is not written: Kafka comes later)")
+        print("  (funnel_events is not written here: use --kafka)")
 
     started = time.perf_counter()
     run_day(cfg, args.day, build_cloud_writers(), on_day)
@@ -85,15 +99,50 @@ def main_write(args: argparse.Namespace) -> int:
     return 0
 
 
+def main_kafka(args: argparse.Namespace, producer=None) -> int:
+    from generator import kafka_sender as ks
+
+    cfg = make_config(args)
+    day = 0 if args.day is None else args.day
+    try:
+        start_s = ks.parse_start(args.start_time)
+        events = ks.iter_events(cfg, day, start_s, None if args.continuous else args.minutes)
+        producer = producer or ks.make_producer(args.bootstrap)
+        what = "until the last day" if args.continuous else f"{args.minutes:g} simulated minutes"
+        print(f"sending day {day} from {args.start_time}, {what}, to {args.topic}")
+        started = time.perf_counter()
+        stats = ks.SendStats()
+        try:
+            ks.send(
+                producer,
+                events,
+                args.topic,
+                args.seconds_per_minute,
+                stats,
+                progress=lambda s: print(f"  ... {s.sent} events", flush=True),
+            )
+        except KeyboardInterrupt:
+            producer.flush()
+            print("stopped")
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    print(stats.summary())
+    print(f"in {time.perf_counter() - started:.1f}s")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.dry_run and args.write:
-        print("choose --dry-run or --write, not both", file=sys.stderr)
+    if sum([args.dry_run, args.write, args.kafka]) > 1:
+        print("choose one of --dry-run, --write, --kafka", file=sys.stderr)
         return 2
+    if args.kafka:
+        return main_kafka(args)
     if args.write:
         return main_write(args)
     if not args.dry_run:
-        print("Use --dry-run (local Parquet) or --write --day N (beta sources).", file=sys.stderr)
+        print("Use --dry-run, --write --day N (beta sources) or --kafka.", file=sys.stderr)
         return 2
     cfg = make_config(args)
     totals: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
