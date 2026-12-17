@@ -1713,38 +1713,12 @@ def test_only_beta_has_the_feature_job_and_its_role_writes_only_the_features_pre
 
 
 # ---------- Day 11 Task 3: the Feature Store ----------
-def feature_groups(templates):
-    found = resources(templates, "edp-beta-lakehouse", "AWS::SageMaker::FeatureGroup").values()
-    return {r["Properties"]["FeatureGroupName"]: r["Properties"] for r in found}
-
-
-def test_two_feature_groups_with_the_agreed_types_and_stores(templates):
-    groups = feature_groups(templates)
-    assert set(groups) == {"edp-beta-customer-features", "edp-beta-product-features"}
-    wanted = {
-        "edp-beta-customer-features": ("customer_id", {
-            "customer_id": "String", "event_time": "String", "feature_date": "String",
-            "order_count_30d": "Integral", "avg_order_value_90d": "Fractional",
-            "return_rate_90d": "Fractional", "days_since_last_order": "Integral"}),
-        "edp-beta-product-features": ("product_id", {
-            "product_id": "Integral", "event_time": "String", "feature_date": "String",
-            "product_return_rate_90d": "Fractional"}),
-    }
-    for name, props in groups.items():
-        key, types = wanted[name]
-        assert props["RecordIdentifierFeatureName"] == key
-        assert props["EventTimeFeatureName"] == "event_time"  # an ISO-8601 String
-        assert {d["FeatureName"]: d["FeatureType"] for d in props["FeatureDefinitions"]} == types
-        # online store on, Standard (never InMemory); offline store on, Iceberg, featurestore/
-        assert props["OnlineStoreConfig"] == {"EnableOnlineStore": True, "StorageType": "Standard"}
-        offline = props["OfflineStoreConfig"]
-        assert offline["TableFormat"] == "Iceberg"
-        assert offline["S3StorageConfig"]["S3Uri"] == (
-            "s3://edp-beta-gold-496744632397/featurestore/")  # not features/
-        assert offline["DataCatalogConfig"]["Database"] == "edp_beta_featurestore"
-        tags = as_dict(props["Tags"])
-        assert (tags["workload"], tags["component"]) == ("features", "features")
-    assert "InMemory" not in json.dumps(templates["edp-beta-lakehouse"])
+def test_there_are_no_feature_groups_and_no_online_store_any_more(templates):
+    """Day 11 Task 8: both groups left the stack (and were deleted by the deploy)."""
+    for name, template in templates.items():
+        types = {r["Type"] for r in template["Resources"].values()}
+        assert "AWS::SageMaker::FeatureGroup" not in types, name
+        assert "OnlineStoreConfig" not in json.dumps(template), name
 
 
 def test_only_beta_has_the_feature_store(templates):
@@ -1924,17 +1898,17 @@ def test_the_code_archive_is_the_same_every_time_and_holds_the_script():
         REPO_ROOT / "ml" / "train_reorder.py").read_bytes()
 
 
-def test_the_feature_groups_are_marked_for_deletion_and_everything_else_of_the_store_is_kept(
-        templates):
-    """Day 11 Task 8, step 1: DESTROY on the two groups (so the next deploy can remove them);
-    the offline-store role, the ingest role and job, and the Glue database are kept."""
+def test_the_offline_side_of_the_feature_store_is_kept(templates):
+    """Day 11 Task 8: the groups are gone; the offline-store role, the ingest role and job and the
+    Glue database stay (the offline tables and files are not touched), all retained."""
     lake = templates["edp-beta-lakehouse"]["Resources"]
-    groups = [r for r in lake.values() if r["Type"] == "AWS::SageMaker::FeatureGroup"]
-    assert len(groups) == 2
-    assert all(r["DeletionPolicy"] == "Delete" for r in groups)
-    kept = [r for r in lake.values() if r["Type"] in (
-        "AWS::IAM::Role", "AWS::Glue::Job", "AWS::Glue::Database")
-        and any(t in json.dumps(r["Properties"]) for t in (
-            "edp-beta-featurestore-offline-role", "edp-beta-feature-ingest",
-            "edp_beta_featurestore"))]
-    assert len(kept) >= 3 and all(r["DeletionPolicy"] == "Retain" for r in kept)
+    kept = {"edp-beta-featurestore-offline-role", "edp-beta-feature-ingest-role",
+            "edp-beta-feature-ingest", "edp_beta_featurestore"}
+    found = {}
+    for resource in lake.values():
+        props = json.dumps(resource.get("Properties", {}))
+        for name in kept:
+            if resource["Type"] in ("AWS::IAM::Role", "AWS::Glue::Job", "AWS::Glue::Database") \
+                    and f'"{name}"' in props:
+                found[name] = resource["DeletionPolicy"]
+    assert found == {name: "Retain" for name in kept}
