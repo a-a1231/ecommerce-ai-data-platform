@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -24,7 +25,10 @@ COMPONENTS = ("ingestion", "lakehouse", "orchestration")
 
 # Every IAM statement we write or generate is checked for "*". These are the only wildcard
 # resources allowed, each with its reason. Empty on purpose: nothing needs one.
-ALLOWED_WILDCARD_RESOURCES: dict[str, str] = {}
+ALLOWED_WILDCARD_RESOURCES: dict[str, str] = {
+    "TrainReorderRole": "ecr:GetAuthorizationToken cannot be limited to a repository (the "
+                        "SageMaker training job pulls AWS's scikit-learn image with it)",
+}
 
 TAGGABLE = {
     "AWS::S3::Bucket",
@@ -33,6 +37,7 @@ TAGGABLE = {
     "AWS::Lambda::EventSourceMapping",
     "AWS::Glue::Job",  # AWS::Glue::Database has no Tags property in CloudFormation
     "AWS::SageMaker::FeatureGroup",
+    "AWS::SageMaker::Pipeline",
     "AWS::SNS::Topic",
     "AWS::Events::Rule",
     "AWS::Athena::WorkGroup",
@@ -106,6 +111,11 @@ def as_dict(tags) -> dict[str, str]:
     return {t["Key"]: t["Value"] for t in tags or []}
 
 
+def logical_name(where: str) -> str:
+    """A CDK logical id without its 8-hex hash: TrainReorderRole0C2D8707 -> TrainReorderRole."""
+    return re.sub(r"[0-9A-F]{8}$", "", where)
+
+
 def statements(template: dict) -> list[tuple[str, dict]]:
     """Every IAM/resource-policy statement in a template, with where it lives."""
     out = []
@@ -166,7 +176,8 @@ def test_names_carry_the_stage(templates, stage):
     enrich_job = {f"edp-{n}-metadata-enrich"} if stage.metadata else set()
     publish_job = {f"edp-{n}-metadata-publish"} if stage.metadata else set()
     embed_job = {f"edp-{n}-metadata-embed"} if stage.metadata else set()
-    features_job = ({f"edp-{n}-feature-build", f"edp-{n}-feature-ingest", f"edp-{n}-training-set"}
+    features_job = ({f"edp-{n}-feature-build", f"edp-{n}-feature-ingest", f"edp-{n}-training-set",
+                    f"edp-{n}-train-reorder"}
                     if stage.features else set())
     assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
                     | metadata_job | enrich_job | publish_job | embed_job | features_job)
@@ -188,7 +199,8 @@ def test_names_carry_the_stage(templates, stage):
          f"edp-{n}-metadata-publish-role", f"edp-{n}-metadata-embed-role"}
         if stage.metadata else set()) | (
         {f"edp-{n}-features-role", f"edp-{n}-feature-ingest-role",
-         f"edp-{n}-featurestore-offline-role", f"edp-{n}-training-set-role"}
+         f"edp-{n}-featurestore-offline-role", f"edp-{n}-training-set-role",
+         f"edp-{n}-train-reorder-role", f"edp-{n}-train-reorder-glue-role"}
         if stage.features else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
@@ -250,11 +262,18 @@ def test_no_wildcard_action_and_no_unexplained_wildcard_resource(templates, stac
             continue
         for resource in as_list(statement.get("Resource", [])):
             if resource == "*":
-                assert where in ALLOWED_WILDCARD_RESOURCES, f"{stack}/{where}: Resource * (why?)"
+                assert logical_name(where) in ALLOWED_WILDCARD_RESOURCES, (
+                    f"{stack}/{where}: Resource * (why?)")
 
 
-def test_wildcard_allow_list_has_no_stale_entries():
-    assert ALLOWED_WILDCARD_RESOURCES == {}
+def test_wildcard_allow_list_has_no_stale_entries(templates):
+    """Each entry is one role, one action, and still needed."""
+    for where in ALLOWED_WILDCARD_RESOURCES:
+        found = [st for name, st in statements(templates["edp-beta-lakehouse"])
+                 if logical_name(name) == where and "*" in as_list(st["Resource"])]
+        assert len(found) == 1, where
+        assert as_list(found[0]["Action"]) == ["ecr:GetAuthorizationToken"], where
+    assert set(ALLOWED_WILDCARD_RESOURCES) == {"TrainReorderRole"}
 
 
 def test_managed_policies_are_exactly_the_ones_beta_has_today(templates):
@@ -288,7 +307,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
     }
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
     # enrich, publish, embed)
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + 4 * stage.features
+    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + 6 * stage.features
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -705,6 +724,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
                     "_metadata/code/",  # the embed script
                     "_metadata/config/", "_metadata/prompts/",
                     "_metadata/review/"] if stage.metadata else []  # the merged review sheet
+    ml_code = ["ml/reorder/code/"] if stage.features else []  # the reorder model's script
     assert prefixes == [
         "_jobs/config/dq/",
         *maintenance_config,
@@ -717,6 +737,7 @@ def test_configs_and_script_are_uploaded_without_pruning(templates, stage):
         "_jobs/jars/",  # Deequ for the Silver job
         "_jobs/python/",  # the pydeequ wheel
         *enrich_files,  # the enrich script, the business areas and price, the prompt
+        *ml_code,
     ]
     for p in props:
         assert p["Prune"] is False
@@ -1255,6 +1276,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "feature-build": "features",
         "feature-ingest": "features",
         "training-set": "features",
+        "train-reorder": "features",
     }
     for stage in STAGES:
         found = {}
@@ -1263,7 +1285,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
         beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context",
                      "metadata-enrich", "metadata-publish", "metadata-embed", "feature-build",
-                     "feature-ingest", "training-set"}
+                     "feature-ingest", "training-set", "train-reorder"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1433,7 +1455,8 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
         want = "STANDARD" if "-perf-" in name else "FLEX"
         assert props["ExecutionClass"] == want, name
     nightly = {n for n in jobs if "-perf-" not in n
-               and not n.endswith(("-metadata-enrich", "-metadata-publish", "-metadata-embed"))}
+               and not n.endswith(("-metadata-enrich", "-metadata-publish", "-metadata-embed",
+                                       "-train-reorder"))}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
         n for n in jobs if n.endswith(("-maintenance", "-metadata-context", "-feature-build",
                                       "-feature-ingest", "-training-set"))}
@@ -1806,3 +1829,91 @@ def test_the_training_set_job_reads_the_stores_and_writes_only_the_features_pref
                 "edp-beta-training-set")[1]
     assert job["Properties"]["ExecutionClass"] == "FLEX"
     assert job["Properties"]["Command"]["ScriptLocation"].endswith("/training_set.py")
+
+
+# ---------- Day 11 Task 6: the reorder model ----------
+def test_the_pipeline_has_one_training_step_with_the_agreed_limits(templates):
+    pipes = resources(templates, "edp-beta-lakehouse", "AWS::SageMaker::Pipeline").values()
+    (pipe,) = [p["Properties"] for p in pipes]
+    assert pipe["PipelineName"] == "edp-beta-reorder-pipeline"
+    assert pipe["RoleArn"] == "arn:aws:iam::496744632397:role/edp-beta-train-reorder-role"
+    assert as_dict(pipe["Tags"])["workload"] == "features"
+    body = json.loads(pipe["PipelineDefinition"]["PipelineDefinitionBody"])
+    (step,) = body["Steps"]  # ONE step, a training step
+    assert step["Type"] == "Training" and [p["Name"] for p in body["Parameters"]] == [
+        "TrainingSetRunId"]
+    args = step["Arguments"]
+    assert args["AlgorithmSpecification"]["TrainingImage"] == (
+        "683313688378.dkr.ecr.us-east-1.amazonaws.com/sagemaker-scikit-learn:1.2-1-cpu-py3")
+    assert args["ResourceConfig"]["InstanceType"] == "ml.m5.large"
+    assert args["ResourceConfig"]["InstanceCount"] == 1
+    assert args["StoppingCondition"] == {"MaxRuntimeInSeconds": 900}
+    gold = "s3://edp-beta-gold-496744632397/ml/reorder/"
+    assert args["OutputDataConfig"] == {"S3OutputPath": f"{gold}models/"}
+    values = args["InputDataConfig"][0]["DataSource"]["S3DataSource"]["S3Uri"]["Std:Join"]["Values"]
+    assert values[0] == f"{gold}data/"  # + the run id + "/"
+    assert args["HyperParameters"]["sagemaker_submit_directory"] == (
+        f'"{gold}code/sourcedir.tar.gz"')
+    text = json.dumps(body)
+    assert "Endpoint" not in text and "RegisterModel" not in text and "Model" not in set(
+        s["Type"] for s in body["Steps"])  # no endpoint, no model registry
+
+
+def test_the_training_roles_read_data_and_code_and_write_only_models(templates):
+    gold = "arn:aws:s3:::edp-beta-gold-496744632397"
+    for role_name in ("edp-beta-train-reorder-role", "edp-beta-train-reorder-glue-role"):
+        statements_ = policy_statements(templates, role_name)
+        for st in statements_:
+            actions = as_list(st["Action"])
+            if any(a.startswith("s3:Put") for a in actions):
+                assert as_list(st["Resource"]) == [f"{gold}/ml/reorder/models/*"], role_name
+            if "s3:GetObject" in actions:
+                assert sorted(as_list(st["Resource"])) == [
+                    f"{gold}/ml/reorder/code/*", f"{gold}/ml/reorder/data/*"], role_name
+            assert not any(a.startswith(("glue:", "athena:", "s3:Delete")) for a in actions)
+    sage = policy_statements(templates, "edp-beta-train-reorder-role")
+    for st in sage:
+        actions = as_list(st["Action"])
+        if any(a.startswith("sagemaker:") for a in actions):
+            assert as_list(st["Resource"]) == [
+                "arn:aws:sagemaker:us-east-1:496744632397:training-job/pipelines-*"]
+            assert not any("Endpoint" in a or "Model" in a for a in actions)
+        if "iam:PassRole" in actions:  # only itself, only to SageMaker
+            assert as_list(st["Resource"]) == [
+                "arn:aws:iam::496744632397:role/edp-beta-train-reorder-role"]
+            assert st["Condition"] == {"StringEquals": {
+                "iam:PassedToService": "sagemaker.amazonaws.com"}}
+    role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName",
+                 "edp-beta-train-reorder-role")[1]
+    assert role["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]["Principal"] == {
+        "Service": "sagemaker.amazonaws.com"}
+
+
+def test_the_fallback_glue_job_is_a_python_shell_with_its_own_role(templates):
+    job = named(templates, "edp-beta-lakehouse", "AWS::Glue::Job", "Name",
+                "edp-beta-train-reorder")[1]["Properties"]
+    assert job["Command"]["Name"] == "pythonshell"
+    assert job["Command"]["ScriptLocation"] == (
+        "s3://edp-beta-gold-496744632397/ml/reorder/code/train_reorder.py")
+    assert as_dict(job["Tags"])["workload"] == "features"
+    assert job["Timeout"] == 20 and job["ExecutionProperty"] == {"MaxConcurrentRuns": 1}
+
+
+def test_only_beta_has_the_reorder_model(templates):
+    for stage in (GAMMA, PROD):
+        text = json.dumps(templates[f"edp-{stage.name}-lakehouse"])
+        assert "reorder" not in text and "SageMaker::Pipeline" not in text
+
+
+def test_the_code_archive_is_the_same_every_time_and_holds_the_script():
+    import tarfile
+
+    from stacks.lakehouse import ml_code_dir
+
+    first, second = ml_code_dir(), ml_code_dir()
+    one = (Path(first) / "sourcedir.tar.gz").read_bytes()
+    assert one == (Path(second) / "sourcedir.tar.gz").read_bytes()  # no dates: not redeployed
+    with tarfile.open(Path(first) / "sourcedir.tar.gz") as tar:
+        assert sorted(tar.getnames()) == ["requirements.txt", "train_reorder.py"]
+    assert (Path(first) / "train_reorder.py").read_bytes() == (
+        REPO_ROOT / "ml" / "train_reorder.py").read_bytes()

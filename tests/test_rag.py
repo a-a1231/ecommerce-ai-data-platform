@@ -346,7 +346,7 @@ def test_the_app_extra_names_the_three_libraries_and_ci_installs_it():
     extras = project["optional-dependencies"]
     names = sorted(dep.split(">")[0] for dep in extras["app"])
     assert names == ["langchain-aws", "langchain-core", "streamlit"]
-    assert '.[dev,app]' in (ROOT / ".github/workflows/ci.yml").read_text()
+    assert '.[dev,app,ml]' in (ROOT / ".github/workflows/ci.yml").read_text()
 
 
 def test_the_app_writes_nothing_and_has_no_endpoint_or_secret_in_it():
