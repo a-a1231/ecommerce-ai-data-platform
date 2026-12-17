@@ -166,7 +166,7 @@ def test_names_carry_the_stage(templates, stage):
     enrich_job = {f"edp-{n}-metadata-enrich"} if stage.metadata else set()
     publish_job = {f"edp-{n}-metadata-publish"} if stage.metadata else set()
     embed_job = {f"edp-{n}-metadata-embed"} if stage.metadata else set()
-    features_job = ({f"edp-{n}-feature-build", f"edp-{n}-feature-ingest"}
+    features_job = ({f"edp-{n}-feature-build", f"edp-{n}-feature-ingest", f"edp-{n}-training-set"}
                     if stage.features else set())
     assert jobs == ({f"edp-{n}-bronze-load", f"edp-{n}-silver-load"} | perf_jobs | maintenance_job
                     | metadata_job | enrich_job | publish_job | embed_job | features_job)
@@ -188,7 +188,8 @@ def test_names_carry_the_stage(templates, stage):
          f"edp-{n}-metadata-publish-role", f"edp-{n}-metadata-embed-role"}
         if stage.metadata else set()) | (
         {f"edp-{n}-features-role", f"edp-{n}-feature-ingest-role",
-         f"edp-{n}-featurestore-offline-role"} if stage.features else set())
+         f"edp-{n}-featurestore-offline-role", f"edp-{n}-training-set-role"}
+        if stage.features else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -287,7 +288,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
     }
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
     # enrich, publish, embed)
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + 3 * stage.features
+    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + 4 * stage.features
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -1253,6 +1254,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
         "metadata-embed": "metadata",
         "feature-build": "features",
         "feature-ingest": "features",
+        "training-set": "features",
     }
     for stage in STAGES:
         found = {}
@@ -1261,7 +1263,7 @@ def test_workload_tag_on_every_glue_job_and_state_machine(templates):
             found[name] = as_dict(res["Properties"]["Tags"]).get("workload")
         beta_only = {"perf-build", "perf-join", "maintenance", "metadata-context",
                      "metadata-enrich", "metadata-publish", "metadata-embed", "feature-build",
-                     "feature-ingest"}
+                     "feature-ingest", "training-set"}
         assert found == {k: v for k, v in expected.items() if stage.perf or k not in beta_only}
         orch = f"edp-{stage.name}-orchestration"
         for res in resources(templates, orch, "AWS::StepFunctions::StateMachine").values():
@@ -1434,7 +1436,7 @@ def test_every_glue_job_states_its_size_and_execution_class(templates, stage):
                and not n.endswith(("-metadata-enrich", "-metadata-publish", "-metadata-embed"))}
     assert nightly == {f"edp-{stage.name}-bronze-load", f"edp-{stage.name}-silver-load"} | {
         n for n in jobs if n.endswith(("-maintenance", "-metadata-context", "-feature-build",
-                                      "-feature-ingest"))}
+                                      "-feature-ingest", "-training-set"))}
 
 
 @pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
@@ -1777,3 +1779,30 @@ def test_the_ingest_role_can_only_put_delete_and_get_records_of_the_two_groups(t
     assert all("edp_beta_features" in r or r.endswith(":catalog") for r in glue_resources)
     assert not any(a.startswith(("glue:Create", "glue:Update", "glue:Delete"))
                    for st in statements for a in as_list(st["Action"]))
+
+
+def test_the_training_set_job_reads_the_stores_and_writes_only_the_features_prefix(templates):
+    statements = policy_statements(templates, "edp-beta-training-set-role")
+    gold = "arn:aws:s3:::edp-beta-gold-496744632397"
+    for st in statements:
+        actions = as_list(st["Action"])
+        if any(a in ("s3:PutObject", "s3:DeleteObject") for a in actions):
+            for resource in as_list(st["Resource"]):  # features/ in Gold, or its own Spark UI logs
+                assert (resource == f"{gold}/features/*"
+                        or "/_spark-logs/edp-beta-training-set/" in resource)
+        if any(a.startswith("glue:Create") or a.startswith("glue:Update") for a in actions):
+            assert set(as_list(st["Resource"])) == {
+                "arn:aws:glue:us-east-1:496744632397:catalog",
+                "arn:aws:glue:us-east-1:496744632397:database/edp_beta_features",
+                "arn:aws:glue:us-east-1:496744632397:table/edp_beta_features/*"}
+        assert not any(a.startswith(("glue:Delete", "sagemaker:")) for a in actions)
+    read = {r for st in statements if "glue:GetTable" in as_list(st["Action"])
+            for r in as_list(st["Resource"])}
+    for db in ("edp_beta_features", "edp_beta_featurestore", "edp_beta_gold",
+               "edp_beta_gold_blue", "edp_beta_gold_green"):
+        assert f"arn:aws:glue:us-east-1:496744632397:database/{db}" in read
+    assert not any("silver" in r and r.endswith("_silver") for r in read)  # no Silver tables
+    job = named(templates, "edp-beta-lakehouse", "AWS::Glue::Job", "Name",
+                "edp-beta-training-set")[1]
+    assert job["Properties"]["ExecutionClass"] == "FLEX"
+    assert job["Properties"]["Command"]["ScriptLocation"].endswith("/training_set.py")

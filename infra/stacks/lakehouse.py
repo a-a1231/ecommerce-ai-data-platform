@@ -419,6 +419,7 @@ class LakehouseStack(Stack):
         if stage.features:
             self._features(stage)
             self._feature_store(stage, silver)
+            self._training_set(stage)
         if stage.metadata:
             self._metadata(stage, silver)
             self._enrich(stage, silver)
@@ -449,6 +450,7 @@ class LakehouseStack(Stack):
                         "!metadata_context.py",
                         "!feature_build.py",
                         "!feature_ingest.py",
+                        "!training_set.py",
                     ],
                 )
             ],
@@ -765,6 +767,109 @@ class LakehouseStack(Stack):
         tag_component(job, "features")
         tag_workload(job, "features")
         retain(database, offline_role, ingest_role, job, *feature_groups)
+
+    def _training_set(self, stage: Stage) -> None:
+        """The training set (beta only): glue/training_set.py, run BY HAND (not in Airflow). It
+        reads the feature tables, the Feature Store's offline tables and the Gold tables (data
+        too), and writes only the features prefix of the Gold bucket (its tables' files and the
+        run records in _runs/) and the tables of the features database."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        silver_arn = f"arn:aws:s3:::{stage.silver_bucket}"
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        feat_db = stage.features_database
+        read_dbs = [stage.featurestore_database, stage.gold_database,
+                    stage.gold_colour_database("blue"), stage.gold_colour_database("green")]
+        role = iam.Role(
+            self,
+            "TrainingSetRole",
+            role_name=stage.resource("training-set-role"),
+            assumed_by=iam.ServicePrincipal("glue.amazonaws.com"),
+            inline_policies={
+                stage.resource("training-set-glue"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # read Gold data (tables, features/, featurestore/)
+                            actions=["s3:GetObject"],
+                            resources=[f"{gold_arn}/*"],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:ListBucket", "s3:GetBucketLocation"],
+                            resources=[gold_arn],
+                        ),
+                        iam.PolicyStatement(  # the only writes: features/ (tables, _runs/)
+                            actions=["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+                            resources=[f"{gold_arn}/{FEATURES_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # its script and feature_build.py; its Spark UI logs
+                            actions=["s3:GetObject"],
+                            resources=[f"{silver_arn}/{SCRIPT_PREFIX}{name}"
+                                       for name in ("training_set.py", "feature_build.py")],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:PutObject", "s3:AbortMultipartUpload"],
+                            resources=[f"{silver_arn}/{SPARK_LOGS_PREFIX}{stage.training_job}/*"],
+                        ),
+                        iam.PolicyStatement(  # read the Feature Store and Gold tables (and views)
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions"],
+                            resources=[f"{glue_arn}:catalog"] + [
+                                arn for db in read_dbs
+                                for arn in (f"{glue_arn}:database/{db}", f"{glue_arn}:table/{db}/*")
+                            ],
+                        ),
+                        iam.PolicyStatement(  # the features tables: read, make, commit to them
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions", "glue:CreateTable", "glue:UpdateTable"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{feat_db}",
+                                f"{glue_arn}:table/{feat_db}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue job logs
+                            actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                     "logs:PutLogEvents"],
+                            resources=[
+                                f"arn:aws:logs:{stage.region}:{stage.account}"
+                                ":log-group:/aws-glue/jobs/*"
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "features")
+
+        scripts = f"s3://{stage.silver_bucket}/{SCRIPT_PREFIX}"
+        job = glue.CfnJob(
+            self,
+            "TrainingSet",
+            name=stage.training_job,
+            role=role.role_arn,
+            glue_version="5.0",
+            command=glue.CfnJob.JobCommandProperty(
+                name="glueetl", python_version="3", script_location=f"{scripts}training_set.py"
+            ),
+            worker_type=WORKER_TYPE,
+            number_of_workers=WORKER_COUNT,
+            execution_class=EXEC_FLEX,
+            timeout=60,
+            max_retries=0,
+            execution_property=glue.CfnJob.ExecutionPropertyProperty(max_concurrent_runs=1),
+            default_arguments={
+                "--datalake-formats": "iceberg",
+                "--stage": stage.name,
+                "--gold_bucket": stage.gold_bucket,
+                "--enable-continuous-cloudwatch-log": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": (
+                    f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.training_job}/"
+                ),
+                "--extra-py-files": f"{scripts}feature_build.py",  # its Spark session and helpers
+            },
+        )
+        tag_component(job, "features")
+        tag_workload(job, "features")
+        retain(role, job)
 
     def _perf(self, stage: Stage, silver) -> None:
         """Perf copy (beta only): two one-off jobs, run by hand, and the role they share. The

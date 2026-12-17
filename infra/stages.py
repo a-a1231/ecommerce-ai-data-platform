@@ -144,6 +144,10 @@ class Stage:
     def ingest_job(self) -> str:
         return self.resource("feature-ingest")
 
+    @property
+    def training_job(self) -> str:
+        return self.resource("training-set")
+
     def feature_group(self, entity: str) -> str:
         """edp-<stage>-customer-features, edp-<stage>-product-features (SageMaker Feature Store)"""
         return self.resource(f"{entity}-features")
