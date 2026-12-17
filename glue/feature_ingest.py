@@ -301,6 +301,13 @@ def run(args):
             log(f"watermark written: {moved}")
         else:
             log("nothing new")
+        # after a successful run (also "nothing new"): a description on every feature
+        import feature_docs
+
+        feature_docs.apply_feature_metadata(
+            boto3.client("sagemaker", region_name=REGION),
+            {entity: group_name(args.stage, entity) for entity in ENTITIES},
+            feature_docs.load(), log=log)
     except BaseException as err:  # the message first, then the clean stop, then raise
         log(f"FAILED: {type(err).__name__}: {err}")
         raise

@@ -464,6 +464,10 @@ def write(spark, catalog_db, table, df, location, start, end):
 
     df.writeTo(f"{catalog_db}.{table}").overwrite(F.expr(overwrite_condition(start, end)))
     log(f"{table}: overwrite committed")
+    # the commit dropped the Glue description and column comments: put them back (feature_docs.py)
+    import feature_docs
+
+    feature_docs.apply_after_write(catalog_db.removeprefix("glue."), table, log=log)
 
 
 def read_state(spark, catalog_db):

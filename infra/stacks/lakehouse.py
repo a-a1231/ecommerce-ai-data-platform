@@ -47,6 +47,7 @@ DEEQU_JARS = ("deequ-2.0.21-spark-3.5.jar", "dqdl-1.0.0.jar")
 PYDEEQU_WHEEL = "pydeequ-1.7.0-py3-none-any.whl"
 FEATURES_PREFIX = "features/"  # in the Gold bucket: the Iceberg files of the feature tables
 FEATURESTORE_PREFIX = "featurestore/"  # Gold bucket: the offline store (NOT features/)
+FEATURE_DOCS_KEY = "_jobs/config/features/features.json"  # in Silver: the text (--extra-files)
 INGEST_STATE_KEY = f"{FEATURESTORE_PREFIX}_state/ingest.json"  # the ingest watermark
 # (entity, record identifier, its type, the feature columns) of the two feature groups. The types
 # follow docs/features.md; every group also has event_time (ISO-8601 String) and feature_date.
@@ -486,6 +487,7 @@ class LakehouseStack(Stack):
                         "!metadata_context.py",
                         "!feature_build.py",
                         "!feature_ingest.py",
+                        "!feature_docs.py",
                         "!training_set.py",
                     ],
                 )
@@ -495,6 +497,17 @@ class LakehouseStack(Stack):
             prune=False,
             retain_on_delete=True,
         )
+        if stage.features:  # the text of the feature tables and groups
+            s3deploy.BucketDeployment(
+                self,
+                "FeatureDocs",
+                sources=[s3deploy.Source.asset(
+                    str(REPO_ROOT / "config" / "metadata"), exclude=["*", "!features.json"])],
+                destination_bucket=silver,
+                destination_key_prefix=FEATURE_DOCS_KEY.rsplit("/", 1)[0] + "/",
+                prune=False,
+                retain_on_delete=True,
+            )
         for id_, folder, prefix in (
             ("SilverDeequJars", "jars", JAR_PREFIX),
             ("SilverPythonWheels", "python", PYTHON_PREFIX),
@@ -619,6 +632,9 @@ class LakehouseStack(Stack):
                 "--additional-python-modules": (
                     f"s3://{stage.silver_bucket}/{PYTHON_PREFIX}{PYDEEQU_WHEEL}"
                 ),
+                # the text of the tables, put back after every write (feature_docs.py)
+                "--extra-py-files": f"{scripts}feature_docs.py",
+                "--extra-files": f"s3://{stage.silver_bucket}/{FEATURE_DOCS_KEY}",
             },
         )
         tag_component(job, "features")
@@ -737,8 +753,11 @@ class LakehouseStack(Stack):
                         ),
                         iam.PolicyStatement(  # its script, and its Spark UI logs
                             actions=["s3:GetObject"],
-                            resources=[f"{silver_arn}/{SCRIPT_PREFIX}{name}"
-                                       for name in ("feature_ingest.py", "feature_build.py")],
+                            resources=[
+                                *(f"{silver_arn}/{SCRIPT_PREFIX}{name}" for name in (
+                                    "feature_ingest.py", "feature_build.py", "feature_docs.py")),
+                                f"{silver_arn}/{FEATURE_DOCS_KEY}",  # the text of the descriptions
+                            ],
                         ),
                         iam.PolicyStatement(
                             actions=["s3:PutObject", "s3:AbortMultipartUpload"],
@@ -756,6 +775,11 @@ class LakehouseStack(Stack):
                         iam.PolicyStatement(  # the online store: these two groups, these calls
                             actions=["sagemaker:PutRecord", "sagemaker:DeleteRecord",
                                      "sagemaker:GetRecord"],
+                            resources=group_arns,
+                        ),
+                        iam.PolicyStatement(  # a description on every feature of these two groups
+                            actions=["sagemaker:UpdateFeatureMetadata",
+                                     "sagemaker:DescribeFeatureGroup"],
                             resources=group_arns,
                         ),
                         iam.PolicyStatement(  # Glue job logs
@@ -797,7 +821,9 @@ class LakehouseStack(Stack):
                 "--spark-event-logs-path": (
                     f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.ingest_job}/"
                 ),
-                "--extra-py-files": f"{scripts}feature_build.py",  # its Spark session and helpers
+                # its Spark session and helpers, and the text of the feature descriptions
+                "--extra-py-files": f"{scripts}feature_build.py,{scripts}feature_docs.py",
+                "--extra-files": f"s3://{stage.silver_bucket}/{FEATURE_DOCS_KEY}",
             },
         )
         tag_component(job, "features")
@@ -837,8 +863,11 @@ class LakehouseStack(Stack):
                         ),
                         iam.PolicyStatement(  # its script and feature_build.py; its Spark UI logs
                             actions=["s3:GetObject"],
-                            resources=[f"{silver_arn}/{SCRIPT_PREFIX}{name}"
-                                       for name in ("training_set.py", "feature_build.py")],
+                            resources=[
+                                *(f"{silver_arn}/{SCRIPT_PREFIX}{name}" for name in (
+                                    "training_set.py", "feature_build.py", "feature_docs.py")),
+                                f"{silver_arn}/{FEATURE_DOCS_KEY}",  # the text of the descriptions
+                            ],
                         ),
                         iam.PolicyStatement(
                             actions=["s3:PutObject", "s3:AbortMultipartUpload"],
@@ -900,7 +929,9 @@ class LakehouseStack(Stack):
                 "--spark-event-logs-path": (
                     f"s3://{stage.silver_bucket}/{SPARK_LOGS_PREFIX}{stage.training_job}/"
                 ),
-                "--extra-py-files": f"{scripts}feature_build.py",  # its Spark session and helpers
+                # its Spark session and helpers, and the text of the table descriptions
+                "--extra-py-files": f"{scripts}feature_build.py,{scripts}feature_docs.py",
+                "--extra-files": f"s3://{stage.silver_bucket}/{FEATURE_DOCS_KEY}",
             },
         )
         tag_component(job, "features")
