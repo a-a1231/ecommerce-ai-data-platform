@@ -2055,3 +2055,43 @@ def test_flink_local_role_tags_and_stages(templates):
     assert tags["component"] == "funnel" and tags["workload"] == "funnel"
     for stage in ("gamma", "prod"):
         assert "flink-local" not in json.dumps(templates[f"edp-{stage}-orchestration"])
+
+
+# ---------- alert delivery (Day 13) ----------
+@pytest.mark.parametrize("stage", STAGES)
+def test_alarms_may_publish_to_their_stage_topic_and_events_still_can(templates, stage):
+    policy = one(templates, f"edp-{stage.name}-orchestration", "AWS::SNS::TopicPolicy")
+    statements = policy["Properties"]["PolicyDocument"]["Statement"]
+    (cw,) = [s for s in statements if s["Principal"] == {"Service": "cloudwatch.amazonaws.com"}]
+    assert cw["Effect"] == "Allow" and cw["Action"] == "sns:Publish"
+    assert cw["Condition"]["StringEquals"] == {"aws:SourceAccount": ACCOUNT}
+    assert cw["Condition"]["ArnLike"] == {
+        "aws:SourceArn": f"arn:aws:cloudwatch:us-east-1:{ACCOUNT}:alarm:edp-{stage.name}-*"
+    }
+    assert "*" not in json.dumps(cw["Principal"])
+    events_ok = [s for s in statements if s["Principal"] == {"Service": "events.amazonaws.com"}]
+    assert bool(events_ok) == (stage.name == "beta")  # only beta has EventBridge rules to the topic
+
+
+def test_the_email_subscription_comes_only_from_the_environment(tmp_path, monkeypatch):
+    from aws_cdk.assertions import Template
+
+    from app import build_app
+
+    fake = "someone@example.invalid"
+    monkeypatch.setenv("EDP_ALERT_EMAIL", fake)
+    app = build_app(outdir=str(tmp_path))
+    subs = {}
+    for stack in app.node.children:
+        if hasattr(stack, "stack_name") and stack.stack_name.endswith("-orchestration"):
+            tpl = Template.from_stack(stack).to_json()
+            subs[stack.stack_name] = resources({stack.stack_name: tpl}, stack.stack_name,
+                                               "AWS::SNS::Subscription")
+    for name, found in subs.items():
+        assert len(found) == 1, name
+        (logical, res), = found.items()
+        assert res["Properties"]["Protocol"] == "email" and res["Properties"]["Endpoint"] == fake
+        if name == "edp-beta-orchestration":
+            assert logical.startswith("AlertsEmail") and "example" not in logical
+        else:  # gamma keeps its confirmed subscription: the same construct as before
+            assert logical.startswith("Alerts") and not logical.startswith("AlertsEmail")
