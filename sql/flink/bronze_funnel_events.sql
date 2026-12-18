@@ -1,4 +1,5 @@
--- Bronze funnel_events (Iceberg v2, append only). Flink SQL cannot express days(event_time), so
+-- Bronze funnel_events (Iceberg v2, append only; Athena creates v2 tables, it has no format-version
+-- property). Flink SQL cannot express days(event_time), so
 -- scripts/flink_up.sh creates the table once with this Athena DDL (IF NOT EXISTS); Flink only inserts.
 -- Same layout as the other Bronze tables: s3://edp-beta-bronze-496744632397/warehouse/<db>.db/<table>.
 -- Timestamps are Iceberg `timestamp` (UTC wall clock), like the other Bronze tables.
@@ -18,6 +19,5 @@ PARTITIONED BY (day(event_time))
 LOCATION 's3://edp-beta-bronze-496744632397/warehouse/edp_beta_bronze.db/funnel_events'
 TBLPROPERTIES (
   'table_type' = 'ICEBERG',
-  'format' = 'parquet',
-  'format-version' = '2'
+  'format' = 'parquet'
 )

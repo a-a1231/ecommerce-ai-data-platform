@@ -80,7 +80,9 @@ def test_the_glue_catalog_is_iceberg_on_s3_in_the_bronze_warehouse():
 
 def test_the_table_is_v2_parquet_partitioned_by_day_in_the_bronze_layout():
     assert "PARTITIONED BY (day(event_time))" in DDL
-    assert "'format-version' = '2'" in DDL and "'table_type' = 'ICEBERG'" in DDL
+    # Athena rejects a format-version property (it creates v2 tables); flink_up.sh's run checks it
+    assert "format-version" not in DDL.split("TBLPROPERTIES")[1]
+    assert "'table_type' = 'ICEBERG'" in DDL and "'format' = 'parquet'" in DDL
     assert "CREATE TABLE IF NOT EXISTS edp_beta_bronze.funnel_events" in DDL
     assert (
         "LOCATION 's3://edp-beta-bronze-496744632397/warehouse/edp_beta_bronze.db/funnel_events'"
@@ -159,3 +161,10 @@ def test_compose_still_renders_without_any_aws_variables():
         env=env,
     )
     assert out.returncode == 0, out.stderr
+
+
+def test_the_script_removes_athenas_deprecated_property_after_the_cluster_is_up():
+    prepare = (ROOT / "sql/flink/bronze_prepare.sql").read_text()
+    assert "RESET ('write.object-storage.path')" in prepare
+    assert "glue_catalog.edp_beta_bronze.funnel_events" in prepare
+    assert CODE.index("up -d --build") < CODE.index("bronze_prepare.sql")
