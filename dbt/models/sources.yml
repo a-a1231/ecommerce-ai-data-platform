@@ -89,6 +89,10 @@ sources:
         meta:
           owner: data-eng
         description: One row per rule per run, written by the Bronze Glue job.
+      - name: funnel_events
+        meta:
+          owner: data-eng
+        description: One row per delivered live-funnel event (Kafka and Flink, Iceberg, append only). A redelivered event appears more than once; the macro funnel_events_deduped keeps one.
   - name: gold
     meta:
       owner: data-eng

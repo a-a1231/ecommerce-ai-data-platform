@@ -6,6 +6,17 @@ name: cd
 on:
   push:
     branches: [main]
+    # A push whose changed files are ALL in these paths (or are *.md) does not deploy: nothing here is
+    # part of what CDK deploys or what the stage check tests. Any other file in the push deploys as before.
+    paths-ignore:
+      - 'docs/**'
+      - 'tests/**'
+      - 'sql/flink/**'
+      - 'scripts/**'
+      - 'generator/**'
+      - 'docker/kafka/**'
+      - 'docker/flink/**'
+      - '**.md'
   workflow_dispatch:
     inputs:
       ref:
