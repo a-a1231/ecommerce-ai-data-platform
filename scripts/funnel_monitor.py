@@ -22,6 +22,7 @@ import json
 import sys
 import time
 import urllib.request
+from collections import namedtuple
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -153,12 +154,15 @@ def fetch_flink(rest: str, snap: Snapshot, job_name: str = JOB_NAME, fetch=get_j
 
 def fetch_lag(bootstrap: str, group: str, topic: str = TOPIC, consumer=None) -> dict[int, int]:
     """{partition: end offset - committed offset}; an uncommitted partition counts from 0."""
+    try:
+        from kafka import KafkaConsumer, TopicPartition
+    except ImportError:  # kafka-python is an optional extra; a consumer passed in needs none
+        if consumer is None:
+            raise SystemExit("kafka-python is missing: pip install -e '.[kafka]'") from None
+        TopicPartition = namedtuple("TopicPartition", "topic partition")  # noqa: N806
     if consumer is None:
-        from kafka import KafkaConsumer
-
         consumer = KafkaConsumer(bootstrap_servers=bootstrap, group_id=group,
                                  enable_auto_commit=False, consumer_timeout_ms=3000)
-    from kafka import TopicPartition
 
     parts = [TopicPartition(topic, p) for p in sorted(consumer.partitions_for_topic(topic) or [])]
     ends = consumer.end_offsets(parts)
