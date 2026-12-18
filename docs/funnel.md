@@ -156,3 +156,30 @@ Run: the committed `funnel.sql` from the offsets of group `flink-funnel-bronze` 
 **Verdict: not cut over yet.** The stream matched the batch exactly on this slice (including the day boundary and a late duplicate), so the day grain, the New York day and the Bronze/batch dedupe agree. But the slice is small (199 events) and the test of lateness is empty: no event was held back, so nothing arrived after the watermark and the difference that the 0.5% limit is meant to absorb was never produced. Keep the nightly batch report as the reference (D4) until: (1) a run with very-late events actually sent (use `--very-late-pct 5` or more, check `--manifest` is not empty) shows the differences are the ones the cause analysis names; (2) the DST-hour problem above is solved or accepted; (3) the Lambda knows the `day_device` grain. The first run is a pass for the mechanics, not for the lateness tolerance.
 
 The job was stopped with a savepoint: `file:/flink-checkpoints/savepoints/savepoint-f648e3-4e1e88156612`. Do not restore it in a way that replays events: the group `flink-funnel-bronze` is at the end of this run's messages.
+
+## 12. Monitoring (Day 12 Task 8)
+
+`scripts/funnel_monitor.py [--once] [--interval 30] [--log FILE]` prints one line per poll (default every 30 s): the consumer lag per partition of group `flink-funnel-bronze` on `funnel_events`, and from the Flink REST API the job state, restart count, checkpoints (completed, failed, in progress) and the duration, size and age of the latest completed one. `--once` exits with 1 when there is a WARN.
+
+**What to watch**
+- **Consumer lag** = end offset minus committed offset. Flink commits offsets only on a checkpoint (every 30 s), so up to about 30 s of lag is normal; it must come back to 0 when the input stops.
+- **Checkpoints:** completed keeps rising, failed stays 0, the latest one is younger than 2 minutes. Sinks commit on a checkpoint (Bronze files, the exactly-once Kafka transaction), so a stalled checkpoint means a stalled sink, and `read_committed` readers (the forwarder, the reconcile script) see nothing new.
+- **Job state and restarts:** `RUNNING` and a restart count that does not move.
+
+**WARN rules:** lag grew on 3 polls in a row; a checkpoint failed since the last poll; no checkpoint completed for 2 minutes while the job runs (a new job gets 2 minutes before its first one is due); the job restarted (restart count up, or the state is not `RUNNING`); Kafka or the REST API cannot be read. A job submitted again from a savepoint is a new job id, so its counters start at 0 and are not compared with the old job's.
+
+In AWS (Amazon Managed Service for Apache Flink) the same numbers are sent to CloudWatch by the service (`numRestarts`, `lastCheckpointDuration`, `numberOfFailedCheckpoints`, `millisBehindLatest` for the lag, `uptime`), and the same rules would become CloudWatch alarms.
+
+### The mobile checkout-to-order alarm: known weaknesses
+
+The alarm `edp-beta-mobile-checkout-to-order` fires when the Minimum of the per-minute order/checkout ratio is under 0.40 for 2 of 2 minutes.
+- **Noise at low volume:** a minute with 1 checkout and 0 orders is a ratio of 0, a minute with 3 checkouts and 1 order is 0.33. Small minutes cross the threshold with nothing wrong.
+- **Ratio above 1:** an order can fall in a later minute than its checkout, so a window can show more orders than checkouts (the ratio is above 1). The Minimum statistic hides that, but the number is not a rate.
+- **A full outage never fires:** if Flink, the forwarder or the Lambda stops, no datapoint arrives, and missing data is `notBreaching`. The alarm stays OK exactly when the funnel is dead. (Use the lag/checkpoint WARNs above for that.)
+
+**A better design, not built:** 5-minute sums with CloudWatch metric math: publish the counts of checkout and order sessions as two metrics (not the ratio), and alarm on `SUM(order) / SUM(checkout)` over 5 minutes; add a minimum-volume guard (the alarm expression is only true when `SUM(checkout)` is at least, say, 10, so a quiet night cannot fire it); and a separate alarm for "no mobile checkouts at all for N minutes" with `treat missing data = breaching`, which is the outage case. Not built because it needs a Lambda change (two metrics instead of one) and an infra change, and the single alarm is enough for the test.
+
+### Two notes for later
+- **DST (Day 12 Task 7):** with the Flink session in New York, 1-minute windows in the repeated hour at the end of DST (2026-11-01, 01:00 to 02:00; 2027-11-07) merge two instants into one window. Day windows and Bronze values are not affected. See section 11.
+- **Lambda and `day_device` (Day 14 tidy-up):** the current Lambda writes a `day_device` row as `day_device#<device>|None|None` (it only knows the `device` grain and treats the others as `device|category|region`). It must learn the grain before anyone reads `day_device` from DynamoDB. See section 11.
+
