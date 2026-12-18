@@ -196,3 +196,93 @@ def test_cli_live_and_drop_flags(monkeypatch, capsys):
     )
     assert rc == 0
     assert all(json.loads(v)["event_time"].startswith("20") for _, _, v in producer.sent)
+
+
+# ---- very late events and late duplicates (Day 12 Task 7) ------------------------------------
+def big_events(cfg):
+    return list(ks.iter_events(cfg, 0, ks.parse_start("12:00"), 120))
+
+
+def test_defaults_change_nothing(cfg):
+    base = big_events(cfg)
+    assert list(ks.apply_very_late(base, 0, 180, 600)) == base
+    assert ks.pick_late_duplicates([(e, e.record) for e in base], 0) == []
+
+
+def test_very_late_events_keep_their_time_and_arrive_after_min_s(cfg):
+    base = big_events(cfg)
+    out = list(ks.apply_very_late(base, 10, 180, 600, seed=1))
+    assert len(out) == len(base)  # nothing lost, nothing added
+    assert [e.sim_s for e in out] == sorted(e.sim_s for e in out)  # still in arrival order
+    held = [e for e in out if e.very_late]
+    assert 0 < len(held) < len(base) * 0.3
+    for e in held:
+        assert 180 <= e.sim_s - e.event_s <= 600 + 1e-6
+        assert e.lag_s == pytest.approx(e.sim_s - e.event_s)
+    by_id = {e.record["event_id"]: e for e in base}
+    for e in held:  # the record (event_time) is untouched
+        assert e.record == by_id[e.record["event_id"]].record
+
+
+def test_very_late_is_reproducible_and_depends_on_the_seed(cfg):
+    base = big_events(cfg)
+    a = [e.record["event_id"] for e in ks.apply_very_late(base, 5, 180, 600, seed=7) if e.very_late]
+    b = [e.record["event_id"] for e in ks.apply_very_late(base, 5, 180, 600, seed=7) if e.very_late]
+    c = [e.record["event_id"] for e in ks.apply_very_late(base, 5, 180, 600, seed=8) if e.very_late]
+    assert a == b and a != c
+
+
+def test_a_held_event_past_the_end_still_comes_out_last():
+    ev = [ks.FunnelEvent(float(i), 0.5, {"event_id": f"e{i}"}, i - 0.5) for i in range(5)]
+    out = list(ks.apply_very_late(ev, 100, 1000, 1000))  # every event held 1000 s
+    assert [e.record["event_id"] for e in out] == [f"e{i}" for i in range(5)]
+    assert all(e.very_late and e.sim_s > 999 for e in out)
+
+
+def test_late_duplicates_wait_wall_clock_seconds_after_the_main_run(cfg):
+    base = big_events(cfg)
+    producer, naps = FakeProducer(), []
+    stats = ks.send(producer, base, seconds_per_minute=0, sleep=naps.append,
+                    late_dup_pct=2, late_dup_after_s=960, seed=3)
+    assert naps == [960]  # one wait, after everything else
+    n = len(stats.late_dup_ids)
+    assert 0 < n < len(base) * 0.1
+    assert len(producer.sent) == len(base) + n
+    assert stats.sent == len(base) + n and stats.duplicates >= n
+    tail = producer.sent[len(base):]
+    first = set(producer.sent[: len(base)])
+    for item in tail:  # same topic, key and bytes as the first copy
+        assert item in first
+    sent_ids = {json.loads(v)["event_id"] for _, _, v in tail}
+    assert sent_ids == set(stats.late_dup_ids)
+
+
+def test_no_late_duplicates_means_no_extra_wait(cfg):
+    naps = []
+    ks.send(FakeProducer(), big_events(cfg)[:50], seconds_per_minute=0, sleep=naps.append)
+    assert naps == []
+
+
+def test_cli_very_late_and_late_dup_flags_and_manifest(monkeypatch, capsys, tmp_path):
+    producer = FakeProducer()
+    monkeypatch.setattr(ks, "make_producer", lambda bootstrap: producer)
+    monkeypatch.setattr(ks.time, "sleep", lambda s: None)
+    manifest = tmp_path / "m.json"
+    code = main(["--kafka", "--days", "1", "--scale", "tiny", "--day", "0", "--start-time",
+                 "12:00", "--minutes", "60", "--seconds-per-minute", "0", "--very-late-pct", "5",
+                 "--very-late-min-s", "180", "--very-late-max-s", "600", "--late-dup-pct", "3",
+                 "--late-dup-after-s", "960", "--manifest", str(manifest)])
+    assert code == 0
+    data = json.loads(manifest.read_text())
+    assert data["very_late"] and data["late_dup"]
+    assert "very late" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [["--very-late-pct", "101"], ["--late-dup-pct", "-1"],
+                                   ["--very-late-min-s", "700", "--very-late-max-s", "600"],
+                                   ["--late-dup-after-s", "-5"]])
+def test_cli_refuses_bad_values(flags, capsys, monkeypatch):
+    monkeypatch.setattr(ks, "make_producer", lambda bootstrap: FakeProducer())
+    code = main(["--kafka", "--days", "1", "--scale", "tiny", "--day", "0", "--minutes", "5",
+                 "--seconds-per-minute", "0", *flags])
+    assert code == 2

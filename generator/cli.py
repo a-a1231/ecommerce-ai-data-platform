@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import date
+from pathlib import Path
 
 from generator.changes import ChangeSet
 from generator.config import DEFAULT_START, SCALES, BadSwitch, GeneratorConfig
@@ -64,6 +66,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         metavar="M",
         help="the drop starts M minutes into the stream (--kafka, default 0)",
     )
+    p.add_argument(
+        "--very-late-pct",
+        type=float,
+        default=0,
+        metavar="P",
+        help="P%% of the events arrive far after their event_time (--kafka, default 0)",
+    )
+    p.add_argument("--very-late-min-s", type=float, default=180, help="least delay, seconds")
+    p.add_argument("--very-late-max-s", type=float, default=600, help="most delay, seconds")
+    p.add_argument(
+        "--late-dup-pct",
+        type=float,
+        default=0,
+        metavar="P",
+        help="send a second copy of P%% of the events after the run ends (--kafka, default 0)",
+    )
+    p.add_argument(
+        "--late-dup-after-s",
+        type=float,
+        default=960,
+        help="wall-clock seconds after the run ends to send those copies (default 960)",
+    )
+    p.add_argument("--manifest", help="write the ids of the very late and late duplicate events")
     p.add_argument("--days", type=int, default=45)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--scale", choices=sorted(SCALES), default="small")
@@ -133,6 +158,15 @@ def main_kafka(args: argparse.Namespace, producer=None) -> int:
             args.drop_mobile_orders,
             args.drop_from,
         )
+        if not (0 <= args.very_late_pct <= 100 and 0 <= args.late_dup_pct <= 100):
+            raise ValueError("--very-late-pct and --late-dup-pct must be between 0 and 100")
+        if not 0 <= args.very_late_min_s <= args.very_late_max_s:
+            raise ValueError("need 0 <= --very-late-min-s <= --very-late-max-s")
+        if args.late_dup_after_s < 0:
+            raise ValueError("--late-dup-after-s must be 0 or more")
+        events = ks.apply_very_late(
+            events, args.very_late_pct, args.very_late_min_s, args.very_late_max_s, cfg.seed
+        )
         if args.live:
             args.seconds_per_minute = 60  # event_time is the wall clock, so no other speed fits
         producer = producer or ks.make_producer(args.bootstrap)
@@ -149,6 +183,9 @@ def main_kafka(args: argparse.Namespace, producer=None) -> int:
                 stats,
                 live=args.live,
                 progress=lambda s: print(f"  ... {s.sent} events", flush=True),
+                late_dup_pct=args.late_dup_pct,
+                late_dup_after_s=args.late_dup_after_s,
+                seed=cfg.seed,
             )
         except KeyboardInterrupt:
             producer.flush()
@@ -157,6 +194,11 @@ def main_kafka(args: argparse.Namespace, producer=None) -> int:
         print(e, file=sys.stderr)
         return 2
     print(stats.summary())
+    if args.manifest:
+        Path(args.manifest).write_text(
+            json.dumps({"very_late": stats.very_late_ids, "late_dup": stats.late_dup_ids}, indent=1)
+        )
+        print(f"manifest: {args.manifest}")
     print(f"in {time.perf_counter() - started:.1f}s")
     return 0
 

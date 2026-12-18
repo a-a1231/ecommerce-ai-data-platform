@@ -31,6 +31,18 @@ def ddl_columns() -> list[str]:
     return re.findall(r"^\s+(\w+)\s+\w+,?\s*$", body, flags=re.M)
 
 
+def top_level_items(text):
+    """Split a SELECT list at the commas outside parentheses."""
+    items, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += ch == "("
+        depth -= ch == ")"
+        if ch == "," and depth == 0:
+            items.append(text[start:i])
+            start = i + 1
+    return [*items, text[start:]]
+
+
 def test_the_statement_set_has_three_inserts_metrics_console_and_bronze():
     inserts = re.findall(r"INSERT INTO (\S+)", statement_set())
     assert inserts == [
@@ -50,14 +62,7 @@ def test_bronze_columns_are_the_contract_plus_three_metadata_columns():
     assert ddl_columns() == CONTRACT + METADATA
     bronze = statement_set().split("INSERT INTO glue_catalog")[1]
     select = bronze[bronze.index("SELECT") : bronze.index("FROM deduped")]
-    order = [
-        m
-        for m in re.findall(
-            r"event_id|event_type|session_id|event_time|device|category|"
-            r"region|_ingested_at|_kafka_partition|_kafka_offset",
-            select,
-        )
-    ]
+    order = [item.strip().split()[-1] for item in top_level_items(select[len("SELECT") :])]
     assert order == CONTRACT + METADATA  # same positions as the table (Flink inserts by position)
 
 
@@ -168,3 +173,39 @@ def test_the_script_removes_athenas_deprecated_property_after_the_cluster_is_up(
     assert "RESET ('write.object-storage.path')" in prepare
     assert "glue_catalog.edp_beta_bronze.funnel_events" in prepare
     assert CODE.index("up -d --build") < CODE.index("bronze_prepare.sql")
+
+
+def test_bronze_event_time_and_ingested_at_are_built_as_utc_wall_clock():
+    """The session zone is New York; a plain CAST(ts AS TIMESTAMP) would store New York time."""
+    bronze = statement_set().split("INSERT INTO glue_catalog")[1]
+    select = bronze[bronze.index("SELECT") : bronze.index("FROM deduped")]
+    assert "SET 'table.local-time-zone' = 'America/New_York';" in SQL
+    assert "CAST(event_time AS TIMESTAMP" not in select
+    assert "CONVERT_TZ" not in select  # wrong in the repeated hour of the end of DST
+    for column in ("event_time", "CURRENT_TIMESTAMP"):
+        assert f"TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), {column})" in select
+
+
+def test_the_day_device_grain_is_a_one_day_cumulate_window_with_its_own_key():
+    cumulate = (
+        "CUMULATE(TABLE deduped, DESCRIPTOR(event_time), INTERVAL '1' MINUTE, INTERVAL '1' DAY)"
+    )
+    key = "'day_device|' || DATE_FORMAT(window_start, 'yyyy-MM-dd') || '|' || device AS msg_key"
+    assert cumulate in SQL
+    assert key in SQL
+    assert "'day_device' AS grain" in SQL
+    metrics = SQL[SQL.index("CREATE VIEW metrics") : SQL.index("EXECUTE STATEMENT SET")]
+    assert "FROM by_day_device" in metrics
+
+
+def test_the_one_minute_keys_are_utc_text_as_before():
+    metrics = SQL[SQL.index("CREATE VIEW metrics") : SQL.index("EXECUTE STATEMENT SET")]
+    assert "CAST(window_start AS STRING)" not in metrics  # would be New York text now
+    assert metrics.count("'.000|'") == 2  # 'device|...' and 'device_category_region|...'
+
+
+def test_source_resumes_from_the_groups_offsets():
+    assert "'properties.group.id' = 'flink-funnel-bronze'" in SQL
+    assert "'scan.startup.mode' = 'group-offsets'" in SQL
+    assert "'properties.auto.offset.reset' = 'earliest'" in SQL
+    assert "earliest-offset" not in SQL
