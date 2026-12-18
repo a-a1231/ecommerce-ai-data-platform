@@ -123,3 +123,76 @@ def test_cli_kafka_mode(monkeypatch, capsys):
 
 def test_cli_refuses_two_modes(capsys):
     assert main(["--kafka", "--dry-run"]) == 2
+
+
+# ---------- live clock and the mobile-order drop ----------
+def test_live_clock_event_time_is_now_plus_the_offset(events):
+    from datetime import UTC, datetime, timedelta
+
+    t0 = datetime(2030, 1, 1, 8, 0, tzinfo=UTC)
+    producer = FakeProducer()
+    ks.send(producer, events, live=True, wall=lambda: t0)
+    for (_, _, value), e in zip(producer.sent, events, strict=True):
+        sent = json.loads(value)
+        assert sent["event_time"] == ks.iso_utc(t0 + timedelta(seconds=e.event_s))
+        assert sent["event_time"].startswith("2030-01-01")
+        assert tuple(sent) == ks.CONTRACT_FIELDS
+
+
+def test_live_clock_keeps_duplicates_and_late_events(cfg):
+    from datetime import UTC, datetime
+
+    evs = list(ks.iter_events(cfg, 0, 0, None))
+    producer = FakeProducer()
+    stats = ks.send(producer, evs, live=True, wall=lambda: datetime(2030, 1, 1, tzinfo=UTC))
+    assert stats.duplicates > 0 and stats.late > 0
+    by_id = {}
+    for _, _, value in producer.sent:
+        rec = json.loads(value)
+        by_id.setdefault(rec["event_id"], set()).add(rec["event_time"])
+    assert all(len(times) == 1 for times in by_id.values())  # a duplicate has its first copy's time
+
+
+def test_late_event_in_live_mode_is_older_than_its_send_time(cfg):
+    evs = list(ks.iter_events(cfg, 0, 0, None))
+    late = [e for e in evs if e.lag_s > ks.LATE_AFTER_S]
+    assert late and all(e.event_s < e.sim_s - ks.LATE_AFTER_S for e in late)
+
+
+def test_drop_mobile_orders_removes_only_those_in_the_window(cfg):
+    base = list(ks.iter_events(cfg, 0, 0, 24 * 60))
+    dropped = list(ks.iter_events(cfg, 0, 0, 24 * 60, drop_mobile_orders=600, drop_from=300))
+
+    def is_mobile_order(e):
+        return e.record["event_type"] == "order" and e.record["device"] == "mobile"
+
+    lo, hi = 300 * 60, 900 * 60
+    gone = [e for e in base if is_mobile_order(e) and lo <= e.sim_s < hi]
+    assert gone  # the test day has mobile orders in that window
+    kept_ids = {e.record["event_id"] for e in dropped}
+    assert not any(e.record["event_id"] in kept_ids for e in gone)
+    assert len(base) - len(dropped) == len(gone)
+    # everything else is untouched
+    assert [e.record for e in base if e not in gone] == [e.record for e in dropped]
+
+
+def test_cli_live_and_drop_flags(monkeypatch, capsys):
+    producer = FakeProducer()
+    monkeypatch.setattr(ks, "make_producer", lambda bootstrap: producer)
+    monkeypatch.setattr(ks.time, "sleep", lambda s: None)  # live mode would wait 60 s per minute
+    rc = main(
+        [
+            "--kafka",
+            "--live",
+            "--scale",
+            "tiny",
+            "--days",
+            "1",
+            "--minutes",
+            "1",
+            "--drop-mobile-orders",
+            "1",
+        ]
+    )
+    assert rc == 0
+    assert all(json.loads(v)["event_time"].startswith("20") for _, _, v in producer.sent)

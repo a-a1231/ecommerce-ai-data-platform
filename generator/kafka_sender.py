@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
 
 from generator.config import GeneratorConfig
@@ -39,6 +39,7 @@ class FunnelEvent:
     sim_s: float
     lag_s: float  # arrival_time - event_time
     record: dict[str, str]
+    event_s: float = 0.0  # event_time in simulated seconds since the start of the stream
 
 
 def iso_utc(ts: datetime) -> str:
@@ -64,11 +65,18 @@ def parse_start(text: str) -> int:
 
 
 def iter_events(
-    cfg: GeneratorConfig, day: int, start_s: int = 0, minutes: float | None = None
+    cfg: GeneratorConfig,
+    day: int,
+    start_s: int = 0,
+    minutes: float | None = None,
+    drop_mobile_orders: float = 0.0,
+    drop_from: float = 0.0,
 ) -> Iterator[FunnelEvent]:
     """Funnel events from `day` on, in arrival order, from `start_s` (seconds after midnight).
 
     `minutes` = how many simulated minutes to cover; None = until the last simulated day ends.
+    `drop_mobile_orders` = for that many minutes, starting `drop_from` minutes into the stream, no
+    mobile `order` event is sent (a duplicate of a dropped event goes too). For the alarm test.
     """
     if not 0 <= day < cfg.days:
         raise ValueError(f"day {day} is outside 0..{cfg.days - 1}")
@@ -88,7 +96,15 @@ def iter_events(
                 if end_s is not None and arr >= end_s:
                     return
                 lag = (row["arrival_time"] - row["event_time"]).total_seconds()
-                yield FunnelEvent(arr - start_s, lag, to_record(row))
+                sim_s = arr - start_s
+                if (
+                    drop_mobile_orders > 0
+                    and row["event_type"] == "order"
+                    and row["device"] == "mobile"
+                    and drop_from * 60 <= sim_s < (drop_from + drop_mobile_orders) * 60
+                ):
+                    continue
+                yield FunnelEvent(sim_s, lag, to_record(row), sim_s - lag)
 
 
 @dataclass
@@ -136,12 +152,22 @@ def send(
     topic: str = TOPIC,
     seconds_per_minute: float = 0.0,
     stats: SendStats | None = None,
-    clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
     progress: Callable[[SendStats], None] | None = None,
+    live: bool = False,
+    wall: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> SendStats:
-    """Send events; real time = simulated seconds * seconds_per_minute / 60 (0 = no waiting)."""
+    """Send events; real time = simulated seconds * seconds_per_minute / 60 (0 = no waiting).
+
+    live=True: event_time is the wall clock instead of the simulated day: the stream's start is
+    "now" and an event's time is that start plus its simulated offset, so a late event is really
+    late and a duplicate keeps the time of its first copy. Use it with seconds_per_minute=60.
+    """
     stats = stats or SendStats()
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    t0_wall = wall()
     t0 = clock()
     last_report = t0
     for ev in events:
@@ -149,7 +175,11 @@ def send(
             wait = t0 + ev.sim_s * seconds_per_minute / 60 - clock()
             if wait > 0:
                 sleep(wait)
-        key, value = encode(ev.record)
+        record = ev.record
+        if live:
+            event_time = t0_wall + timedelta(seconds=ev.event_s)
+            record = {**record, "event_time": iso_utc(event_time)}
+        key, value = encode(record)
         fut = producer.send(topic, key=key, value=value)
         fut.add_callback(lambda md: stats.per_partition.update([md.partition]))
         stats.record_event(ev)

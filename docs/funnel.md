@@ -88,3 +88,18 @@ docker compose -f docker/kafka/compose.yml exec jobmanager ./bin/sql-client.sh -
 - A conversion is a ratio of distinct sessions in the same window, so it can be above 1 or odd in small windows: a session's `order` may fall in a later minute than its `checkout`. Small windows (a handful of sessions) are noisy.
 - A window closes when the watermark passes its end, i.e. when events from 2 minutes later have arrived. When the generator stops, the last 2 minutes of windows stay open.
 - Check: `.venv/bin/python scripts/funnel_check.py` reads `funnel_events`, drops duplicate event ids, buckets by event_time minute and compares distinct sessions per stage per device with Flink's `device` rows for the 3 newest closed windows (the very newest is skipped). Exit code 1 on any difference.
+
+## 9. The live funnel on AWS (beta only)
+
+Flink (local) -> topic `funnel_metrics` -> `scripts/lambda_forwarder.py` (local) -> Lambda `edp-beta-funnel-writer` -> DynamoDB `edp-beta-funnel-live` and one CloudWatch metric -> alarm `edp-beta-mobile-checkout-to-order` -> the alerts SNS topic. CDK: `infra/stacks/funnel.py` (called from the orchestration stack, `Stage.funnel`). All resources are tagged `workload=funnel`.
+
+- **Table:** key `pk` = `<grain>#<group>` (group = device, or `device|category|region`), `sk` = window start (ISO-8601). Provisioned 5/5. TTL attribute `expires_at` = window start + 7 days. Each message is an upsert, so a repeat changes nothing. A NULL conversion is stored as NULL.
+- **Metric:** namespace `EDP/Funnel`, `MobileCheckoutToOrder`, no dimensions, only for grain `device` and group `mobile`, value = order / checkout, timestamp = window start. NULL gives no datapoint. A window older than 14 days (CloudWatch's limit) gets no datapoint, but its table row is still written.
+- **Alarm:** Minimum under 0.40 for 2 of 2 one-minute periods; missing data does not breach.
+- **Forwarder:** group `lambda-forwarder`, batches of up to 100 messages or 5 s, synchronous Invoke, offsets committed only after success, throttling retried with backoff, anything else stops the script. Starts at the end of the topic unless `--from-beginning`. Uses the local AWS session (`aws login` when it has expired).
+- **Generator for this:** `--live` sends with event_time = the wall clock at real speed (60 s per simulated minute); `--drop-mobile-orders N [--drop-from M]` sends no mobile order events for N minutes (the alarm test).
+
+```bash
+.venv/bin/python scripts/lambda_forwarder.py &        # needs Kafka and Flink running
+.venv/bin/python -m generator --kafka --live --day 0 --start-time 19:00 --minutes 6
+```

@@ -56,6 +56,9 @@ class Stage:
     # has no stage dimension in a way that matters (job names carry the stage) and the free tier
     # allows 10 custom metrics and 10 alarms in the account.
     job_alarms: bool = False
+    # The live funnel (infra/stacks/funnel.py): a DynamoDB table, a writer Lambda and the mobile
+    # checkout-to-order alarm. Beta only.
+    funnel: bool = False
 
     @property
     def dq_metrics(self) -> str:
@@ -194,6 +197,7 @@ BETA = Stage(
     features=True,
     search=True,
     job_alarms=True,
+    funnel=True,
     alarms=True,
     silver_nightly=True,
     dms_tasks=(
