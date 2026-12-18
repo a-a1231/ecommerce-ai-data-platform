@@ -1,0 +1,161 @@
+"""The Bronze sink of the Flink funnel job: sql/flink/funnel.sql, the Athena DDL, the Dockerfile,
+compose and scripts/flink_up.sh. Text checks only: no Flink, no Docker, no AWS."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SQL = (ROOT / "sql/flink/funnel.sql").read_text()
+DDL = (ROOT / "sql/flink/bronze_funnel_events.sql").read_text()
+DOCKERFILE = (ROOT / "docker/flink/Dockerfile").read_text()
+COMPOSE = (ROOT / "docker/kafka/compose.yml").read_text()
+SCRIPT = (ROOT / "scripts/flink_up.sh").read_text()
+CODE = "\n".join(ln for ln in SCRIPT.splitlines() if not ln.lstrip().startswith("#"))
+
+CONTRACT = ["event_id", "event_type", "session_id", "event_time", "device", "category", "region"]
+METADATA = ["_ingested_at", "_kafka_partition", "_kafka_offset"]
+
+
+def statement_set() -> str:
+    return SQL[SQL.index("EXECUTE STATEMENT SET") :]
+
+
+def ddl_columns() -> list[str]:
+    body = DDL[DDL.index("(", DDL.index("CREATE TABLE")) : DDL.index("PARTITIONED BY")]
+    return re.findall(r"^\s+(\w+)\s+\w+,?\s*$", body, flags=re.M)
+
+
+def test_the_statement_set_has_three_inserts_metrics_console_and_bronze():
+    inserts = re.findall(r"INSERT INTO (\S+)", statement_set())
+    assert inserts == [
+        "funnel_metrics",
+        "funnel_console",
+        "glue_catalog.edp_beta_bronze.funnel_events",
+    ]
+
+
+def test_bronze_gets_the_deduped_view():
+    bronze = statement_set().split("INSERT INTO glue_catalog")[1]
+    assert re.search(r"FROM deduped\s*;", bronze)
+    assert "ROW_NUMBER() OVER (PARTITION BY event_id" in SQL
+
+
+def test_bronze_columns_are_the_contract_plus_three_metadata_columns():
+    assert ddl_columns() == CONTRACT + METADATA
+    bronze = statement_set().split("INSERT INTO glue_catalog")[1]
+    select = bronze[bronze.index("SELECT") : bronze.index("FROM deduped")]
+    order = [
+        m
+        for m in re.findall(
+            r"event_id|event_type|session_id|event_time|device|category|"
+            r"region|_ingested_at|_kafka_partition|_kafka_offset",
+            select,
+        )
+    ]
+    assert order == CONTRACT + METADATA  # same positions as the table (Flink inserts by position)
+
+
+def test_source_reads_partition_and_offset_as_virtual_metadata():
+    assert "_kafka_partition INT    METADATA FROM 'partition' VIRTUAL" in SQL
+    assert "_kafka_offset    BIGINT METADATA FROM 'offset'    VIRTUAL" in SQL
+
+
+def test_the_glue_catalog_is_iceberg_on_s3_in_the_bronze_warehouse():
+    catalog = SQL[SQL.index("CREATE CATALOG glue_catalog") : SQL.index("-- Sink: one row")]
+    for needle in (
+        "'type' = 'iceberg'",
+        "org.apache.iceberg.aws.glue.GlueCatalog",
+        "org.apache.iceberg.aws.s3.S3FileIO",
+        "'warehouse' = 's3://edp-beta-bronze-496744632397/warehouse'",
+        "'client.region' = 'us-east-1'",
+    ):
+        assert needle in catalog
+
+
+def test_the_table_is_v2_parquet_partitioned_by_day_in_the_bronze_layout():
+    assert "PARTITIONED BY (day(event_time))" in DDL
+    assert "'format-version' = '2'" in DDL and "'table_type' = 'ICEBERG'" in DDL
+    assert "CREATE TABLE IF NOT EXISTS edp_beta_bronze.funnel_events" in DDL
+    assert (
+        "LOCATION 's3://edp-beta-bronze-496744632397/warehouse/edp_beta_bronze.db/funnel_events'"
+    ) in DDL
+    assert "event_time      timestamp" in DDL
+
+
+def test_checkpoint_stays_30_seconds():
+    assert "execution.checkpointing.interval: 30s" in COMPOSE
+    assert "checkpointing.mode: EXACTLY_ONCE" in COMPOSE
+
+
+def test_every_jar_in_the_dockerfile_is_pinned_with_a_sha256():
+    adds = re.findall(
+        r"ADD (--checksum=sha256:([0-9a-f]{64}))[^\n]*\\\n(?:\s+--chown[^\n]*\\\n)?\s+(\S+)",
+        DOCKERFILE,
+    )
+    urls = [u for _, _, u in adds]
+    assert len(adds) == 5  # Kafka connector, 2 Iceberg jars, 2 Hadoop client jars
+    assert all(u.startswith("https://repo1.maven.org/maven2/") for u in urls)
+    assert sum("iceberg-flink-runtime-1.20-1.12.0" in u for u in urls) == 1
+    assert sum("iceberg-aws-bundle-1.12.0" in u for u in urls) == 1  # same Iceberg version
+    assert (
+        sum("hadoop-client-api" in u for u in urls)
+        == sum("hadoop-client-runtime" in u for u in urls)
+        == 1
+    )
+
+
+def test_compose_passes_credentials_only_as_substituted_variables_to_jm_and_tm():
+    for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        assert COMPOSE.count(f"{var}: ${{{var}:-}}") == 2  # jobmanager and taskmanager
+    kafka = COMPOSE[COMPOSE.index("  kafka:") : COMPOSE.index("  jobmanager:")]
+    assert "AWS_" not in kafka  # Kafka gets none
+    assert not re.search(r"AWS_(ACCESS|SECRET|SESSION)\w*: [A-Za-z0-9/+=]{16,}", COMPOSE)
+
+
+def test_the_script_checks_the_session_before_it_reads_any_credentials():
+    assert CODE.index("aws sts get-caller-identity") < CODE.index("export-credentials")
+    assert "Run: aws login" in SCRIPT
+
+
+def test_the_script_never_prints_or_writes_the_keys():
+    code = "\n".join(line for line in SCRIPT.splitlines() if not line.lstrip().startswith("#"))
+    for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        assert var not in code  # not even named: the eval exports them, nothing handles them
+    assert 'echo "$creds' not in code and "> " not in code.replace("2>&1", "").replace(
+        ">/dev/null", ""
+    ).replace(">&2", "")
+    assert "AWS_CREDENTIAL_EXPIRATION" in code  # the expiry time is printed
+
+
+def test_the_script_creates_the_table_with_athena_if_not_exists_before_the_cluster():
+    assert SCRIPT.index("athena start-query-execution") < SCRIPT.index("up -d --build")
+    assert "grep -v '^[[:space:]]*--'" in SCRIPT  # comment lines are dropped from the DDL
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_the_script_is_valid_bash_and_refuses_unknown_arguments():
+    assert subprocess.run(["bash", "-n", str(ROOT / "scripts/flink_up.sh")]).returncode == 0
+    out = subprocess.run(
+        ["bash", str(ROOT / "scripts/flink_up.sh"), "--nope"], capture_output=True, text=True
+    )
+    assert out.returncode == 2 and "unknown argument" in out.stderr
+
+
+@pytest.mark.skipif(not shutil.which("docker"), reason="needs docker")
+def test_compose_still_renders_without_any_aws_variables():
+    import os
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+    out = subprocess.run(
+        ["docker", "compose", "-f", str(ROOT / "docker/kafka/compose.yml"), "config", "-q"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert out.returncode == 0, out.stderr

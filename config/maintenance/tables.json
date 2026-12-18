@@ -11,6 +11,13 @@
       "daily": true
     },
     {
+      "table": "edp_{stage}_bronze.funnel_events",
+      "date_column": "event_time",
+      "sort_order": "days(event_time) ASC NULLS LAST, event_id ASC NULLS LAST",
+      "daily": true,
+      "stages": ["beta"]
+    },
+    {
       "table": "edp_{stage}_perf.orders",
       "date_column": "order_ts",
       "sort_order": "days(order_ts) ASC NULLS LAST, customer_id ASC NULLS LAST",

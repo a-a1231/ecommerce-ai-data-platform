@@ -1,6 +1,10 @@
 -- Real-time funnel (docs/funnel.md, "The Flink job"). Run with the SQL client, from a file:
 --   docker compose -f docker/kafka/compose.yml exec jobmanager ./bin/sql-client.sh -f /sql/funnel.sql
--- Reads Kafka funnel_events, writes Kafka funnel_metrics and the TaskManager console (print).
+-- Reads Kafka funnel_events, writes Kafka funnel_metrics, the TaskManager console (print) and the
+-- Iceberg table edp_beta_bronze.funnel_events (Bronze). One job, three sinks.
+-- Beta only: the Bronze names below are beta's. The Bronze table is created by scripts/flink_up.sh
+-- (sql/flink/bronze_funnel_events.sql, Athena DDL: Flink SQL cannot express days(event_time)), and
+-- needs the AWS session that flink_up.sh passes to the cluster.
 
 SET 'pipeline.name' = 'edp-funnel';
 SET 'parallelism.default' = '1';
@@ -21,6 +25,9 @@ CREATE TABLE funnel_events (
   device     STRING,
   category   STRING,
   region     STRING,
+  -- where the message came from (Bronze keeps them: replay and lineage)
+  _kafka_partition INT    METADATA FROM 'partition' VIRTUAL,
+  _kafka_offset    BIGINT METADATA FROM 'offset'    VIRTUAL,
   proc_time AS PROCTIME(),
   WATERMARK FOR event_time AS event_time - INTERVAL '2' MINUTE
 ) WITH (
@@ -32,6 +39,16 @@ CREATE TABLE funnel_events (
   'scan.startup.mode' = 'earliest-offset',
   'format' = 'json',
   'json.timestamp-format.standard' = 'ISO-8601'
+);
+
+-- Bronze: Iceberg on the Glue catalog, files on S3 (S3FileIO), in the Bronze bucket's warehouse like
+-- the other Bronze tables. Credentials come from the container environment (AWS_ACCESS_KEY_ID ...).
+CREATE CATALOG glue_catalog WITH (
+  'type' = 'iceberg',
+  'catalog-impl' = 'org.apache.iceberg.aws.glue.GlueCatalog',
+  'io-impl' = 'org.apache.iceberg.aws.s3.S3FileIO',
+  'warehouse' = 's3://edp-beta-bronze-496744632397/warehouse',
+  'client.region' = 'us-east-1'
 );
 
 -- Sink: one row per window and group. `grain` says which grouping the row is:
@@ -73,7 +90,8 @@ CREATE TABLE funnel_console WITH ('connector' = 'print', 'print-identifier' = 'f
 
 -- Dedupe: keep the first row per event_id (a duplicate has the same id and the same content).
 CREATE VIEW deduped AS
-SELECT event_id, event_type, session_id, event_time, device, category, region
+SELECT event_id, event_type, session_id, event_time, device, category, region,
+       _kafka_partition, _kafka_offset
 FROM (
   SELECT *, ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY proc_time ASC) AS rn
   FROM funnel_events
@@ -130,9 +148,16 @@ SELECT
        ELSE CAST(order_sessions AS DOUBLE) / checkout_sessions END AS order_rate
 FROM by_device_category_region;
 
--- One job, two sinks: the Kafka topic and the console (the TaskManager's stdout).
+-- One job, three sinks: the Kafka topic, the console (the TaskManager's stdout) and Bronze.
+-- Bronze gets every event once (the deduped view), append only; a file is committed with each
+-- checkpoint (30 s). event_time is stored as UTC wall clock (the session time zone is UTC).
 EXECUTE STATEMENT SET
 BEGIN
   INSERT INTO funnel_metrics SELECT * FROM metrics;
   INSERT INTO funnel_console SELECT * FROM metrics;
+  INSERT INTO glue_catalog.edp_beta_bronze.funnel_events
+  SELECT event_id, event_type, session_id, CAST(event_time AS TIMESTAMP(6)), device, category,
+         region, CAST(CURRENT_TIMESTAMP AS TIMESTAMP(6)) AS _ingested_at,
+         _kafka_partition, _kafka_offset
+  FROM deduped;
 END;

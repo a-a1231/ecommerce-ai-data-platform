@@ -1357,14 +1357,30 @@ def test_maintenance_job_runs_the_shipped_script_with_the_config_and_keeps_the_w
     assert job["DeletionPolicy"] == "Retain"
 
 
-def test_maintenance_role_reaches_only_silver_and_perf(templates):
+def test_maintenance_role_reaches_silver_perf_and_only_the_bronze_funnel_table(templates):
     role = named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName",
                  "edp-beta-maintenance-role")[1]
     text = json.dumps(role["Properties"]["Policies"])
     assert "edp_beta_silver" in text and "edp_beta_perf" in text
-    for other in ("bronze", "gold", "landing"):
+    for other in ("gold", "landing"):
         assert other not in text
     assert "glue:DeleteTable" not in text and "glue:CreateTable" not in text
+    # Bronze: the one Flink table and nothing else (no database-wide or bucket-wide reach)
+    assert "table/edp_beta_bronze/funnel_events" in text
+    assert "table/edp_beta_bronze/*" not in text
+    stmts = role["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    bronze_s3 = [st for st in stmts if "bronze" in json.dumps(st) and "s3:" in json.dumps(st)]
+    assert bronze_s3
+    for st in bronze_s3:
+        if st["Action"] == "s3:ListBucket":  # the bucket, but only the table's prefix
+            assert st["Condition"]["StringLike"]["s3:prefix"][0].endswith("funnel_events/*")
+        else:
+            assert "warehouse/edp_beta_bronze.db/funnel_events/*" in json.dumps(st["Resource"])
+
+
+@pytest.mark.parametrize("stage", ["gamma", "prod"])
+def test_gamma_and_prod_maintenance_are_not_touched_by_the_bronze_funnel_table(templates, stage):
+    assert "funnel_events" not in json.dumps(templates[f"edp-{stage}-lakehouse"])
 
 
 def test_the_state_machine_can_start_the_maintenance_job(templates):

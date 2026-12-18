@@ -22,11 +22,15 @@ def test_ci_dag_check_knows_the_dag():
     assert 'MAINTENANCE = "iceberg_maintenance"' in check and "check_maintenance(stage)" in check
 
 
-def test_every_table_in_the_config_has_a_sort_order_and_the_daily_ones_are_silver():
+def test_every_table_in_the_config_has_a_sort_order_and_the_daily_ones_are_known():
     cfg = json.loads((ROOT / "config/maintenance/tables.json").read_text())
     for entry in cfg["tables"]:
         assert entry["sort_order"] and entry["table"].startswith("edp_{stage}_")
         if entry.get("daily"):
-            assert entry["table"].startswith("edp_{stage}_silver.")  # the role reaches silver, perf
+            # the role reaches Silver, perf and the one Bronze table the local Flink job fills
+            assert entry["table"] in (
+                "edp_{stage}_silver.orders", "edp_{stage}_bronze.funnel_events")
         else:
             assert entry["stages"] == ["beta"]  # the perf copy is a beta experiment
+        if entry["table"].startswith("edp_{stage}_bronze."):
+            assert entry["stages"] == ["beta"]  # no Bronze funnel table in gamma or prod

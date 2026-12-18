@@ -47,6 +47,12 @@ services:
         execution.checkpointing.interval: 30s
         execution.checkpointing.mode: EXACTLY_ONCE
         execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+      # AWS session for the Iceberg sink (Glue + S3). Set by scripts/flink_up.sh from the CLI session
+      # and passed through the environment only; empty when not set, so the cluster still starts.
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_REGION: us-east-1
     volumes:
       - edp-flink-checkpoints:/flink-checkpoints
       - ../../sql/flink:/sql:ro
@@ -59,6 +65,12 @@ services:
     command: taskmanager
     environment:
       FLINK_PROPERTIES: *flink_props
+      # AWS session for the Iceberg sink (Glue + S3). Set by scripts/flink_up.sh from the CLI session
+      # and passed through the environment only; empty when not set, so the cluster still starts.
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_REGION: us-east-1
     volumes:
       - edp-flink-checkpoints:/flink-checkpoints
     depends_on:

@@ -39,6 +39,7 @@ SPARK_LOGS_PREFIX = "_spark-logs/"  # Spark UI event logs, one folder per job
 CONFIG_PREFIX = "_jobs/config/sources/"
 SILVER_CONFIG_PREFIX = "_jobs/config/silver/"
 MAINTENANCE_CONFIG_PREFIX = "_jobs/config/maintenance/"
+BRONZE_FUNNEL_TABLE = "funnel_events"  # written by Flink (sql/flink/funnel.sql), compacted here
 DQ_CONFIG_PREFIX = "_jobs/config/dq/"
 # Deequ for the Silver job: vendored files with their sha256 in vendor/SHA256SUMS.
 JAR_PREFIX = "_jobs/jars/"
@@ -1647,6 +1648,32 @@ class LakehouseStack(Stack):
         glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
         bucket = f"arn:aws:s3:::{stage.silver_bucket}"
         dbs = (stage.silver_database, stage.perf_database)
+        # Beta also compacts Bronze funnel_events (Flink appends a small file every 30 s). Only that
+        # one table: its files and its Glue entry, nothing else in the Bronze bucket or database.
+        funnel = []
+        if stage.funnel:
+            bronze = f"arn:aws:s3:::{stage.bronze_bucket}"
+            prefix = f"warehouse/{stage.bronze_database}.db/{BRONZE_FUNNEL_TABLE}"
+            funnel = [
+                iam.PolicyStatement(
+                    actions=["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                    resources=[f"{bronze}/{prefix}/*"],
+                ),
+                iam.PolicyStatement(
+                    actions=["s3:ListBucket"],
+                    resources=[bronze],
+                    conditions={"StringLike": {"s3:prefix": [f"{prefix}/*", prefix]}},
+                ),
+                iam.PolicyStatement(
+                    actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                             "glue:GetPartitions", "glue:UpdateTable"],
+                    resources=[
+                        f"{glue_arn}:catalog",
+                        f"{glue_arn}:database/{stage.bronze_database}",
+                        f"{glue_arn}:table/{stage.bronze_database}/{BRONZE_FUNNEL_TABLE}",
+                    ],
+                ),
+            ]
         role = iam.Role(
             self,
             "MaintenanceRole",
@@ -1677,6 +1704,7 @@ class LakehouseStack(Stack):
                                 ":log-group:/aws-glue/jobs/*"
                             ],
                         ),
+                        *funnel,
                     ]
                 )
             },
