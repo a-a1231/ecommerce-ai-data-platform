@@ -103,3 +103,13 @@ Flink (local) -> topic `funnel_metrics` -> `scripts/lambda_forwarder.py` (local)
 .venv/bin/python scripts/lambda_forwarder.py &        # needs Kafka and Flink running
 .venv/bin/python -m generator --kafka --live --day 0 --start-time 19:00 --minutes 6
 ```
+
+## 10. Bronze: the funnel events in the lakehouse (beta)
+
+The same Flink job (a third sink in `sql/flink/funnel.sql`) appends every deduped event to the Iceberg table `edp_beta_bronze.funnel_events`: the 7 contract columns, `_ingested_at`, `_kafka_partition`, `_kafka_offset`. Iceberg format v2, partitioned by day of `event_time`, in the Bronze bucket's warehouse like the other Bronze tables. A file is committed with each checkpoint (30 s).
+
+- **Table creation:** Flink SQL cannot write `days(event_time)`, so `scripts/flink_up.sh` creates the table once with Athena (`sql/flink/bronze_funnel_events.sql`, `IF NOT EXISTS`); Flink only inserts.
+- **Jars (Dockerfile):** `iceberg-flink-runtime-1.20` and `iceberg-aws-bundle` 1.12.0, plus `hadoop-client-api` and `hadoop-client-runtime` 3.4.1. Each is pinned with `ADD --checksum` sha256, checked against Maven Central.
+- **Credentials:** `scripts/flink_up.sh` checks `aws sts get-caller-identity` (if it fails: `aws login`), then passes the session from `aws configure export-credentials` to the JobManager and TaskManager as environment variables only (never a file, never printed; only the expiry time is). The session is temporary: when it expires the Iceberg sink cannot commit, so run the script again. Without the script, compose still starts.
+- **Compaction:** the table is in `config/maintenance/tables.json` (daily, beta only, sorted by `days(event_time)`, `event_id`). The maintenance role got access to this one table (its files and its Glue entry) and nothing else in Bronze. At one file per 30 s the table needs the daily compaction.
+- The Bronze names in `funnel.sql` are beta's (the job only runs locally against beta).

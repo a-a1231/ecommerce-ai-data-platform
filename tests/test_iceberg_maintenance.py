@@ -79,20 +79,35 @@ def beta():
 def test_config_names_the_stage_and_keeps_the_agreed_limits():
     cfg = beta()
     assert (cfg["recent_days"], cfg["target_file_mb"], cfg["keep_days"]) == (7, 128, 7)
-    assert [t["table"] for t in cfg["tables"]] == ["edp_beta_silver.orders", "edp_beta_perf.orders"]
-    # the perf copy exists in beta only
+    assert [t["table"] for t in cfg["tables"]] == [
+        "edp_beta_silver.orders", "edp_beta_bronze.funnel_events", "edp_beta_perf.orders"]
+    # the perf copy and the Bronze funnel table (written by the local Flink job) exist in beta only
     assert [t["table"] for t in im.parse_config(CONFIG_TEXT, "gamma")["tables"]] == [
         "edp_gamma_silver.orders"]
+    assert [t["table"] for t in im.parse_config(CONFIG_TEXT, "prod")["tables"]] == [
+        "edp_prod_silver.orders"]
     assert json.loads(CONFIG_TEXT)["keep_days"] == im.KEEP_DAYS  # docs/standards.md S6
 
 
 def test_the_daily_run_takes_only_the_tables_marked_daily_and_never_the_perf_copy():
     cfg = beta()
-    assert [t["table"] for t in im.select_tables(cfg)] == ["edp_beta_silver.orders"]
+    assert [t["table"] for t in im.select_tables(cfg)] == [
+        "edp_beta_silver.orders", "edp_beta_bronze.funnel_events"]
     assert [t["table"] for t in im.select_tables(cfg, ["edp_beta_perf.orders"])] == [
         "edp_beta_perf.orders"]
     with pytest.raises(ValueError, match="not in the maintenance config"):
         im.select_tables(cfg, ["edp_beta_gold.fact_orders"])
+
+
+def test_bronze_funnel_events_is_compacted_by_event_day_then_event_id():
+    entry = {t["table"]: t for t in beta()["tables"]}["edp_beta_bronze.funnel_events"]
+    assert entry["date_column"] == "event_time" and entry["daily"] is True
+    assert entry["sort_order"] == "days(event_time) ASC NULLS LAST, event_id ASC NULLS LAST"
+    sql = im.rewrite_sql("glue.edp_beta_bronze.funnel_events", entry, beta(), now=NOW)
+    assert "table => 'edp_beta_bronze.funnel_events'" in sql or "funnel_events" in sql
+    assert "event_time >= TIMESTAMP" in sql and "strategy => 'sort'" in sql
+    assert im.expire_sql("glue.edp_beta_bronze.funnel_events", "2026-12-06 00:00:00").startswith(
+        "CALL glue.system.expire_snapshots(")
 
 
 def test_recent_window_counts_today_as_one_day():
