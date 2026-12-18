@@ -183,3 +183,24 @@ The alarm `edp-beta-mobile-checkout-to-order` fires when the Minimum of the per-
 - **DST (Day 12 Task 7):** with the Flink session in New York, 1-minute windows in the repeated hour at the end of DST (2026-11-01, 01:00 to 02:00; 2027-11-07) merge two instants into one window. Day windows and Bronze values are not affected. See section 11.
 - **Lambda and `day_device` (Day 14 tidy-up):** the current Lambda writes a `day_device` row as `day_device#<device>|None|None` (it only knows the `device` grain and treats the others as `device|category|region`). It must learn the grain before anyone reads `day_device` from DynamoDB. See section 11.
 
+## 13. Second parallel run and the verdict (18 Dec 2026, beta; supersedes the verdict in section 11)
+
+**Run:** the committed `funnel.sql`, restored from the savepoint of the first run, then a live generator for 14 minutes (about 500 events, 5% very late by 180 to 600 s, no mobile orders from minute 3 for 5 minutes). During it: the job was stopped with a savepoint at minute 1.5 while the generator kept sending (lag rose to 80 in 90 s) and restarted from that savepoint (lag back to 11 on the next poll); the TaskManager container was killed at minute 10 (1 checkpoint failed, the job restarted from the last checkpoint, restarts 0 -> 1, lag back to 2 in 90 s). Numbers: [numbers/p5-parallel-run.md](numbers/p5-parallel-run.md).
+
+**No loss, no double counting:** the 512 Kafka messages of the run carry 501 unique event ids; Bronze has exactly those 501 rows, 0 duplicates, 0 missing, 0 extra; the 11 repeated messages are the ones Flink's dedupe dropped. This holds across the savepoint stop and the crash.
+
+**Stream against batch (New York 18 Dec, PARTIAL to 17:22, the last window the stream closed):** 5 of 8 stage/device rows identical; 3 differ: mobile add_cart 45 against 46 (-2.17%), web view 125 against 128 (-2.34%), web order 9 against 10 (-10%). All three are over the 0.5% limit.
+
+**Every difference named:** 17 very-late events were sent (all in Bronze); 12 of them belong before 22:22 UTC. The day window is a cumulative window and stays open until the watermark passes its end, so 7 of the 12 arrived in time and are counted. 5 arrived after the 22:22 row had already been written (the watermark, the newest event time minus 2 minutes, had passed it) and are not in it. Removing exactly those 5 events from the batch side gives the stream numbers on all 8 rows (the 5 events are the three differences: 1 + 3 + 1). The model (global running maximum of the event time minus 2 minutes, events in Bronze arrival order) was chosen after seeing the numbers, because the per-partition minimum did not fit; it explains these numbers but is not proof. The cause text in `funnel_reconcile.py` is looser (it counts all late events as the cause, and says "not explained" for events whose session already had the same stage).
+
+**Verdict by the rule (at most 0.5% per stage, every difference named): FAIL. No cut-over.** The differences are fully explained, but they are over the limit. Caveats: 1 event is 2% at this size (about 200 sessions per stage), the lateness was 5% (a heavy setting), and the test stopped the generator right after the last window, so the late events had no later windows to join. A closed day with real volume may land under the limit; it has not been shown.
+
+**Options and their cost**
+1. **Gold stays the daily number, streaming is the intraday number (recommended now).** No code change and no new delay. Cost: an intraday figure can be a little low (here 1 to 2% on small stages) until the nightly batch corrects it; the daily `funnel_reconcile.py` run keeps the size of that gap visible. The old report is not retired.
+2. **A longer watermark delay** (for example 10 minutes, to cover the 600 s tail used here). Cost: every window closes 10 minutes later, so the 1-minute rows, the DynamoDB numbers and the mobile alarm are 10 minutes late (the alarm today reacts after about 2 minutes), and Flink keeps more state. It still drops anything later than 10 minutes.
+3. **Late firing for the day grain** (re-emit the day row when a late event arrives). Not tried; Flink SQL only has it as an experimental setting, and every re-emit is another upsert to DynamoDB.
+
+Decision: option 1. Re-run the comparison on a closed day (after midnight New York) at normal lateness (about 0.5% very late) before asking again.
+
+**Alarm test (same run):** the alarm `edp-beta-mobile-checkout-to-order` went OK -> ALARM at 17:15:31 and back to OK at 17:23:31. **The SNS action failed:** CloudWatch Alarms "is not authorized to perform SNS:Publish" on `edp-beta-alerts` (the topic policy does not let `cloudwatch.amazonaws.com` publish), and the topic has no subscription at all, so no email can have been sent. To fix in CDK (a separate task): topic policy for the CloudWatch service principal with `aws:SourceAccount`, and an email subscription.
+
