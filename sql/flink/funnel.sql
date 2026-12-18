@@ -148,7 +148,7 @@ GROUP BY window_start, window_end, device;
 -- The three grains in one stream, with the three conversions (NULL when the denominator is 0).
 CREATE VIEW metrics AS
 SELECT
-  'device|' || DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), window_start), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss') || '.000|' || device AS msg_key,
+  'device|' || DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), CAST(window_start AS TIMESTAMP_LTZ(3))), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss') || '.000|' || device AS msg_key,
   'device' AS grain, window_start, window_end, device,
   CAST(NULL AS STRING) AS category, CAST(NULL AS STRING) AS region,
   view_sessions, add_cart_sessions, checkout_sessions, order_sessions,
@@ -161,7 +161,7 @@ SELECT
 FROM by_device
 UNION ALL
 SELECT
-  'device_category_region|' || DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), window_start), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss') || '.000|' || device
+  'device_category_region|' || DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), CAST(window_start AS TIMESTAMP_LTZ(3))), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss') || '.000|' || device
     || '|' || category || '|' || region AS msg_key,
   'device_category_region' AS grain, window_start, window_end, device, category, region,
   view_sessions, add_cart_sessions, checkout_sessions, order_sessions,
@@ -191,7 +191,8 @@ FROM by_day_device;
 -- checkpoint (30 s). event_time and _ingested_at are stored as UTC wall clock, as always. The session
 -- time zone is New York, so CAST(ts AS TIMESTAMP) would give New York wall clock; the UTC wall clock
 -- is built from the instant instead (seconds since 1970 added to a plain 1970-01-01, plus the
--- milliseconds). CONVERT_TZ is not used: in the repeated hour at the end of DST it picks one of two
+-- milliseconds). The CAST to TIMESTAMP_LTZ(3) is needed: TIMESTAMPDIFF refuses two LTZ types that
+-- differ (a rowtime column, CURRENT_TIMESTAMP and TO_TIMESTAMP_LTZ are not the same type). CONVERT_TZ is not used: in the repeated hour at the end of DST it picks one of two
 -- instants.
 EXECUTE STATEMENT SET
 BEGIN
@@ -199,9 +200,9 @@ BEGIN
   INSERT INTO funnel_console SELECT * FROM metrics;
   INSERT INTO glue_catalog.edp_beta_bronze.funnel_events
   SELECT event_id, event_type, session_id,
-         CAST(CONCAT(DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), event_time), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss'), '.', LPAD(CAST(MOD(EXTRACT(MILLISECOND FROM event_time), 1000) AS STRING), 3, '0')) AS TIMESTAMP(6)) AS event_time,
+         CAST(CONCAT(DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), CAST(event_time AS TIMESTAMP_LTZ(3))), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss'), '.', LPAD(CAST(MOD(EXTRACT(MILLISECOND FROM CAST(event_time AS TIMESTAMP_LTZ(3))), 1000) AS STRING), 3, '0')) AS TIMESTAMP(6)) AS event_time,
          device, category, region,
-         CAST(CONCAT(DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), CURRENT_TIMESTAMP), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss'), '.', LPAD(CAST(MOD(EXTRACT(MILLISECOND FROM CURRENT_TIMESTAMP), 1000) AS STRING), 3, '0')) AS TIMESTAMP(6)) AS _ingested_at,
+         CAST(CONCAT(DATE_FORMAT(TIMESTAMPADD(SECOND, TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), CAST(CURRENT_TIMESTAMP AS TIMESTAMP_LTZ(3))), TIMESTAMP '1970-01-01 00:00:00'), 'yyyy-MM-dd HH:mm:ss'), '.', LPAD(CAST(MOD(EXTRACT(MILLISECOND FROM CAST(CURRENT_TIMESTAMP AS TIMESTAMP_LTZ(3))), 1000) AS STRING), 3, '0')) AS TIMESTAMP(6)) AS _ingested_at,
          _kafka_partition, _kafka_offset
   FROM deduped;
 END;
