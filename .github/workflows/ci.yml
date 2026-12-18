@@ -73,14 +73,14 @@ jobs:
       # Docker Hub rate-limits the runners (429 on moby/buildkit), so neither BuildKit nor the FROM
       # base image comes from there: the BuildKit image is from Google's mirror, and the config
       # makes BuildKit pull docker.io images through the same mirror.
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4 (v4.4.1)
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - name: Build runtime image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7 (v7.4.0)
         with:
           context: .
           file: docker/spark/Dockerfile
@@ -103,7 +103,7 @@ jobs:
             exit 1
           fi
       - name: Build test image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7 (v7.4.0)
         with:
           context: .
           file: docker/spark/Dockerfile
