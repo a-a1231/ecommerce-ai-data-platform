@@ -988,3 +988,131 @@ models:
         meta:
           pii: "no"
         description: "The ratio of units returned to units sold, calculated as units_returned divided by units_sold, with a value between 0 and 1, or null if no units were sold."
+
+  - name: agg_daily_funnel_by_device
+    meta:
+      owner: data-eng
+      business_area: "Funnel reporting"
+    description: "One row per New York day and device: distinct sessions at each funnel stage (view, add_cart, checkout, order) and the three stage conversions, counted from the deduplicated live funnel events."
+    columns:
+      - name: funnel_date
+        meta:
+          pii: "no"
+        description: "Business day of the events in America/New_York (event_time is UTC)."
+        data_tests:
+          - not_null
+      - name: device
+        meta:
+          pii: "no"
+        description: "Device of the session: web or mobile."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [web, mobile]
+      - name: view_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with a view event."
+        data_tests:
+          - not_null
+      - name: add_cart_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with an add_cart event."
+        data_tests:
+          - not_null
+      - name: checkout_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with a checkout event."
+        data_tests:
+          - not_null
+      - name: order_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with an order event."
+        data_tests:
+          - not_null
+      - name: view_to_add_cart
+        meta:
+          pii: "no"
+        description: "add_cart_sessions divided by view_sessions; NULL when view_sessions is 0."
+      - name: add_cart_to_checkout
+        meta:
+          pii: "no"
+        description: "checkout_sessions divided by add_cart_sessions; NULL when add_cart_sessions is 0."
+      - name: checkout_to_order
+        meta:
+          pii: "no"
+        description: "order_sessions divided by checkout_sessions; NULL when checkout_sessions is 0."
+
+  - name: agg_daily_funnel_by_segment
+    meta:
+      owner: data-eng
+      business_area: "Funnel reporting"
+    description: "One row per New York day, device, product category and region: distinct sessions at each funnel stage and the three stage conversions, counted directly from the deduplicated live funnel events (not summed from the device model; a session in two segments counts in both)."
+    columns:
+      - name: funnel_date
+        meta:
+          pii: "no"
+        description: "Business day of the events in America/New_York (event_time is UTC)."
+        data_tests:
+          - not_null
+      - name: device
+        meta:
+          pii: "no"
+        description: "Device of the session: web or mobile."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [web, mobile]
+      - name: category
+        meta:
+          pii: "no"
+        description: "Product category of the session."
+        data_tests:
+          - not_null
+      - name: region
+        meta:
+          pii: "no"
+        description: "Sales region of the session."
+        data_tests:
+          - not_null
+      - name: view_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with a view event."
+        data_tests:
+          - not_null
+      - name: add_cart_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with an add_cart event."
+        data_tests:
+          - not_null
+      - name: checkout_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with a checkout event."
+        data_tests:
+          - not_null
+      - name: order_sessions
+        meta:
+          pii: "no"
+        description: "Distinct sessions with an order event."
+        data_tests:
+          - not_null
+      - name: view_to_add_cart
+        meta:
+          pii: "no"
+        description: "add_cart_sessions divided by view_sessions; NULL when view_sessions is 0."
+      - name: add_cart_to_checkout
+        meta:
+          pii: "no"
+        description: "checkout_sessions divided by add_cart_sessions; NULL when add_cart_sessions is 0."
+      - name: checkout_to_order
+        meta:
+          pii: "no"
+        description: "order_sessions divided by checkout_sessions; NULL when checkout_sessions is 0."

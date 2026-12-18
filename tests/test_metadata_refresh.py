@@ -153,7 +153,7 @@ def test_a_gold_view_is_read_through_its_live_colour_table():
 def test_the_tables_are_the_silver_configs_and_the_dbt_models():
     names = em.table_names(["customers"], ["fact_orders"], "beta")
     assert names == [S + "customers", G + "fact_orders"]
-    assert len(em.gold_models(ROOT / "dbt" / "models")) == 14
+    assert len(em.gold_models(ROOT / "dbt" / "models")) == 16
 
 
 # ---------- only the changed tables ----------
