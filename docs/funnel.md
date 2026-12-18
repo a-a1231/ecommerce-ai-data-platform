@@ -63,3 +63,28 @@ docker compose -f docker/kafka/compose.yml up -d
 ```
 
 `--seconds-per-minute 0` sends as fast as possible. Events go out in arrival order, so late events and duplicates reach the topic out of event-time order.
+
+## 8. The Flink job
+
+Files: `docker/flink/Dockerfile`, `docker/kafka/compose.yml` (Kafka, JobManager, TaskManager), `sql/flink/funnel.sql`, `scripts/funnel_check.py`.
+
+**Cluster (local Docker, one network with Kafka)**
+- Image `edp-flink:1.20-kafka` = `flink:1.20-java17` plus `flink-sql-connector-kafka-3.4.0-1.20.jar` (Maven Central, pinned, `ADD --checksum` sha256 in the Dockerfile).
+- JobManager `jobmanager.memory.process.size: 768m`, TaskManager `taskmanager.memory.process.size: 1536m`, 1 task slot. Kafka is reached at `kafka:19092`; the Flink UI and REST API are on `localhost:8081`.
+- Checkpoints: every 30 s, EXACTLY_ONCE, files on the named volume `edp-flink-checkpoints` (`/flink-checkpoints`), kept when a job is cancelled.
+- State backend: HashMap (state in the JVM heap). The state is small (15 minutes of event ids for the dedupe, plus the open windows: a few MB, 130-175 KB per checkpoint in the test), so a heap backend is faster and has no native-memory risk in a 1.5 GB TaskManager. RocksDB only pays off when state is larger than the heap. HashMap does not use managed memory, so `taskmanager.memory.managed.fraction` is 0.1 and the rest goes to the task heap.
+
+**The job (`sql/flink/funnel.sql`, Flink SQL, run from a file with the SQL client)**
+```bash
+docker compose -f docker/kafka/compose.yml up -d --build
+docker compose -f docker/kafka/compose.yml exec jobmanager ./bin/sql-client.sh -f /sql/funnel.sql
+```
+1. Source `funnel_events`: JSON per the contract, `event_time` as event time, `WATERMARK = event_time - 2 minutes`, `table.exec.source.idle-timeout` 30 s, consumer group `flink-funnel`, `earliest-offset` on the first run (use `group-offsets` for a restart without a checkpoint).
+2. Dedupe: `ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY proc_time) = 1`, state TTL 15 minutes. The first copy to arrive wins.
+3. 1-minute `TUMBLE` windows, distinct sessions per stage, the three conversions (`add_cart/view`, `checkout/add_cart`, `order/checkout`; NULL when the denominator is 0), in two grains: `device` (window x device) and `device_category_region`. Each row has a `grain` column; for the `device` grain, `category` and `region` are NULL.
+4. Sink: Kafka topic `funnel_metrics` (3 partitions, JSON value, key = `grain|window_start|group`, exactly-once, so rows appear when a checkpoint commits and readers must use `read_committed`) and the console (TaskManager stdout, `docker logs edp-local-flink-tm | grep funnel`).
+
+**Notes**
+- A conversion is a ratio of distinct sessions in the same window, so it can be above 1 or odd in small windows: a session's `order` may fall in a later minute than its `checkout`. Small windows (a handful of sessions) are noisy.
+- A window closes when the watermark passes its end, i.e. when events from 2 minutes later have arrived. When the generator stops, the last 2 minutes of windows stay open.
+- Check: `.venv/bin/python scripts/funnel_check.py` reads `funnel_events`, drops duplicate event ids, buckets by event_time minute and compares distinct sessions per stage per device with Flink's `device` rows for the 3 newest closed windows (the very newest is skipped). Exit code 1 on any difference.

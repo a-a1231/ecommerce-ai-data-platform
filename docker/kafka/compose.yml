@@ -22,5 +22,48 @@ services:
       KAFKA_NUM_PARTITIONS: 3
     volumes:
       - edp-kafka-data:/var/lib/kafka/data
+
+  # Flink: one JobManager + one TaskManager (1 slot). Reach Kafka at kafka:19092 on this network.
+  # State backend: HashMap (state in heap) + checkpoints as files on the volume. The dedupe state
+  # (15 min of event ids) and the window state are a few MB, so a heap backend is faster and has no
+  # native-memory surprise inside the 1.5 GB TaskManager; RocksDB would only pay off for state
+  # larger than the heap. Managed memory is cut to 10% because HashMap does not use it.
+  jobmanager:
+    build: ../flink
+    image: edp-flink:1.20-kafka
+    container_name: edp-local-flink-jm
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    environment:
+      FLINK_PROPERTIES: &flink_props |
+        jobmanager.rpc.address: jobmanager
+        jobmanager.memory.process.size: 768m
+        taskmanager.memory.process.size: 1536m
+        taskmanager.memory.managed.fraction: 0.1
+        taskmanager.numberOfTaskSlots: 1
+        state.backend.type: hashmap
+        state.checkpoints.dir: file:///flink-checkpoints
+        execution.checkpointing.interval: 30s
+        execution.checkpointing.mode: EXACTLY_ONCE
+        execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+    volumes:
+      - edp-flink-checkpoints:/flink-checkpoints
+      - ../../sql/flink:/sql:ro
+    depends_on:
+      - kafka
+
+  taskmanager:
+    image: edp-flink:1.20-kafka
+    container_name: edp-local-flink-tm
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: *flink_props
+    volumes:
+      - edp-flink-checkpoints:/flink-checkpoints
+    depends_on:
+      - jobmanager
+
 volumes:
   edp-kafka-data:
+  edp-flink-checkpoints:
