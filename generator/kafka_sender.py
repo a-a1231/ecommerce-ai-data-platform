@@ -7,11 +7,13 @@ Key = session_id; value = JSON of the contract fields. `arrival_time` is not sen
 
 from __future__ import annotations
 
+import heapq
 import json
+import random
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
 
@@ -40,6 +42,7 @@ class FunnelEvent:
     lag_s: float  # arrival_time - event_time
     record: dict[str, str]
     event_s: float = 0.0  # event_time in simulated seconds since the start of the stream
+    very_late: bool = False  # held back on purpose by apply_very_late
 
 
 def iso_utc(ts: datetime) -> str:
@@ -107,11 +110,52 @@ def iter_events(
                 yield FunnelEvent(sim_s, lag, to_record(row), sim_s - lag)
 
 
+def apply_very_late(
+    events: Iterable[FunnelEvent], pct: float, min_s: float, max_s: float, seed: int = 42
+) -> Iterator[FunnelEvent]:
+    """Hold back pct % of the events: each arrives min_s..max_s seconds after its event_time.
+
+    The event keeps its event_time; only its arrival moves, so the stream stays in arrival order
+    (the held events are merged back in at their new arrival time). pct 0 returns the events as
+    they are. Events whose new arrival lies past the end of the stream come out at the end.
+    """
+    if pct <= 0:
+        yield from events
+        return
+    rng = random.Random(f"{seed}-very-late")
+    held: list[tuple[float, int, FunnelEvent]] = []
+    n = 0
+    for ev in events:
+        while held and held[0][0] <= ev.sim_s:
+            yield heapq.heappop(held)[2]
+        if rng.random() * 100 < pct:
+            sim_s = ev.event_s + rng.uniform(min_s, max_s)
+            n += 1
+            heapq.heappush(
+                held,
+                (sim_s, n, replace(ev, sim_s=sim_s, lag_s=sim_s - ev.event_s, very_late=True)),
+            )
+        else:
+            yield ev
+    while held:
+        yield heapq.heappop(held)[2]
+
+
+def pick_late_duplicates(sent: list, pct: float, seed: int = 42) -> list:
+    """The pct % of the (first-copy) sent items to send a second time, in their original order."""
+    if pct <= 0:
+        return []
+    rng = random.Random(f"{seed}-late-dup")
+    return [item for item in sent if rng.random() * 100 < pct]
+
+
 @dataclass
 class SendStats:
     sent: int = 0
     duplicates: int = 0  # event_id seen before
     late: int = 0  # first copy that arrived more than LATE_AFTER_S after event_time
+    very_late_ids: list = field(default_factory=list)  # held back on purpose (apply_very_late)
+    late_dup_ids: list = field(default_factory=list)  # second copies sent after the main run
     per_partition: Counter = field(default_factory=Counter)
     seen: set = field(default_factory=set)
 
@@ -124,6 +168,8 @@ class SendStats:
             self.seen.add(eid)
             if ev.lag_s > LATE_AFTER_S:
                 self.late += 1
+            if ev.very_late:
+                self.very_late_ids.append(eid)
 
     def summary(self) -> str:
         n = max(self.sent, 1)
@@ -132,6 +178,10 @@ class SendStats:
         lines.append(f"  duplicates {self.duplicates} ({self.duplicates / n:.1%} of sent)")
         late_share = self.late / max(unique, 1)
         lines.append(f"  late (>{LATE_AFTER_S:g}s) {self.late} ({late_share:.1%} of unique)")
+        if self.very_late_ids:
+            lines.append(f"  very late (held back on purpose) {len(self.very_late_ids)}")
+        if self.late_dup_ids:
+            lines.append(f"  late duplicates (after the main run) {len(self.late_dup_ids)}")
         for p in sorted(self.per_partition):
             lines.append(f"  partition {p}: {self.per_partition[p]}")
         return "\n".join(lines)
@@ -157,12 +207,19 @@ def send(
     progress: Callable[[SendStats], None] | None = None,
     live: bool = False,
     wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+    late_dup_pct: float = 0.0,
+    late_dup_after_s: float = 960.0,
+    seed: int = 42,
 ) -> SendStats:
     """Send events; real time = simulated seconds * seconds_per_minute / 60 (0 = no waiting).
 
     live=True: event_time is the wall clock instead of the simulated day: the stream's start is
     "now" and an event's time is that start plus its simulated offset, so a late event is really
     late and a duplicate keeps the time of its first copy. Use it with seconds_per_minute=60.
+
+    late_dup_pct > 0: after the last event, wait late_dup_after_s seconds of WALL CLOCK, then send a
+    second copy (same event_id, same content, same key) of that share of the events. Make it longer
+    than the Flink dedupe state TTL (15 min) so the job has forgotten the event_id.
     """
     stats = stats or SendStats()
     clock = clock or time.monotonic
@@ -170,6 +227,7 @@ def send(
     t0_wall = wall()
     t0 = clock()
     last_report = t0
+    first_copies: list[tuple[FunnelEvent, dict]] = []
     for ev in events:
         if seconds_per_minute > 0:
             wait = t0 + ev.sim_s * seconds_per_minute / 60 - clock()
@@ -182,9 +240,24 @@ def send(
         key, value = encode(record)
         fut = producer.send(topic, key=key, value=value)
         fut.add_callback(lambda md: stats.per_partition.update([md.partition]))
+        if record["event_id"] not in stats.seen:
+            first_copies.append((ev, record))
         stats.record_event(ev)
         if progress and clock() - last_report >= 10:
             last_report = clock()
             progress(stats)
     producer.flush()
+    dups = pick_late_duplicates(first_copies, late_dup_pct, seed)
+    if dups:
+        if progress:
+            print(f"  main run done; {len(dups)} late duplicates in {late_dup_after_s:g} s",
+                  flush=True)
+        sleep(late_dup_after_s)
+        for ev, record in dups:
+            key, value = encode(record)
+            fut = producer.send(topic, key=key, value=value)
+            fut.add_callback(lambda md: stats.per_partition.update([md.partition]))
+            stats.record_event(replace(ev, very_late=False))
+            stats.late_dup_ids.append(record["event_id"])
+        producer.flush()
     return stats
