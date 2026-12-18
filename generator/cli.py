@@ -45,6 +45,25 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--continuous", action="store_true", help="keep sending until the last day (--kafka)"
     )
+    p.add_argument(
+        "--live",
+        action="store_true",
+        help="event_time = the wall clock, real speed (60 s per simulated minute) (--kafka)",
+    )
+    p.add_argument(
+        "--drop-mobile-orders",
+        type=float,
+        default=0,
+        metavar="N",
+        help="send no mobile order events for N minutes (--kafka)",
+    )
+    p.add_argument(
+        "--drop-from",
+        type=float,
+        default=0,
+        metavar="M",
+        help="the drop starts M minutes into the stream (--kafka, default 0)",
+    )
     p.add_argument("--days", type=int, default=45)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--scale", choices=sorted(SCALES), default="small")
@@ -106,7 +125,16 @@ def main_kafka(args: argparse.Namespace, producer=None) -> int:
     day = 0 if args.day is None else args.day
     try:
         start_s = ks.parse_start(args.start_time)
-        events = ks.iter_events(cfg, day, start_s, None if args.continuous else args.minutes)
+        events = ks.iter_events(
+            cfg,
+            day,
+            start_s,
+            None if args.continuous else args.minutes,
+            args.drop_mobile_orders,
+            args.drop_from,
+        )
+        if args.live:
+            args.seconds_per_minute = 60  # event_time is the wall clock, so no other speed fits
         producer = producer or ks.make_producer(args.bootstrap)
         what = "until the last day" if args.continuous else f"{args.minutes:g} simulated minutes"
         print(f"sending day {day} from {args.start_time}, {what}, to {args.topic}")
@@ -119,6 +147,7 @@ def main_kafka(args: argparse.Namespace, producer=None) -> int:
                 args.topic,
                 args.seconds_per_minute,
                 stats,
+                live=args.live,
                 progress=lambda s: print(f"  ... {s.sent} events", flush=True),
             )
         except KeyboardInterrupt:

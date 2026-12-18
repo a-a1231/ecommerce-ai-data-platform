@@ -50,6 +50,12 @@ DQ_METRIC_STATEMENT = {
     "Resource": "*",  # PutMetricData has no resource-level permissions
     "Condition": {"StringEquals": {"cloudwatch:namespace": "EDP/DataQuality"}},
 }
+FUNNEL_METRIC_STATEMENT = {  # the funnel writer: limited by its namespace
+    "Action": "cloudwatch:PutMetricData",
+    "Effect": "Allow",
+    "Resource": "*",
+    "Condition": {"StringEquals": {"cloudwatch:namespace": "EDP/Funnel"}},
+}
 # Resources CDK adds for BucketDeployment: its helper function and role, no choice of ours.
 HELPER_PREFIX = "CustomCDKBucketDeployment"
 JOBS_METRIC_STATEMENT = {  # the job-metrics Lambda: limited by its namespace instead
@@ -258,7 +264,9 @@ def test_everything_that_will_be_imported_is_retained(templates, stage):
 def test_no_wildcard_action_and_no_unexplained_wildcard_resource(templates, stack):
     for where, statement in statements(templates[stack]):
         assert "*" not in as_list(statement["Action"]), f"{stack}/{where}: Action *"
-        if statement in (DQ_METRIC_STATEMENT, JOBS_METRIC_STATEMENT):  # limited by a condition
+        if statement in (  # limited by a condition
+            DQ_METRIC_STATEMENT, JOBS_METRIC_STATEMENT, FUNNEL_METRIC_STATEMENT
+        ):
             continue
         for resource in as_list(statement.get("Resource", [])):
             if resource == "*":
@@ -1013,9 +1021,9 @@ def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
         res for template in templates.values() for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    # beta: dq critical, dq warning, freshness, lambda, dms, job DPU ratio; gamma: lambda;
-    # prod: freshness
-    assert len(alarms) == 8
+    # beta: dq critical, dq warning, freshness, lambda, dms, job DPU ratio, mobile checkout to
+    # order; gamma: lambda; prod: freshness
+    assert len(alarms) == 9
     assert len(alarms) <= 10
     dashboards = sum(
         res["Type"] == "AWS::CloudWatch::Dashboard"
@@ -1432,12 +1440,13 @@ def test_the_job_metrics_role_reads_only_the_tracked_runs_and_writes_one_namespa
     assert put == JOBS_METRIC_STATEMENT
 
 
-def test_after_this_change_the_account_uses_8_of_10_alarms(templates):
+def test_after_this_change_the_account_uses_9_of_10_alarms(templates):
     alarms = [r for t in templates.values() for r in t["Resources"].values()
               if r["Type"] == "AWS::CloudWatch::Alarm"]
-    assert len(alarms) == 8  # room for 2 more (Day 12)
+    assert len(alarms) == 9  # room for 1 more (Day 12: the funnel alarm took one)
     # Custom metrics: the 7 data quality ones live in beta today (6 layer/level pairs and the
-    # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`) + this one = 8.
+    # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`), the job one and
+    # the funnel one = 9 of the 10 the free tier holds.
 
 
 # ---------- P5 Task 5: Flex for the nightly jobs, perf jobs stay STANDARD ----------
@@ -1912,3 +1921,74 @@ def test_the_offline_side_of_the_feature_store_is_kept(templates):
                     and f'"{name}"' in props:
                 found[name] = resource["DeletionPolicy"]
     assert found == {name: "Retain" for name in kept}
+
+
+# ---------- Day 12 Task 4: the live funnel (beta only) ----------
+FUNNEL = "edp-beta-orchestration"
+
+
+def test_only_beta_has_the_funnel(templates):
+    for stage in ("gamma", "prod"):
+        text = json.dumps(templates[f"edp-{stage}-orchestration"])
+        assert "funnel" not in text.lower()
+
+
+def test_funnel_table_keys_ttl_and_capacity(templates):
+    _, table = named(templates, FUNNEL, "AWS::DynamoDB::Table", "TableName", "edp-beta-funnel-live")
+    p = table["Properties"]
+    assert p["KeySchema"] == [
+        {"AttributeName": "pk", "KeyType": "HASH"},
+        {"AttributeName": "sk", "KeyType": "RANGE"},
+    ]
+    assert {a["AttributeName"]: a["AttributeType"] for a in p["AttributeDefinitions"]} == {
+        "pk": "S", "sk": "S"}
+    assert p["ProvisionedThroughput"] == {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}
+    assert p["TimeToLiveSpecification"] == {"AttributeName": "expires_at", "Enabled": True}
+    assert table["DeletionPolicy"] == "Delete"
+    tags = as_dict(p["Tags"])
+    assert tags["workload"] == "funnel" and tags["component"] == "funnel"
+    assert tags["project"] == "edp" and tags["stage"] == "beta"
+
+
+def test_funnel_lambda_is_small_python_312_with_the_table_name(templates):
+    _, fn = named(templates, FUNNEL, "AWS::Lambda::Function", "FunctionName",
+                  "edp-beta-funnel-writer")
+    p = fn["Properties"]
+    assert p["Runtime"] == "python3.12" and p["Handler"] == "funnel_writer.handler"
+    assert p["MemorySize"] == 128
+    assert p["Environment"]["Variables"] == {"FUNNEL_TABLE": "edp-beta-funnel-live"}
+    tags = as_dict(p["Tags"])
+    assert tags["workload"] == "funnel" and tags["project"] == "edp"
+
+
+def test_funnel_role_is_least_privilege(templates):
+    _, role = named(templates, FUNNEL, "AWS::IAM::Role", "RoleName", "edp-beta-funnel-writer-role")
+    assert not role["Properties"].get("ManagedPolicyArns")  # no broad managed policy
+    (policy,) = role["Properties"]["Policies"]
+    put_item, put_metric, logs = policy["PolicyDocument"]["Statement"]
+    assert put_item["Action"] == "dynamodb:PutItem"  # one action, on the table only
+    assert put_item["Resource"] == {"Fn::GetAtt": [
+        named(templates, FUNNEL, "AWS::DynamoDB::Table", "TableName", "edp-beta-funnel-live")[0],
+        "Arn"]}
+    assert put_metric == FUNNEL_METRIC_STATEMENT
+    assert sorted(logs["Action"]) == ["logs:CreateLogStream", "logs:PutLogEvents"]
+    assert "*" not in as_list(logs["Resource"])  # the group and its streams (<arn>:*), no more
+    assert len(logs["Resource"]) == 2
+
+
+def test_funnel_alarm_is_two_of_two_minutes_under_40_percent_and_mails_the_alerts_topic(templates):
+    p = alarm_props(templates, BETA, "mobile-checkout-to-order")
+    assert (p["Namespace"], p["MetricName"]) == ("EDP/Funnel", "MobileCheckoutToOrder")
+    assert "Dimensions" not in p
+    assert (p["Statistic"], p["Period"]) == ("Minimum", 60)
+    assert (p["Threshold"], p["ComparisonOperator"]) == (0.4, "LessThanThreshold")
+    assert (p["EvaluationPeriods"], p["DatapointsToAlarm"]) == (2, 2)
+    assert p["TreatMissingData"] == "notBreaching"
+    assert "Alerts" in p["AlarmActions"][0]["Ref"]
+    assert as_dict(p["Tags"])["workload"] == "funnel"
+
+
+def test_funnel_log_group_keeps_a_week(templates):
+    _, lg = named(templates, FUNNEL, "AWS::Logs::LogGroup", "LogGroupName",
+                  "/aws/lambda/edp-beta-funnel-writer")
+    assert lg["Properties"]["RetentionInDays"] == 7

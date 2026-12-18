@@ -36,6 +36,7 @@ from stacks.common import (
     FRESHNESS_TABLE,
     tag_component,
 )
+from stacks.funnel import add_funnel
 from stacks.glue_run import add_glue_run
 from stacks.job_metrics import add_job_metrics
 from stages import Stage
@@ -78,6 +79,8 @@ class OrchestrationStack(Stack):
 
         if stage.job_alarms:
             add_job_metrics(self, stage, topic)
+        if stage.funnel:
+            add_funnel(self, stage, topic)
         if stage.alarms or stage.silver_nightly:
             self._alarms(stage, topic)
 
