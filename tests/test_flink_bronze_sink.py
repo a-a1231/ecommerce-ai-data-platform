@@ -181,10 +181,13 @@ def test_bronze_event_time_and_ingested_at_are_built_as_utc_wall_clock():
     bronze = statement_set().split("INSERT INTO glue_catalog")[1]
     select = bronze[bronze.index("SELECT") : bronze.index("FROM deduped")]
     assert "SET 'table.local-time-zone' = 'America/New_York';" in SQL
-    assert "CAST(event_time AS TIMESTAMP" not in select
+    assert "CAST(event_time AS TIMESTAMP(" not in select  # only the LTZ(3) instant cast is there
     assert "CONVERT_TZ" not in select  # wrong in the repeated hour of the end of DST
     for column in ("event_time", "CURRENT_TIMESTAMP"):
-        assert f"TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), {column})" in select
+        # both operands must be the same LTZ type, or Flink refuses the job at submit
+        instant = f"CAST({column} AS TIMESTAMP_LTZ(3))"
+        assert f"TIMESTAMPDIFF(SECOND, TO_TIMESTAMP_LTZ(0, 3), {instant})" in select
+        assert f"EXTRACT(MILLISECOND FROM {instant})" in select
 
 
 def test_the_day_device_grain_is_a_one_day_cumulate_window_with_its_own_key():
@@ -226,3 +229,9 @@ def test_flink_up_gives_the_cluster_a_role_session_not_the_user_keys():
         if line.lstrip().startswith(("echo", "stamp", "printf")):
             assert "$AWS_SECRET_ACCESS_KEY" not in line and "$AWS_SESSION_TOKEN" not in line
     assert "set -x" not in SCRIPT
+
+
+def test_every_timestampdiff_casts_its_instant_to_the_same_ltz_type():
+    uses = re.findall(r"TIMESTAMPDIFF\(SECOND, TO_TIMESTAMP_LTZ\(0, 3\), ([^)]*\)?)\)", SQL)
+    assert len(uses) == 4  # two message keys, event_time and _ingested_at
+    assert all(u.startswith("CAST(") and u.endswith("AS TIMESTAMP_LTZ(3)") for u in uses)
