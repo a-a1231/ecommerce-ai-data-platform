@@ -21,11 +21,63 @@ from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from stacks.common import put_metric_statement, tag_component, tag_workload
+from stacks.lakehouse import BRONZE_FUNNEL_TABLE
 from stages import REPO_ROOT, Stage
 
 FUNNEL_NAMESPACE = "EDP/Funnel"  # lambdas/funnel_writer.py
 FUNNEL_METRIC = "MobileCheckoutToOrder"
 ALARM_THRESHOLD = 0.40
+# The only principal that may assume the local Flink role (scripts/flink_up.sh does it).
+FLINK_LOCAL_USER = "akshay-admin"
+FLINK_LOCAL_SESSION_SECONDS = 7200
+
+
+def add_flink_local_role(scope: Construct, stage: Stage) -> iam.Role:
+    """The role the local Flink job runs under (scripts/flink_up.sh assumes it).
+
+    Why a role: the keys `aws login` exports last about 15 minutes; a role session lasts up to
+    2 hours, and the job gets exactly what its Bronze sink needs: the files and the Glue entry of
+    ONE table (the same statements as the compaction job's funnel part). No other table, no Athena,
+    no IAM. Only the one user may assume it.
+    """
+    glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+    bronze = f"arn:aws:s3:::{stage.bronze_bucket}"
+    prefix = f"warehouse/{stage.bronze_database}.db/{BRONZE_FUNNEL_TABLE}"
+    role = iam.Role(
+        scope,
+        "FlinkLocalRole",
+        role_name=stage.resource("flink-local"),
+        assumed_by=iam.ArnPrincipal(f"arn:aws:iam::{stage.account}:user/{FLINK_LOCAL_USER}"),
+        max_session_duration=Duration.seconds(FLINK_LOCAL_SESSION_SECONDS),
+        description="Local Flink job: writes Bronze funnel_events and nothing else.",
+        inline_policies={
+            "flink-local-bronze-funnel": iam.PolicyDocument(
+                statements=[
+                    iam.PolicyStatement(
+                        actions=["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+                        resources=[f"{bronze}/{prefix}/*"],
+                    ),
+                    iam.PolicyStatement(
+                        actions=["s3:ListBucket"],
+                        resources=[bronze],
+                        conditions={"StringLike": {"s3:prefix": [f"{prefix}/*", prefix]}},
+                    ),
+                    iam.PolicyStatement(
+                        actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                 "glue:GetPartitions", "glue:UpdateTable"],
+                        resources=[
+                            f"{glue_arn}:catalog",
+                            f"{glue_arn}:database/{stage.bronze_database}",
+                            f"{glue_arn}:table/{stage.bronze_database}/{BRONZE_FUNNEL_TABLE}",
+                        ],
+                    ),
+                ]
+            )
+        },
+    )
+    tag_component(role, "funnel")
+    tag_workload(role, "funnel")
+    return role
 
 
 def add_funnel(scope: Construct, stage: Stage, topic: sns.ITopic) -> None:
@@ -112,3 +164,4 @@ def add_funnel(scope: Construct, stage: Stage, topic: sns.ITopic) -> None:
         tag_workload(resource, "funnel")
     tag_component(alarm, "alerts")
     tag_workload(alarm, "funnel")
+    add_flink_local_role(scope, stage)

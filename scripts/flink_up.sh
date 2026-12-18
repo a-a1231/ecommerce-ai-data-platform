@@ -5,11 +5,13 @@
 #   scripts/flink_up.sh --no-table   same without the Athena step
 #   scripts/flink_up.sh --submit sql/flink/funnel.sql    also submit that file with the SQL client
 #
-# The AWS session comes from `aws configure export-credentials` and reaches the JobManager and the
-# TaskManager only as environment variables (compose substitutes ${AWS_ACCESS_KEY_ID:-} and so on).
-# Nothing is written to a file and the keys are never printed; only the expiry time is. They are
-# temporary: when they expire the Iceberg sink can no longer commit. Run this script again (it
-# recreates the two Flink containers with a fresh session; the job then restarts from its savepoint).
+# Your own session (aws login) is used for the checks and the Athena step. The cluster gets a session of
+# the role edp-beta-flink-local instead (assume-role, 2 h, or 1 h if refused; refused when under 50
+# minutes would be left). Its 3 values reach the JobManager and the TaskManager only as environment
+# variables (compose substitutes ${AWS_ACCESS_KEY_ID:-} and so on). Nothing is written to a file and
+# the keys are never printed; only the expiry time is. When they expire the Iceberg sink can no longer
+# commit. Run this script again (it recreates the two Flink containers with a fresh session; the job
+# then restarts from its savepoint).
 # Without this script, `docker compose up` still works: Kafka and the Kafka-only parts of a job run.
 set -euo pipefail
 
@@ -56,12 +58,43 @@ if [ "$table" = 1 ]; then
   stamp "Bronze table ready"
 fi
 
-stamp "reading the session for the cluster (kept in this shell's environment only)"
-creds="$(aws configure export-credentials --format env)" || {
-  echo "aws configure export-credentials failed. Run: aws login" >&2; exit 2; }
-eval "$creds"
-unset creds
-stamp "AWS session expires: ${AWS_CREDENTIAL_EXPIRATION:-unknown}"
+# The cluster does not get the keys of `aws login` (they last about 15 minutes and are the admin
+# user's): it gets a session of the dedicated role edp-beta-flink-local (infra/stacks/funnel.py), which
+# can only reach the one Bronze table the job writes. 2 hours if the role allows it, else 1 hour.
+# The 3 values stay in this shell's environment only (never a file, never printed).
+stamp "assuming the role edp-beta-flink-local (session name flink-local)"
+account="$(aws sts get-caller-identity --query Account --output text)"
+role_arn="arn:aws:iam::${account}:role/edp-beta-flink-local"
+session=""
+for seconds in 7200 3600; do
+  if session="$(aws sts assume-role --role-arn "$role_arn" --role-session-name flink-local \
+      --duration-seconds "$seconds" \
+      --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken,Expiration]' \
+      --output text 2>/dev/null)"; then
+    break
+  fi
+  session=""
+  stamp "the role did not give a ${seconds} s session"
+done
+if [ -z "$session" ]; then
+  echo "Could not assume $role_arn. Is it deployed (CD of the PR that adds it)? Run: aws login" >&2
+  exit 2
+fi
+IFS=$'\t' read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN expiry <<<"$session"
+unset session
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+left="$(python3 - "$expiry" <<'PY'
+import sys
+from datetime import datetime, timezone
+end = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+print(int((end - datetime.now(timezone.utc)).total_seconds() // 60))
+PY
+)"
+stamp "role session expires: $expiry ($left minutes left)"
+if [ "$left" -lt 50 ]; then
+  echo "The role session has only $left minutes left (need 50). Not starting." >&2
+  exit 2
+fi
 
 stamp "starting Kafka and Flink"
 "${compose[@]}" up -d --build

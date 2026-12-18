@@ -126,18 +126,19 @@ def test_compose_passes_credentials_only_as_substituted_variables_to_jm_and_tm()
 
 
 def test_the_script_checks_the_session_before_it_reads_any_credentials():
-    assert CODE.index("aws sts get-caller-identity") < CODE.index("export-credentials")
+    assert CODE.index("aws sts get-caller-identity") < CODE.index("aws sts assume-role")
     assert "Run: aws login" in SCRIPT
 
 
 def test_the_script_never_prints_or_writes_the_keys():
     code = "\n".join(line for line in SCRIPT.splitlines() if not line.lstrip().startswith("#"))
-    for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
-        assert var not in code  # not even named: the eval exports them, nothing handles them
-    assert 'echo "$creds' not in code and "> " not in code.replace("2>&1", "").replace(
-        ">/dev/null", ""
-    ).replace(">&2", "")
-    assert "AWS_CREDENTIAL_EXPIRATION" in code  # the expiry time is printed
+    for line in code.splitlines():  # the 3 values are never echoed, only exported
+        if line.lstrip().startswith(("echo", "stamp", "printf")):
+            secrets = ("AWS_SECRET", "AWS_SESSION", "AWS_ACCESS", "$session")
+            assert not any(v in line for v in secrets)
+    assert "> " not in code.replace("2>&1", "").replace(">/dev/null", "").replace(">&2", "")
+    assert "tee" not in code and "export-credentials" not in code
+    assert "role session expires: $expiry" in code  # the expiry time is printed
 
 
 def test_the_script_creates_the_table_with_athena_if_not_exists_before_the_cluster():
@@ -209,3 +210,19 @@ def test_source_resumes_from_the_groups_offsets():
     assert "'scan.startup.mode' = 'group-offsets'" in SQL
     assert "'properties.auto.offset.reset' = 'earliest'" in SQL
     assert "earliest-offset" not in SQL
+
+
+def test_flink_up_gives_the_cluster_a_role_session_not_the_user_keys():
+    assert "export-credentials" not in SCRIPT  # the keys of aws login are not passed on
+    assert "aws sts assume-role" in SCRIPT
+    assert "role/edp-beta-flink-local" in SCRIPT and "--role-session-name flink-local" in SCRIPT
+    assert "for seconds in 7200 3600" in SCRIPT  # 2 h, then 1 h if refused
+    assert '-lt 50' in SCRIPT  # refuses to start with under 50 minutes left
+    # the Athena step runs before the role is assumed (it uses the user's own session)
+    assert SCRIPT.index("start-query-execution") < SCRIPT.index("aws sts assume-role")
+    # the values are exported to the environment only, and never echoed
+    assert "export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN" in SCRIPT
+    for line in SCRIPT.splitlines():
+        if line.lstrip().startswith(("echo", "stamp", "printf")):
+            assert "$AWS_SECRET_ACCESS_KEY" not in line and "$AWS_SESSION_TOKEN" not in line
+    assert "set -x" not in SCRIPT

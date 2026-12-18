@@ -2008,3 +2008,50 @@ def test_funnel_log_group_keeps_a_week(templates):
     _, lg = named(templates, FUNNEL, "AWS::Logs::LogGroup", "LogGroupName",
                   "/aws/lambda/edp-beta-funnel-writer")
     assert lg["Properties"]["RetentionInDays"] == 7
+
+
+# ---------- Day 12 Task 7: the role of the local Flink job (beta only) ----------
+def flink_role(templates):
+    role = named(templates, FUNNEL, "AWS::IAM::Role", "RoleName", "edp-beta-flink-local")
+    return role[1]["Properties"]
+
+
+def test_flink_local_role_can_be_assumed_by_one_user_only(templates):
+    trust = flink_role(templates)["AssumeRolePolicyDocument"]["Statement"]
+    assert trust == [{
+        "Action": "sts:AssumeRole",
+        "Effect": "Allow",
+        "Principal": {"AWS": "arn:aws:iam::496744632397:user/akshay-admin"},
+    }]
+    assert flink_role(templates)["MaxSessionDuration"] == 7200
+
+
+def test_flink_local_role_policy_is_exactly_the_one_bronze_table(templates):
+    props = flink_role(templates)
+    assert not props.get("ManagedPolicyArns")
+    (policy,) = props["Policies"]
+    files, listing, glue = policy["PolicyDocument"]["Statement"]
+    bucket = "arn:aws:s3:::edp-beta-bronze-496744632397"
+    prefix = "warehouse/edp_beta_bronze.db/funnel_events"
+    assert sorted(files["Action"]) == ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"]
+    assert files["Resource"] == f"{bucket}/{prefix}/*"
+    assert listing["Action"] == "s3:ListBucket" and listing["Resource"] == bucket
+    assert listing["Condition"] == {"StringLike": {"s3:prefix": [f"{prefix}/*", prefix]}}
+    assert sorted(glue["Action"]) == sorted(
+        ["glue:GetDatabase", "glue:GetTable", "glue:GetTables", "glue:GetPartitions",
+         "glue:UpdateTable"])
+    arn = "arn:aws:glue:us-east-1:496744632397"
+    assert glue["Resource"] == [f"{arn}:catalog", f"{arn}:database/edp_beta_bronze",
+                                f"{arn}:table/edp_beta_bronze/funnel_events"]
+    everything = json.dumps(policy["PolicyDocument"])  # nothing else: no Athena, IAM, other tables
+    for forbidden in ('"*"', "athena:", "iam:", "sts:", "kms:", "logs:"):
+        assert forbidden not in everything
+    assert all(st["Effect"] == "Allow" for st in policy["PolicyDocument"]["Statement"])
+
+
+def test_flink_local_role_tags_and_stages(templates):
+    tags = as_dict(flink_role(templates)["Tags"])
+    assert tags["project"] == "edp" and tags["stage"] == "beta"
+    assert tags["component"] == "funnel" and tags["workload"] == "funnel"
+    for stage in ("gamma", "prod"):
+        assert "flink-local" not in json.dumps(templates[f"edp-{stage}-orchestration"])
