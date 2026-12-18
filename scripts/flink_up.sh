@@ -66,6 +66,17 @@ stamp "AWS session expires: ${AWS_CREDENTIAL_EXPIRATION:-unknown}"
 stamp "starting Kafka and Flink"
 "${compose[@]}" up -d --build
 
+if [ "$table" = 1 ]; then
+  stamp "waiting for the Flink cluster"
+  for _ in $(seq 1 60); do
+    curl -s localhost:8081/overview 2>/dev/null | grep -q '"taskmanagers":1' && break
+    sleep 2
+  done
+  # Athena's table property write.object-storage.path stops Iceberg 1.12 (see the SQL file)
+  stamp "preparing the Bronze table for Flink (sql/flink/bronze_prepare.sql)"
+  "${compose[@]}" exec -T jobmanager ./bin/sql-client.sh -f /sql/bronze_prepare.sql >/dev/null
+fi
+
 if [ -n "$submit" ]; then
   name="$(basename "$submit")"
   stamp "submitting $name"
