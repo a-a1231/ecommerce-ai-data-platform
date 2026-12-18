@@ -137,3 +137,22 @@ The same Flink job (a third sink in `sql/flink/funnel.sql`) appends every dedupe
 `scripts/flink_up.sh` used to pass the keys that `aws login` exports to the containers. Those keys last about 15 minutes, so the Iceberg sink lost its credentials during any real run, and they are the admin user's keys, far more than the job needs. Now the script keeps using your own session for the checks and the Athena step, then assumes the role `edp-beta-flink-local` (session name `flink-local`, 2 hours, or 1 hour if refused) and gives the containers only that session (environment variables only, never a file, never printed; the expiry is printed). It refuses to start with under 50 minutes left.
 
 The role (`infra/stacks/funnel.py`, beta only): only `user/akshay-admin` may assume it; max session 2 hours; permissions only for `edp_beta_bronze.funnel_events`: S3 get/put/delete on the table's prefix, `s3:ListBucket` on the Bronze bucket restricted to that prefix, Glue `GetDatabase/GetTable/GetTables/GetPartitions/UpdateTable` on the catalog, the Bronze database and that one table. No other table, no Athena, no IAM. Amazon Managed Service for Apache Flink would also run the job under an execution role, so this is the same shape as the cloud version.
+
+### First parallel run and the cut-over verdict (18 Dec 2026, beta)
+
+Run: the committed `funnel.sql` from the offsets of group `flink-funnel-bronze` (equal to the topic end, nothing replayed: Bronze 1,326 rows before and after the start), then the generator for day 5, 03:40 to 04:20 UTC (New York 23:40 on 5 Oct to 00:20 on 6 Oct), 5 s per simulated minute, 1% very late (180 to 600 s), 0.5% late duplicates after 960 s. Details and per-stage numbers: [numbers/p5-parallel-run.md](numbers/p5-parallel-run.md).
+
+| | result |
+|---|---|
+| Sent | 203 messages, 198 unique events (5 duplicates, 4 of them inside the 15-minute dedupe state), 7 late by up to 2 minutes |
+| Stream against batch, 5 Oct (CLOSED) and 6 Oct (PARTIAL, to 00:17 New York) | **all 16 stage/device rows identical** (diff 0, limit 0.5%) |
+| Very late events | **0 sent**: the 1% draw on 198 events picked none (expected about 2). The very-late path was NOT exercised; nothing was dropped by the watermark |
+| Late duplicate | 1 sent (`E005-0000918`): Bronze has it twice (offsets 461 and 524), the batch dedupe keeps offset 461, effect on distinct sessions 0 (stream and batch agree) |
+| Events per day | all 199 Bronze rows of the run are on UTC 6 Oct; by New York day: 5 Oct 91 rows (90 distinct), 6 Oct 108 |
+| Bronze against Kafka | all 198 events: Bronze `event_time` equals the message time (UTC, ms), so the time-zone change did not move any value |
+| `funnel_metrics` | 316 rows this run (68 `device`, 173 `device_category_region`, 75 `day_device`): every window UTC with Z on a whole minute, 1-minute windows 60 s long, keys `device|2026-10-06 03:41:00.000|web` as before, `day_device|2026-10-06|web` with `window_start` = `2026-10-06T04:00:00Z` |
+| Task 6 warn test | 1 row of the device model and 31 of the segment model warn: the sessions that began before a slice (see above) |
+
+**Verdict: not cut over yet.** The stream matched the batch exactly on this slice (including the day boundary and a late duplicate), so the day grain, the New York day and the Bronze/batch dedupe agree. But the slice is small (199 events) and the test of lateness is empty: no event was held back, so nothing arrived after the watermark and the difference that the 0.5% limit is meant to absorb was never produced. Keep the nightly batch report as the reference (D4) until: (1) a run with very-late events actually sent (use `--very-late-pct 5` or more, check `--manifest` is not empty) shows the differences are the ones the cause analysis names; (2) the DST-hour problem above is solved or accepted; (3) the Lambda knows the `day_device` grain. The first run is a pass for the mechanics, not for the lateness tolerance.
+
+The job was stopped with a savepoint: `file:/flink-checkpoints/savepoints/savepoint-f648e3-4e1e88156612`. Do not restore it in a way that replays events: the group `flink-funnel-bronze` is at the end of this run's messages.
