@@ -61,7 +61,7 @@ jobs:
           node-version: "24"
       - run: npm install -g aws-cdk
       - run: pip install -e ".[infra]"
-      - uses: aws-actions/configure-aws-credentials@v6
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6 (v6.3.3)
         with:
           role-to-assume: ${{ env.DEPLOY_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
