@@ -3,19 +3,55 @@ name: ci
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
 
-# One run per PR (or per branch for pushes); a newer push cancels the older PR run. Runs on main are never cancelled.
+# PRs only: a merge to main runs CD (cd.yml), not CI. One run per PR; a newer push cancels the older run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 # Read-only token. No secrets and no AWS calls in this workflow.
 permissions:
   contents: read
 
 jobs:
+  # Which parts of the repo this PR touches. A job below whose `if` is false is reported as skipped,
+  # and GitHub counts a skipped job as a passed required check (so branch protection still passes).
+  # `tests` has no condition: it always runs.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      docker: ${{ steps.filter.outputs.docker }}
+      cdk: ${{ steps.filter.outputs.cdk }}
+      dbt: ${{ steps.filter.outputs.dbt }}
+      dag: ${{ steps.filter.outputs.dag }}
+    steps:
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            docker:
+              - 'docker/**'
+              - '**/Dockerfile'
+              - 'vendor/**'
+              - '.github/workflows/ci.yml'
+            cdk:
+              - 'infra/**'
+              - 'lambdas/**'
+              - 'glue/**'
+              - 'config/**'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/cd.yml'
+            dbt:
+              - 'dbt/**'
+              - '.github/workflows/ci.yml'
+            dag:
+              - 'airflow/**'
+              - '.github/workflows/ci.yml'
+
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -39,6 +75,8 @@ jobs:
       - run: pytest -q -rs
 
   dag-check:
+    needs: changes
+    if: needs.changes.outputs.dag == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -64,6 +102,8 @@ jobs:
   # Builds the Spark image (docker/spark/Dockerfile) for linux/amd64 and runs the Spark tests inside it.
   # Nothing is pushed: no registry login, push is off.
   docker-build:
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -134,6 +174,8 @@ jobs:
   # Synthesizes all CDK stacks and runs the infra and hook tests. Nothing is deployed and there are
   # no AWS credentials: synth is local. The job fails if any of those tests is skipped.
   cdk-synth:
+    needs: changes
+    if: needs.changes.outputs.cdk == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -170,6 +212,8 @@ jobs:
 
   # dbt project check: parse and list only. Neither opens a connection, so no AWS credentials.
   dbt:
+    needs: changes
+    if: needs.changes.outputs.dbt == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
