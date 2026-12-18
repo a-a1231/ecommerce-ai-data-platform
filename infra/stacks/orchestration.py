@@ -25,6 +25,7 @@ from aws_cdk import aws_cloudwatch as cloudwatch
 from aws_cdk import aws_cloudwatch_actions as cw_actions
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
+from aws_cdk import aws_iam as iam
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
@@ -53,8 +54,35 @@ class OrchestrationStack(Stack):
         topic = sns.Topic(self, "Alerts", topic_name=stage.resource("alerts"))
         tag_component(topic, "alerts")
 
+        # CloudWatch alarms publish as the service principal. A topic policy that has any statement
+        # (the EventBridge rules add one) replaces SNS's default policy, so this statement is what
+        # lets the alarms in. Limited to this account and to this stage's alarms.
+        topic.add_to_resource_policy(
+            iam.PolicyStatement(
+                sid="CloudWatchAlarmsPublish",
+                principals=[iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+                actions=["sns:Publish"],
+                resources=[topic.topic_arn],
+                conditions={
+                    "StringEquals": {"aws:SourceAccount": stage.account},
+                    "ArnLike": {
+                        "aws:SourceArn": f"arn:aws:cloudwatch:{stage.region}:{stage.account}"
+                        f":alarm:edp-{stage.name}-*"
+                    },
+                },
+            )
+        )
+
         email = os.environ.get("EDP_ALERT_EMAIL")  # not in git; AWS mails a confirmation link
-        if email:
+        if email and stage.name == "beta":
+            # Beta's first subscription was never confirmed, so SNS dropped it after 3 days while
+            # CloudFormation still lists it (it will not create it again). A new logical id makes
+            # CloudFormation create a fresh one, and the id no longer carries the address.
+            sns.Subscription(
+                self, "AlertsEmail", topic=topic, protocol=sns.SubscriptionProtocol.EMAIL,
+                endpoint=email,
+            )
+        elif email:  # gamma and prod keep the construct (and the confirmed gamma subscription)
             topic.add_subscription(subscriptions.EmailSubscription(email))
 
         classifier, _ = add_glue_run(self, stage, topic)
