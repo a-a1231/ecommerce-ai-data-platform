@@ -27,6 +27,8 @@ Other requirements: closed accounts lose name, email, phone and address in every
 | carts, order_status, sessions | DynamoDB on-demand | Streams → Lambda; one-time Export to S3 |
 | funnel events (Project 5) | Kafka in Docker | Flink job; raw events also land in S3 |
 
+Public access to the two RDS instances was removed on 18 Dec 2026 (`PubliclyAccessible` false) to stop the public IPv4 charge. The laptop tools that connect to RDS (`generator.setup_sources`, `generator --write`, `generator.count_sources`) no longer reach it from outside the VPC; DMS uses the private address. The instances were created by hand, so this was done by hand too (not in CDK).
+
 A generator (written by Claude Code) plays the app: 45 days, ~50k orders, ~110k order items, ~8k customers, ~2k products, ~4k returns, with switches for 5 bad-data cases (half volume, new status value, duplicate ID, empty customer_id, renamed column).
 
 ## 3. Flow
