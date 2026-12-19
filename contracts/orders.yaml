@@ -1,0 +1,63 @@
+# Data contract: orders. What consumers may rely on. Checked offline against the repo on every PR
+# (scripts/check_contract.py, tests/test_contract.py). A renamed, dropped or retyped column, a changed
+# key, changed allowed values or a changed freshness setting fails until this file is changed in the
+# same PR, which makes the break a reviewed decision. A new column is allowed without a change here.
+dataset: orders
+owner: data-eng
+consumers: [finance dashboards, daily_revenue, features, text-to-sql]
+
+freshness:
+  # a landing file for orders may be at most this late (config/sources/orders.json)
+  source_sla_minutes: 120
+  # business promise (docs/design.md section 1); not checked offline
+  gold_ready_by: "07:30 America/New_York, for the day before"
+
+silver:
+  table: edp_<stage>_silver.orders
+  built_from: config/silver/orders.json
+  primary_key: [order_id]
+  columns:
+    order_id:        {type: bigint}
+    customer_id:     {type: string}
+    order_ts:        {type: timestamp, required: true}
+    total_amount:    {type: "decimal(12,2)", required: true}
+    discount_amount: {type: "decimal(12,2)"}
+    tax_amount:      {type: "decimal(12,2)"}
+    shipping_amount: {type: "decimal(12,2)"}
+    is_test:         {type: boolean}
+    status:          {type: string, allowed: [open, complete, cancelled, refunded]}
+    ord_chan_cd:     {type: string}
+    ord_ref_2:       {type: string}
+    updated_at:      {type: timestamp}
+    currency:        {type: string, allowed: [USD]}
+
+gold:
+  table: edp_<stage>_gold.fact_orders
+  built_from: dbt/models/fact_orders.sql
+  primary_key: [order_id]
+  columns:
+    order_id:            {type: bigint}
+    customer_key:        {type: string}
+    customer_id:         {type: string}
+    order_ts:            {type: timestamp}
+    order_date:          {type: date}
+    order_state:         {type: string}
+    fulfillment_status:  {type: string}
+    channel_code:        {type: string}
+    total_amount:        {type: "decimal(12,2)"}
+    discount_amount:     {type: "decimal(12,2)"}
+    tax_amount:          {type: "decimal(12,2)"}
+    shipping_amount:     {type: "decimal(12,2)"}
+    net_revenue_amount:  {type: "decimal(12,2)"}
+    counts_for_revenue:  {type: boolean}
+    has_captured_payment: {type: boolean}
+    is_test:             {type: boolean}
+    is_cancelled:        {type: boolean}
+    is_shipped:          {type: boolean}
+    is_delivered:        {type: boolean}
+    placed_date:         {type: date}
+    shipped_date:        {type: date}
+    delivered_date:      {type: date}
+    cancelled_date:      {type: date}
+    days_to_deliver:     {type: int}
+    is_first_order:      {type: boolean}

@@ -26,6 +26,117 @@ This is a one-person rebuild of a production data platform, built the way the te
 | 10 | Real-time funnel streaming | View, cart, checkout and order events measured in minutes instead of the next morning | Planned |
 | 11 | Text-to-SQL data foundation and evaluation | Semantic layer, metric definitions and an evaluation set for a plain-English query agent | Planned |
 
+## Lineage
+
+Sources to Gold, generated from the source and Silver configs and the dbt models by `scripts/lineage.py` (a test fails when it is out of date). The data quality history models are left out.
+
+<!-- lineage:start -->
+```mermaid
+flowchart LR
+  subgraph Sources
+    src_accounts["accounts: DMS"]
+    src_carts["carts: DynamoDB"]
+    src_catalog["catalog: DMS"]
+    src_funnel["funnel events: Kafka + Flink"]
+    src_order_status["order_status: DynamoDB"]
+    src_orders["orders: DMS"]
+    src_payments["payments: DMS"]
+    src_returns["returns: DMS"]
+    src_sessions["sessions: DynamoDB"]
+    src_wishlists["wishlists: DynamoDB"]
+  end
+  subgraph Bronze
+    bronze_carts["carts"]
+    bronze_customers["customers"]
+    bronze_funnel_events["funnel_events"]
+    bronze_order_items["order_items"]
+    bronze_order_status["order_status"]
+    bronze_orders["orders"]
+    bronze_payments["payments"]
+    bronze_products["products"]
+    bronze_returns_refunds["returns_refunds"]
+    bronze_sessions["sessions"]
+    bronze_wishlists["wishlists"]
+  end
+  subgraph Silver
+    silver_customers["customers"]
+    silver_order_items["order_items"]
+    silver_order_status["order_status"]
+    silver_orders["orders"]
+    silver_payments["payments"]
+    silver_products["products"]
+    silver_returns_refunds["returns_refunds"]
+  end
+  subgraph Gold
+    agg_daily_funnel_by_device["agg_daily_funnel_by_device"]
+    agg_daily_funnel_by_segment["agg_daily_funnel_by_segment"]
+    agg_daily_sales_by_category["agg_daily_sales_by_category"]
+    agg_weekly_returns_by_product["agg_weekly_returns_by_product"]
+    completed_orders["completed_orders"]
+    daily_revenue["daily_revenue"]
+    dim_customer["dim_customer"]
+    dim_date["dim_date"]
+    dim_product["dim_product"]
+    fact_order_items["fact_order_items"]
+    fact_orders["fact_orders"]
+    fact_payments["fact_payments"]
+    fact_returns["fact_returns"]
+    order_revenue["order_revenue"]
+    snap_customers["snap_customers"]
+  end
+  bronze_customers --> silver_customers
+  bronze_funnel_events --> agg_daily_funnel_by_device
+  bronze_funnel_events --> agg_daily_funnel_by_segment
+  bronze_order_items --> silver_order_items
+  bronze_order_status --> silver_order_status
+  bronze_orders --> silver_orders
+  bronze_payments --> silver_payments
+  bronze_products --> silver_products
+  bronze_returns_refunds --> silver_returns_refunds
+  dim_customer --> fact_order_items
+  dim_customer --> fact_orders
+  dim_customer --> fact_returns
+  dim_date --> agg_weekly_returns_by_product
+  dim_product --> agg_daily_sales_by_category
+  dim_product --> agg_weekly_returns_by_product
+  dim_product --> fact_order_items
+  dim_product --> fact_returns
+  fact_order_items --> agg_daily_sales_by_category
+  fact_order_items --> agg_weekly_returns_by_product
+  fact_returns --> agg_weekly_returns_by_product
+  order_revenue --> daily_revenue
+  order_revenue --> fact_orders
+  silver_customers --> snap_customers
+  silver_order_items --> fact_order_items
+  silver_order_status --> completed_orders
+  silver_order_status --> fact_orders
+  silver_order_status --> order_revenue
+  silver_orders --> completed_orders
+  silver_orders --> fact_order_items
+  silver_orders --> fact_orders
+  silver_orders --> order_revenue
+  silver_payments --> completed_orders
+  silver_payments --> fact_payments
+  silver_payments --> order_revenue
+  silver_products --> dim_product
+  silver_returns_refunds --> fact_returns
+  snap_customers --> dim_customer
+  src_accounts --> bronze_customers
+  src_carts --> bronze_carts
+  src_catalog --> bronze_products
+  src_funnel --> bronze_funnel_events
+  src_order_status --> bronze_order_status
+  src_orders --> bronze_order_items
+  src_orders --> bronze_orders
+  src_payments --> bronze_payments
+  src_returns --> bronze_returns_refunds
+  src_sessions --> bronze_sessions
+  src_wishlists --> bronze_wishlists
+```
+<!-- lineage:end -->
+
+How the pieces fit: [docs/system_design.md](docs/system_design.md). What differs from the real company: [docs/here_vs_amazon.md](docs/here_vs_amazon.md).
+
 ## How we work
 
 - **Branches:** GitHub flow. One short-lived branch per task, cut from `main`, and a pull request back into `main`. `main` is protected (no direct pushes), and branches are deleted after merge. Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
