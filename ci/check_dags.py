@@ -102,7 +102,8 @@ def check_silver_gold(stage):
             problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want {sorted(after_load)}")
         if by_id[here].upstream_task_ids:
             problems.append(f"{SILVER_GOLD}/{here}: must not wait for another Silver load")
-    want_after_dbt = {"embed_metadata", "feature_build", "chain_done"} if embed else set()
+    want_after_dbt = (
+        {"embed_metadata", "feature_build", "build_agent_views", "chain_done"} if embed else set())
     if set(by_id["dbt_build"].downstream_task_ids) != want_after_dbt:
         problems.append(f"{SILVER_GOLD}/dbt_build: downstream is "
                         f"{sorted(by_id['dbt_build'].downstream_task_ids)}, want "
