@@ -271,7 +271,7 @@ def test_write_log_false_writes_nothing():
 def test_every_logged_line_has_only_known_fields_and_no_rows():
     answer, _, _, s3 = run([sql_reply(GOOD_SQL), "Fine."], [OK])
     for line in logged(s3):
-        assert set(line) == set(log.FIELDS) | set(log.EXTRA_FIELDS)
+        assert set(line) == set(log.FIELDS)
     assert "rows" not in json.loads(s3.puts[0]["Body"])
 
 

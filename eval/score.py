@@ -2,13 +2,17 @@
 
     .venv/bin/python eval/score.py --gold-only   # AWS, no Nova: every gold SQL, pinned
     .venv/bin/python eval/score.py               # AWS + Nova Pro: all pairs of text2sql_eval.yaml
+    .venv/bin/python eval/score.py --rescore <run_id>   # AWS, no Nova: judge a saved run again
 
 The agent runs as in agent/ask.py (retrieval, prompt, guard, one retry, log), except that no Nova
 Lite answer is written, both SQLs are pinned to the run's snapshots and the log says source="eval".
-One run per question, 2 workers, at most 200 Nova Pro calls in all. Per question the full record
-(SQL and both results' rows) goes to s3://edp-beta-gold-<account>/eval_runs/<run_id>/, written with
-the caller's own login, not the agent role. The repository only gets eval/scores/<run_id>.md, which
-has no data rows.
+One run per question, 1 worker (Nova throttles), at most 200 Nova Pro calls in all. Per question the
+full record (SQL and both results' rows) goes to s3://edp-beta-gold-<account>/eval_runs/<run_id>/,
+written with the caller's own login, not the agent role. The repository only gets
+eval/scores/<run_id>.md, which has no data rows.
+
+--rescore reads that record of a run, runs only the gold SQL (of the answer key as it is now) pinned
+to the run's snapshots, compares it with the saved Nova results and writes a new score file.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,12 +42,13 @@ from agent import athena, guard, log, retrieve  # noqa: E402
 
 STAGE = "beta"
 CAP = 200  # Nova Pro requests, retries after throttling included
-WORKERS = 2
+WORKERS = 1  # 2 workers were throttled on 63 of 162 requests
 THROTTLE_TRIES = 6
 THROTTLED = ("ThrottlingException", "TooManyRequestsException", "ServiceUnavailableException",
              "ModelNotReadyException")
 PREFIX = "eval_runs/"
 SCORES = ROOT / "eval" / "scores"
+HEADER = "PROVISIONAL: answer key not yet reviewed"  # until eval/REVIEW.md is reviewed
 FAILURE_TYPES = ("sql_error", "empty", "wrong_numbers", "wrong_shape", "false_refusal",
                  "missed_refusal", "timeout")
 USD_PER_TB, MIN_BYTES_PER_QUERY = 5.0, 10 * 1024 * 1024  # Athena us-east-1
@@ -143,16 +148,22 @@ def score_one(pair: dict, pins: dict, clients, semantic: dict):
     bytes_each = [a["bytes_scanned"] for a in answer.attempts if a["guard_ok"]]
     if gold:
         bytes_each.append(gold.bytes_scanned)
-    row = {
+    return record, summary_row(pair, verdict, answer.attempts, bytes_each)
+
+
+def summary_row(pair: dict, verdict: C.Verdict, attempts: list, bytes_each: list) -> dict:
+    """One question for the score file. No data rows."""
+    tokens_in = sum(a["input_tokens"] for a in attempts)
+    tokens_out = sum(a["output_tokens"] for a in attempts)
+    return {
         "id": pair["id"], "category": pair["category"], "difficulty": pair["difficulty"],
         "correct": verdict.correct, "failure_type": verdict.failure_type, "tag": verdict.tag,
-        "reason": verdict.reason, "attempts": len(answer.attempts),
-        "input_tokens": sum(u[1] for u in answer.usage),
-        "output_tokens": sum(u[2] for u in answer.usage),
-        "usd": A.cost_usd(answer.usage), "athena_bytes": sum(bytes_each),
+        "reason": verdict.reason, "attempts": len(attempts),
+        "input_tokens": tokens_in, "output_tokens": tokens_out,
+        "usd": A.cost_usd([(A.SQL_MODEL_ID, tokens_in, tokens_out)]),
+        "athena_bytes": sum(bytes_each),
         "athena_billed_bytes": sum(max(b, MIN_BYTES_PER_QUERY) for b in bytes_each),
     }
-    return record, row
 
 
 def share(rows: list) -> str:
@@ -160,7 +171,9 @@ def share(rows: list) -> str:
     return f"{good}/{len(rows)} | {100 * good / len(rows):.1f}%" if rows else "0/0 | -"
 
 
-def markdown(manifest: dict, rows: list, total: int, nova_calls: int) -> str:
+def markdown(manifest: dict, rows: list, total: int, nova_calls: int, rescored: str = "",
+             notes: tuple = ()) -> str:
+    """The score file. `rescored` (a UTC time) marks a rescore: no Nova calls, gold SQL only."""
     rows = sorted(rows, key=lambda r: r["id"])
     failed = [r for r in rows if not r["correct"]]
     types = Counter(r["failure_type"] for r in failed)
@@ -168,7 +181,8 @@ def markdown(manifest: dict, rows: list, total: int, nova_calls: int) -> str:
     tokens_out = sum(r["output_tokens"] for r in rows)
     billed = sum(r["athena_billed_bytes"] for r in rows)
     lines = [
-        f"# Text-to-SQL score, run {manifest['run_id']}\n",
+        f"{HEADER}\n",
+        f"# Text-to-SQL score, run {manifest['run_id']}{', rescored' if rescored else ''}\n",
         f"Execution accuracy (eval/compare.py), one run per question, temperature 0. UTC "
         f"{manifest['utc']}, git `{manifest['git_sha'][:7]}`, "
         f"prompt `{manifest['prompt_version']}`,"
@@ -177,6 +191,10 @@ def markdown(manifest: dict, rows: list, total: int, nova_calls: int) -> str:
         f"{sum(r['tag'] == 'superset' for r in rows)} correct with extra columns; "
         f"{sum(r['attempts'] > 1 for r in rows)} questions used the retry).\n",
     ]
+    if rescored:
+        lines += [f"Rescored {rescored}: the gold SQL of the current answer key, pinned to the "
+                  "run's snapshots, against the saved Nova results.\n"]
+    lines += [f"- {note}" for note in notes] + ([""] if notes else [])
     for title, key, names in (("Category", "category", CATEGORIES),
                               ("Difficulty", "difficulty", DIFFICULTIES)):
         lines += [f"## By {title.lower()}\n", f"| {title} | Correct | Accuracy |", "|---|---|---|"]
@@ -186,15 +204,77 @@ def markdown(manifest: dict, rows: list, total: int, nova_calls: int) -> str:
     lines += [f"| {t} | {types.get(t, 0)} |" for t in FAILURE_TYPES]
     lines += ["", f"## Failed pairs ({len(failed)})\n", "| id | type | reason |", "|---|---|---|"]
     lines += [f"| {r['id']} | {r['failure_type']} | {r['reason']} |" for r in failed]
+    nova = (f"- Nova Pro: 0 calls in this rescore. The run used {tokens_in} input + {tokens_out} "
+            f"output tokens, ${sum(r['usd'] for r in rows):.4f}." if rescored else
+            f"- Nova Pro: {sum(r['attempts'] for r in rows)} answered calls ({nova_calls} requests "
+            f"counted against the cap, throttled ones included), {tokens_in} input + {tokens_out} "
+            f"output tokens, ${sum(r['usd'] for r in rows):.4f}.")
     lines += [
-        "", "## Cost\n",
-        f"- Nova Pro: {sum(r['attempts'] for r in rows)} answered calls ({nova_calls} requests "
-        f"counted against the cap, throttled ones included), {tokens_in} input + {tokens_out} "
-        f"output tokens, ${sum(r['usd'] for r in rows):.4f}.",
-        f"- Athena (gold and model SQL): {sum(r['athena_bytes'] for r in rows)} bytes scanned; "
+        "", "## Cost\n", nova,
+        f"- Athena ({'gold SQL only' if rescored else 'gold and model SQL'}): "
+        f"{sum(r['athena_bytes'] for r in rows)} bytes scanned; "
         f"billed at 10 MB minimum per query about ${billed / 1024 ** 4 * USD_PER_TB:.4f}.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def load_run(s3, run_id: str) -> tuple:
+    """(manifest, {id: record}) of a saved run, read from s3 eval_runs/<run_id>/."""
+    bucket, folder = log.bucket(STAGE), f"{PREFIX}{run_id}/"
+
+    def read(key: str) -> dict:
+        return json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
+
+    listed = s3.list_objects_v2(Bucket=bucket, Prefix=folder)  # one page holds 1000 keys
+    if listed.get("IsTruncated"):
+        raise RuntimeError(f"more than one page of objects under {folder}")
+    keys = [o["Key"] for o in listed.get("Contents", [])]
+    if folder + "manifest.json" not in keys:
+        raise RuntimeError(f"no run {run_id}: s3://{bucket}/{folder}manifest.json is missing")
+    records = {r["id"]: r for r in (read(k) for k in keys if k != folder + "manifest.json")}
+    return read(folder + "manifest.json"), records
+
+
+def saved_answer(record: dict) -> A.Answer:
+    """The agent's answer as the run saw it, rebuilt from its record."""
+    last = record["attempts"][-1]
+    status = ("out_of_scope" if last["out_of_scope"]
+              else last["status"] if last["status"] in ("ok", "empty") else "failed")
+    result = record["nova_result"]
+    return A.Answer(record["question"], status, "", columns=result["columns"],
+                    rows=result["rows"], attempts=record["attempts"])
+
+
+def rescore(run_id: str, s3, clients, pairs: list, out_dir: Path = SCORES,
+            now: datetime | None = None) -> tuple:
+    """Judge a saved run again with the answer key `pairs`: (score file, rows). No Nova."""
+    manifest, records = load_run(s3, run_id)
+    pins = manifest["snapshot_ids"]
+    rows, changed, skipped = [], [], []
+    for pair in pairs:
+        record = records.get(pair["id"])
+        if record is None:
+            skipped.append(f"{pair['id']} (not in the run)")
+            continue
+        if record["question"] != pair["question"]:
+            skipped.append(f"{pair['id']} (the question has changed)")
+            continue
+        if record["gold_sql"] != pair.get("gold_sql"):
+            changed.append(pair["id"])
+        gold = run_gold(pair, pins, clients("athena")) if pair.get("gold_sql") else None
+        verdict = judge(pair, saved_answer(record), gold)
+        rows.append(summary_row(pair, verdict, record["attempts"],
+                                [gold.bytes_scanned] if gold else []))
+    gone = sorted(set(records) - {p["id"] for p in pairs})
+    notes = [f"{label}: {', '.join(ids)}" for label, ids in (
+        ("Gold SQL changed since the run", changed), ("Not scored", skipped),
+        ("In the run but no longer in the answer key", gone)) if ids]
+    now = now or datetime.now(UTC)
+    out_dir.mkdir(exist_ok=True)
+    path = out_dir / f"{run_id}-rescore-{now:%Y%m%dT%H%M%SZ}.md"
+    path.write_text(markdown(manifest, rows, len(pairs), 0, now.isoformat(timespec="seconds"),
+                             tuple(notes)))
+    return path, rows
 
 
 class ThreadClients:
@@ -219,7 +299,16 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--gold-only", action="store_true",
                         help="run the pinned gold SQL only: no Nova, nothing written")
+    parser.add_argument("--rescore", metavar="RUN_ID",
+                        help="judge a saved run again: gold SQL only, no Nova")
     args = parser.parse_args(argv)
+    if args.rescore:
+        import boto3  # the caller's own login reads eval_runs/
+
+        path, rows = rescore(args.rescore, boto3.client("s3", region_name="us-east-1"),
+                             A.RoleSession(STAGE).client, load_eval())
+        say(f"wrote {path.relative_to(ROOT)}: {share(rows)}; no Nova calls")
+        return 0
     pairs, budget = load_eval(), Budget()
     clients = ThreadClients(budget)
     pins = S.latest_snapshots(clients("athena"), STAGE)

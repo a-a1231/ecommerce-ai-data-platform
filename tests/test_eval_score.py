@@ -1,6 +1,8 @@
 """eval/compare.py, eval/snapshots.py and eval/score.py (Day 13, Task 8): offline, no AWS."""
 from __future__ import annotations
 
+import io
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -185,6 +187,89 @@ def test_the_score_file_has_totals_and_failures_but_no_rows():
            "attempts": 1, "input_tokens": 10, "output_tokens": 2, "usd": 0.001,
            "athena_bytes": 5, "athena_billed_bytes": score.MIN_BYTES_PER_QUERY}
     text = score.markdown(S.manifest(PINS, "abc"), [row], 91, 1)
+    assert text.startswith("PROVISIONAL: answer key not yet reviewed\n")
     assert "**Overall: 0/1 = 0.0%**" in text and "| sal-001 | empty |" in text
     assert "| sales | 0/1 | 0.0% |" in text and "| empty | 1 |" in text
     assert "Scored 1 of 91" in text
+
+
+# ---------- rescore ----------
+class FakeRunS3:
+    """A saved run in memory: list_objects_v2 and get_object only (nothing may be written)."""
+
+    def __init__(self, records, manifest):
+        folder = f"eval_runs/{manifest['run_id']}/"
+        self.objects = {folder + f"{r['id']}.json": r for r in records}
+        self.objects[folder + "manifest.json"] = manifest
+
+    def list_objects_v2(self, Bucket, Prefix):
+        return {"Contents": [{"Key": k} for k in self.objects if k.startswith(Prefix)]}
+
+    def get_object(self, Bucket, Key):
+        return {"Body": io.BytesIO(json.dumps(self.objects[Key]).encode())}
+
+
+def saved(pid, gold_sql, *, rows=(("3",),), status="ok", refused=False, question=None):
+    attempt = {"status": "rejected" if refused else status, "out_of_scope": refused, "error": "",
+               "guard_reason": "out of scope: x" if refused else "", "input_tokens": 100,
+               "output_tokens": 10, "bytes_scanned": 7, "guard_ok": not refused}
+    return {"id": pid, "question": question or f"question {pid}?", "gold_sql": gold_sql,
+            "attempts": [attempt],
+            "nova_result": {"columns": ["n"] if rows else [], "rows": [list(r) for r in rows]}}
+
+
+def key(pid, gold_sql):
+    return {"id": pid, "question": f"question {pid}?", "gold_sql": gold_sql,
+            "category": "orders", "difficulty": "simple"}
+
+
+COUNT = "SELECT COUNT(*) AS n FROM fact_orders"
+TEST_COUNT = COUNT + " WHERE is_test"
+
+
+def test_rescore_runs_only_the_pinned_gold_sql_against_the_saved_results(tmp_path, monkeypatch):
+    queries = []
+
+    def run(sql, **kw):
+        queries.append(sql)
+        return athena.Result("ok", ["n"], [["4" if "is_test" in sql else "3"]], 50)
+
+    def clients(name):
+        assert name == "athena", "a rescore never calls Bedrock"
+        return object()
+
+    monkeypatch.setattr(score.athena, "run", run)
+    manifest = S.manifest(PINS, "abcdef1", datetime(2026, 12, 19, tzinfo=UTC))
+    s3 = FakeRunS3([saved("a", COUNT), saved("b", COUNT), saved("oos", None, rows=(),
+                    refused=True), saved("old", COUNT, question="another?"),
+                    saved("gone", COUNT)], manifest)
+    pairs = [key("a", COUNT), key("b", TEST_COUNT), key("oos", None), key("old", COUNT),
+             key("new", COUNT)]
+    path, rows = score.rescore(manifest["run_id"], s3, clients, pairs, tmp_path,
+                               datetime(2026, 12, 20, 8, 30, tzinfo=UTC))
+    assert [(r["id"], r["correct"]) for r in rows] == [("a", True), ("b", False), ("oos", True)]
+    assert len(queries) == 2  # one per gold SQL, none for the refusal or the skipped pairs
+    assert all(f"FOR VERSION AS OF {PINS['fact_orders']}" in q for q in queries)
+    assert path.name == f"{manifest['run_id']}-rescore-20261220T083000Z.md"
+    text = path.read_text()
+    assert text.startswith(score.HEADER) and "**Overall: 2/3 = 66.7%**" in text
+    assert "Gold SQL changed since the run: b" in text
+    assert "Not scored: old (the question has changed), new (not in the run)" in text
+    assert "no longer in the answer key: gone" in text
+    assert "0 calls in this rescore" in text and "300 input + 30 output" in text
+
+
+@pytest.mark.parametrize("record,status", [
+    (saved("a", COUNT), "ok"), (saved("a", COUNT, status="empty", rows=()), "empty"),
+    (saved("a", COUNT, status="timeout", rows=()), "failed"),
+    (saved("a", COUNT, status="error", rows=()), "failed"),
+    (saved("a", COUNT, refused=True, rows=()), "out_of_scope"),
+])
+def test_the_saved_answer_keeps_the_status_of_the_run(record, status):
+    assert score.saved_answer(record).status == status
+
+
+def test_rescoring_an_unknown_run_is_an_error():
+    s3 = FakeRunS3([], {"run_id": "there"})
+    with pytest.raises(RuntimeError, match="no run"):
+        score.load_run(s3, "not-there")

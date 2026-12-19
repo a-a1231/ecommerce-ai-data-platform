@@ -131,8 +131,8 @@ All 15 are samples in the YAML (a few tables carry a second one) and run in the 
    retry with the error text fed back; a second failure ends with a clean failure reply.
 4. **Nova Lite** writes one sentence from at most the first 20 rows (no rows at all: a fixed reply).
 5. Every attempt is one line in `agent_logs/` (`agent/log.py`): the Task 5 fields plus attempt,
-   answer model, tokens, `out_of_scope` and `source` (`ask` or `eval`; these six are in the JSON but are
-   not columns of `text2sql_log` yet: that needs a CDK change). Result rows are never logged.
+   answer model, tokens, `out_of_scope` and `source` (`ask` or `eval`; all are columns of
+   `text2sql_log`). Result rows are never logged.
 
 `eval/text2sql_eval.yaml`: the answer key (question, `gold_sql`, category, difficulty; a few out-of-scope
 questions with no SQL), written independently of the YAML samples and the pilot questions (checked by
@@ -149,4 +149,8 @@ ORDER BY + LIMIT, columns are matched by their values, numbers are rounded to 2 
 are allowed (tag `superset`). Because of the rounding, ratios between 0 and 1 are compared coarsely.
 An out-of-scope question is correct only if the agent refuses. Full records (with rows) go to
 `s3://edp-beta-gold-<account>/eval_runs/<run_id>/`; the repository only gets
-`eval/scores/<run_id>.md`. `--gold-only` runs the pinned gold SQL without Nova.
+`eval/scores/<run_id>.md`. `--gold-only` runs the pinned gold SQL without Nova. `--rescore <run_id>`
+judges a saved run again after the answer key changes: only the gold SQL runs (pinned to the run's
+snapshots, which must not have been expired), the Nova results come from S3, and a new
+`eval/scores/<run_id>-rescore-<UTC time>.md` is written. Every score file starts with
+`PROVISIONAL: answer key not yet reviewed` until `eval/REVIEW.md` has been reviewed.
