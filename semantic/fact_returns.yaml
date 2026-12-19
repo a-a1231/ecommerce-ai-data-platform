@@ -124,6 +124,6 @@ samples:
 - question: What are the most common return reasons?
   sql: SELECT return_reason, COUNT(*) AS return_count FROM fact_returns GROUP BY return_reason ORDER BY
     return_count DESC
-- question: How much money was refunded for each return type?
-  sql: SELECT return_type, SUM(refund_amount) AS refunded FROM fact_returns WHERE refund_amount IS NOT
-    NULL GROUP BY return_type
+- question: How many returns of each type are there, and how much has been refunded so far?
+  sql: SELECT return_type, COUNT(*) AS return_count, SUM(refund_amount) AS refunded FROM fact_returns
+    GROUP BY return_type ORDER BY return_count DESC
