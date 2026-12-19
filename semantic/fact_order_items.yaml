@@ -78,7 +78,6 @@ joins:
   'on': fact_order_items.order_item_id = fact_returns.order_item_id
   relationship: one_to_many
 definitions:
-- 'Units sold and line value = SUM(quantity) / SUM(line_amount) over lines whose order has fact_orders.counts_for_revenue = true (join on order_id).'
 - 'line_amount = quantity * unit_price - line discount: before tax and shipping, NOT net of refunds, and
   the lines of cancelled orders are included, so it is not ''revenue'' as the business defines it (see
   fact_orders.net_revenue_amount).'

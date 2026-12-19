@@ -14,7 +14,6 @@ Rules for the SQL:
 6. Joining a table to one that has many rows per key repeats rows (fan-out): aggregate each side first, or COUNT(DISTINCT ...), before summing amounts.
 7. Customer ids are hashed: you may count, group and join on them, never show them as a person.
 8. Give every computed column a short readable alias and a sensible ORDER BY. Do not write a LIMIT above 1000.
-9. "Orders" in a business question means orders that count: use fact_orders WHERE counts_for_revenue (or daily_revenue / completed_orders), unless the question asks about cancelled, test or all orders. A share or percentage must use the same filter and the same population in the numerator and the denominator, so the shares add up to 100%.
 10. If an earlier attempt is shown with an error, fix exactly that problem.
 11. Athena divides integers as integers (3 / 4 = 0). For every ratio, share, rate, percentage or average, CAST one side to double before dividing, e.g. CAST(SUM(a) AS double) / NULLIF(SUM(b), 0). A question asking for a percentage wants 100.0 * a / b. Never use the :: cast, or DECIMAL without precision and scale.
 12. To compare groups (weekday and weekend, first and repeat order) return one row per group with the group column and the measure. Do not pivot groups into columns and never answer with true or false.
