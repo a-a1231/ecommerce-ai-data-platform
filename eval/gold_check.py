@@ -13,8 +13,8 @@ agent.athena (role edp-beta-text2sql-agent, workgroup edp-beta-agent) and flags 
   - returns only NULLs, or a single 0 (a real answer, but worth a look);
   - carries a `review_note` (an author's doubt about the definition).
 It writes eval/REVIEW.md: every flagged pair and 20 random unflagged ones (seed 13), each with id,
-question, gold_sql, row count and the flag reason (no result rows: the repository is public). The offline parts (static_flags,
-similar, duplicates, reconciles) are tested in tests/test_eval.py.
+question, gold_sql, row count and the flag reason (no result rows: the repository is public). The
+offline parts (static_flags, similar, duplicates, reconciles) are tested in tests/test_eval.py.
 """
 
 from __future__ import annotations
@@ -214,7 +214,8 @@ def review_markdown(pairs: list, run: dict, flags: dict) -> str:
              f"{len(pairs)} pairs: {sum(1 for p in pairs if p.get('gold_sql'))} with a gold SQL, "
              f"{sum(1 for p in pairs if not p.get('gold_sql'))} out of scope. "
              f"Flagged: {len(flags)}. Random unflagged sample: {len(sample)} (random.Random({SEED})"
-             f".sample over the sorted unflagged ids). Result rows are not written here.\n", f"## Flagged pairs ({len(flags)})\n"]
+             f".sample over the sorted unflagged ids). Result rows are not written "
+             "here.\n", f"## Flagged pairs ({len(flags)})\n"]
     lines += [block(i, "; ".join(flags[i])) for i in sorted(flags) if i in by_id and
               by_id[i].get("gold_sql")] or ["(none)\n"]
     lines += [f"\n## Random unflagged pairs ({len(sample)}, seed {SEED})\n"]
