@@ -210,7 +210,7 @@ def test_names_carry_the_stage(templates, stage):
          f"edp-{n}-featurestore-offline-role", f"edp-{n}-training-set-role",
          f"edp-{n}-train-reorder-role", f"edp-{n}-train-reorder-glue-role"}
         if stage.features else set()) | (
-        {f"edp-{n}-text2sql-agent"} if stage.agent else set())
+        {f"edp-{n}-text2sql-agent", f"edp-{n}-ci-eval"} if stage.agent else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -319,7 +319,7 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
     # enrich, publish, embed)
     assert len(ours) == (
-        2 + stage.perf + stage.maintenance + 4 * stage.metadata + 6 * stage.features + stage.agent
+        2 + stage.perf + stage.maintenance + 4 * stage.metadata + 6 * stage.features + 2 * stage.agent
     )
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
@@ -2127,6 +2127,34 @@ def test_the_agent_area_exists_in_beta_only(templates, stage):
                 if r["Properties"]["Name"].endswith("-agent")]
 
 
+def test_the_ci_role_trusts_only_this_repos_pull_request_runs(templates):
+    props = ci_eval(templates)[1]["Properties"]
+    assert props["MaxSessionDuration"] == 3600 and "ManagedPolicyArns" not in props
+    assert props["AssumeRolePolicyDocument"]["Statement"] == [{
+        "Action": "sts:AssumeRoleWithWebIdentity",
+        "Effect": "Allow",
+        "Principal": {"Federated": f"arn:aws:iam::{ACCOUNT}:oidc-provider/{OIDC_HOST}"},
+        "Condition": {"StringEquals": {
+            f"{OIDC_HOST}:aud": "sts.amazonaws.com",
+            f"{OIDC_HOST}:sub":
+                "repo:a-a1231@211587116/ecommerce-ai-data-platform@1482820522:pull_request",
+        }},
+    }]
+
+
+def test_the_ci_role_can_assume_the_agent_role_and_use_eval_runs_and_nothing_else(templates):
+    (policy,) = ci_eval(templates)[1]["Properties"]["Policies"]
+    gold = f"arn:aws:s3:::edp-beta-gold-{ACCOUNT}"
+    assert policy["PolicyDocument"]["Statement"] == [
+        {"Action": "sts:AssumeRole", "Effect": "Allow",
+         "Resource": f"arn:aws:iam::{ACCOUNT}:role/{AGENT_ROLE}"},
+        {"Action": ["s3:GetObject", "s3:PutObject"], "Effect": "Allow",
+         "Resource": f"{gold}/eval_runs/*"},
+        {"Action": "s3:ListBucket", "Effect": "Allow", "Resource": gold,
+         "Condition": {"StringLike": {"s3:prefix": ["eval_runs/*"]}}},
+    ]
+
+
 def test_the_agent_database_and_workgroup_in_beta(templates):
     lake = "edp-beta-lakehouse"
     db = glue_db(templates, lake, "edp_beta_agent_views")
@@ -2144,11 +2172,19 @@ def test_the_agent_database_and_workgroup_in_beta(templates):
     assert wg["DeletionPolicy"] == "Retain"
 
 
-def test_only_the_admin_user_can_assume_the_agent_role_and_for_two_hours(templates):
+def ci_eval(templates):
+    return named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName", "edp-beta-ci-eval")
+
+
+def test_only_the_admin_user_and_the_ci_role_can_assume_the_agent_role_for_two_hours(templates):
     props = agent_role(templates)["Properties"]
     assert props["MaxSessionDuration"] == 2 * 3600
-    assert props["AssumeRolePolicyDocument"]["Statement"] == [{
-        "Action": "sts:AssumeRole", "Effect": "Allow", "Principal": {"AWS": AGENT_ARN_USER}}]
+    logical, _ = ci_eval(templates)
+    assert props["AssumeRolePolicyDocument"]["Statement"] == [
+        {"Action": "sts:AssumeRole", "Effect": "Allow", "Principal": {"AWS": AGENT_ARN_USER}},
+        {"Action": "sts:AssumeRole", "Effect": "Allow",
+         "Principal": {"AWS": {"Fn::GetAtt": [logical, "Arn"]}}},
+    ]
     assert "ManagedPolicyArns" not in props  # inline permissions only
 
 

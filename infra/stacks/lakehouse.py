@@ -32,7 +32,7 @@ from stacks.common import (
     tag_component,
     tag_workload,
 )
-from stages import REPO_ROOT, Stage
+from stages import GITHUB_SUBJECT_PREFIX, REPO_ROOT, Stage
 
 SCRIPT_PREFIX = "_jobs/glue/"
 SPARK_LOGS_PREFIX = "_spark-logs/"  # Spark UI event logs, one folder per job
@@ -78,7 +78,9 @@ AGENT_LOGS_PREFIX = "agent_logs/"  # in the Gold bucket: one JSON line per quest
 AGENT_LOG_DAYS = 30  # S3 lifecycle: the log lines expire after this many days
 AGENT_LOG_TABLE = "text2sql_log"
 AGENT_LOG_START = "2026-12-01"  # first day of the table's date partition projection
-AGENT_ADMIN_USER = "akshay-admin"  # the only principal that may assume the agent role
+AGENT_ADMIN_USER = "akshay-admin"  # assumes the agent role; so does the CI eval role (below)
+GITHUB_OIDC_HOST = "token.actions.githubusercontent.com"  # the provider is in stacks/account.py
+CI_EVAL_PREFIX = "eval_runs/"  # in the Gold bucket: one folder per scoring run (eval/score.py)
 AGENT_SESSION_HOURS = 2
 NOVA_LITE_FILE = REPO_ROOT / "config" / "metadata" / "nova_lite_price.json"
 NOVA_PRICE_FILE = REPO_ROOT / "config" / "metadata" / "nova_pro_price.json"  # the model id, once
@@ -589,11 +591,16 @@ class LakehouseStack(Stack):
         model_ids = [
             json.loads(f.read_text())["model_id"] for f in (NOVA_PRICE_FILE, NOVA_LITE_FILE)
         ]
+        ci_role = self._ci_eval(stage)
+
         role = iam.Role(
             self,
             "Text2SqlAgentRole",
             role_name=stage.agent_role,
-            assumed_by=iam.ArnPrincipal(f"arn:aws:iam::{stage.account}:user/{AGENT_ADMIN_USER}"),
+            assumed_by=iam.CompositePrincipal(
+                iam.ArnPrincipal(f"arn:aws:iam::{stage.account}:user/{AGENT_ADMIN_USER}"),
+                iam.ArnPrincipal(ci_role.role_arn),
+            ),
             max_session_duration=Duration.hours(AGENT_SESSION_HOURS),
             inline_policies={
                 stage.agent_role: iam.PolicyDocument(
@@ -651,6 +658,48 @@ class LakehouseStack(Stack):
         )
         tag_component(role, "agent")
         retain(role)
+
+    def _ci_eval(self, stage: Stage) -> iam.Role:
+        """The role a pull request's CI run assumes to score the agent (ci.yml, job eval-gate):
+        GitHub OIDC, this repo's pull_request runs only (GitHub gives fork PRs no token). It may
+        assume the agent role and keep the run's records under eval_runs/: nothing else."""
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        role = iam.Role(
+            self,
+            "CiEvalRole",
+            role_name=stage.resource("ci-eval"),
+            max_session_duration=Duration.hours(1),
+            assumed_by=iam.FederatedPrincipal(
+                f"arn:aws:iam::{stage.account}:oidc-provider/{GITHUB_OIDC_HOST}",
+                {"StringEquals": {
+                    f"{GITHUB_OIDC_HOST}:aud": "sts.amazonaws.com",
+                    f"{GITHUB_OIDC_HOST}:sub": f"{GITHUB_SUBJECT_PREFIX}:pull_request",
+                }},
+                "sts:AssumeRoleWithWebIdentity",
+            ),
+            inline_policies={
+                stage.resource("ci-eval"): iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # by name: the agent role is defined after this one
+                            actions=["sts:AssumeRole"],
+                            resources=[f"arn:aws:iam::{stage.account}:role/{stage.agent_role}"],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:GetObject", "s3:PutObject"],
+                            resources=[f"{gold_arn}/{CI_EVAL_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(
+                            actions=["s3:ListBucket"],
+                            resources=[gold_arn],
+                            conditions={"StringLike": {"s3:prefix": [f"{CI_EVAL_PREFIX}*"]}},
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "ci-eval")
+        retain(role)
+        return role
 
     def _agent_log(self, stage: Stage) -> None:
         """The agent's audit log: JSON lines in s3://<gold>/agent_logs/date=YYYY-MM-DD/ (written by
