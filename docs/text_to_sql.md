@@ -193,10 +193,14 @@ repository; any other PR passes in seconds. It assumes `edp-beta-ci-eval` (pull_
 which may assume the agent role and use the Gold bucket's `eval_runs/`. A run costs about $0.60 of
 Nova Pro and takes about 10 minutes.
 
-`eval/gate.py <run_id>` fails when the run has fewer than baseline - 1 correct pairs, when a category
-loses 2 or more, when a pair was not scored, or when the baseline has another compare rule version
+`eval/gate.py <run_id>` fails when the run has fewer than baseline - 4 correct pairs, when a category
+loses 3 or more, when a pair was not scored, or when the baseline has another compare rule version
 (`eval/compare.py` `VERSION`). The job summary shows the table against the baseline, the regressed
 and improved ids, the Nova calls and the cost.
+
+Nova Pro is not repeatable even at temperature 0: two runs with identical prompts scored 85 and 82 of
+95 (38 SQL texts and 5 verdicts differed), hence the margins. A change that costs up to 4 pairs,
+spread over categories, can pass: read the regressed ids in the summary.
 
 Update the baseline (it never updates itself) after a run that should become the new floor, from the
 laptop, then commit the file:

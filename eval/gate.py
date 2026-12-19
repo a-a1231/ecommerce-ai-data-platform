@@ -3,10 +3,13 @@
     .venv/bin/python eval/gate.py <run_id>                        # exit 1 = the gate fails
     .venv/bin/python eval/gate.py --write-baseline <run_id> ...   # rewrite eval/baseline.json
 
-The gate FAILS when the run has fewer than baseline - 1 correct pairs, when any category has 2 or
+The gate FAILS when the run has fewer than baseline - 4 correct pairs, when any category has 3 or
 more correct pairs fewer than the baseline, when the run is not complete, or when the baseline was
 written under another compare rule. The summary goes to $GITHUB_STEP_SUMMARY (else stdout). The
 gate reads the run's records from S3 and never writes, commits or pushes anything.
+
+The margins allow for Nova's run-to-run noise: two runs with identical prompts (19 Dec) scored 85
+and 82 of 95, with 38 SQL texts and 5 verdicts different.
 
 --write-baseline judges the saved Nova results of the runs again with the answer key as it is now
 (gold SQL on Athena, no Nova), so the file is never typed by hand. With several runs, a later run
@@ -32,8 +35,8 @@ from gold_check import CATEGORIES, load_eval  # noqa: E402
 from agent import ask as A  # noqa: E402
 
 BASELINE = ROOT / "eval" / "baseline.json"
-TOTAL_SLACK = 1  # correct may be this much below the baseline
-CATEGORY_DROP = 2  # a category that loses this many fails the gate
+TOTAL_SLACK = 4  # correct may be this much below the baseline
+CATEGORY_DROP = 3  # a category that loses this many fails the gate
 
 
 def build_baseline(run_ids: list, pairs: list, s3, clients) -> dict:
