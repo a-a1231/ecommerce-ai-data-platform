@@ -188,8 +188,9 @@ def markdown(manifest: dict, rows: list, total: int, nova_calls: int) -> str:
     lines += [f"| {r['id']} | {r['failure_type']} | {r['reason']} |" for r in failed]
     lines += [
         "", "## Cost\n",
-        f"- Nova Pro: {nova_calls} calls, {tokens_in} input + {tokens_out} output tokens, "
-        f"${sum(r['usd'] for r in rows):.4f}.",
+        f"- Nova Pro: {sum(r['attempts'] for r in rows)} answered calls ({nova_calls} requests "
+        f"counted against the cap, throttled ones included), {tokens_in} input + {tokens_out} "
+        f"output tokens, ${sum(r['usd'] for r in rows):.4f}.",
         f"- Athena (gold and model SQL): {sum(r['athena_bytes'] for r in rows)} bytes scanned; "
         f"billed at 10 MB minimum per query about ${billed / 1024 ** 4 * USD_PER_TB:.4f}.",
     ]
