@@ -28,6 +28,7 @@ from __future__ import annotations
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
+from sqlglot.optimizer.scope import Scope, traverse_scope
 from sqlglot.tokens import Tokenizer
 
 DIALECT = "trino"  # what Athena engine 3 speaks
@@ -108,7 +109,15 @@ def check(sql: str, stage: str = "beta") -> tuple:
     tables = list(tree.find_all(exp.Table))
     ctes = {cte.alias.lower() for cte in tree.find_all(exp.CTE)}
     database = agent_database(stage)
+    try:  # names that the query's scopes resolve to its own CTEs, even when a table has that name
+        cte_refs = {id(node) for scope in traverse_scope(tree)
+                    for node, source in scope.selected_sources.values()
+                    if isinstance(source, Scope)}
+    except SqlglotError:
+        return _refuse(R_PARSE)
     for table in tables:
+        if id(table) in cte_refs and table.args.get("db") is None:
+            continue
         if not isinstance(table.this, exp.Identifier):  # a table function or something odd
             return _refuse(R_TABLE + _table_label(table))
         name, db, catalog = table.name.lower(), table.args.get("db"), table.args.get("catalog")
@@ -121,7 +130,8 @@ def check(sql: str, stage: str = "beta") -> tuple:
                 return _refuse(R_TABLE + name)
         elif db.name.lower() != database or name not in AGENT_TABLES:
             return _refuse(R_TABLE + f"{db.name}.{table.name}")
-    if not [t for t in tables if t.name.lower() not in ctes or t.args.get("db") is not None]:
+    if not [t for t in tables if id(t) not in cte_refs and
+            (t.name.lower() not in ctes or t.args.get("db") is not None)]:
         return _refuse(R_NO_TABLE)
 
     limited = False

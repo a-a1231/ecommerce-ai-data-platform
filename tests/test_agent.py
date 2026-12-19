@@ -171,7 +171,7 @@ def test_success_on_the_first_try_uses_pro_then_lite_and_logs_one_line_without_r
     assert line["model_id"] == "amazon.nova-pro-v1:0"
     assert line["answer_model_id"] == "amazon.nova-lite-v1:0"
     assert line["retrieved_tables"][0] == "daily_revenue"
-    assert line["prompt_version"] == "text2sql_v1"
+    assert line["prompt_version"] == "text2sql_v2"
     blob = s3.puts[0]["Body"].decode()
     assert "2026-10-06" not in blob and "100.00" not in blob and "Revenue was" not in blob
 

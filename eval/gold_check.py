@@ -13,8 +13,8 @@ agent.athena (role edp-beta-text2sql-agent, workgroup edp-beta-agent) and flags 
   - returns only NULLs, or a single 0 (a real answer, but worth a look);
   - carries a `review_note` (an author's doubt about the definition).
 It writes eval/REVIEW.md: every flagged pair and 20 random unflagged ones (seed 13), each with id,
-question, gold_sql, row count, first 3 rows and the flag reason. The offline parts (static_flags,
-similar, duplicates, reconciles) are tested in tests/test_eval.py.
+question, gold_sql, row count and the flag reason (no result rows: the repository is public). The
+offline parts (static_flags, similar, duplicates, reconciles) are tested in tests/test_eval.py.
 """
 
 from __future__ import annotations
@@ -205,18 +205,17 @@ def review_markdown(pairs: list, run: dict, flags: dict) -> str:
 
     def block(pid, reason):
         p, res = by_id[pid], run["results"].get(pid, {"rows": [], "columns": []})
-        first = "\n".join(f"    {row}" for row in res["rows"][:3]) or "    (none)"
         return (f"### {pid} ({p['category']}, {p['difficulty']})\n\n"
                 f"- **Question:** {p['question']}\n- **Gold SQL:** `{p['gold_sql']}`\n"
                 f"- **Rows:** {len(res['rows'])}  columns {res['columns']}\n"
-                f"- **Flag:** {reason}\n- **First 3 rows:**\n\n{first}\n")
+                f"- **Flag:** {reason}\n")
 
-    lines = ["# Eval review (Day 13, Task 7)\n",
+    lines = ["# Eval review (Day 13, Task 7)\n", "Reviewed by Akshay 19 Dec (R1–R7).\n",
              f"{len(pairs)} pairs: {sum(1 for p in pairs if p.get('gold_sql'))} with a gold SQL, "
              f"{sum(1 for p in pairs if not p.get('gold_sql'))} out of scope. "
              f"Flagged: {len(flags)}. Random unflagged sample: {len(sample)} (random.Random({SEED})"
-             f".sample over the sorted unflagged ids). Rows are shown as returned by Athena "
-             "(strings).\n", f"## Flagged pairs ({len(flags)})\n"]
+             f".sample over the sorted unflagged ids). Result rows are not written "
+             "here.\n", f"## Flagged pairs ({len(flags)})\n"]
     lines += [block(i, "; ".join(flags[i])) for i in sorted(flags) if i in by_id and
               by_id[i].get("gold_sql")] or ["(none)\n"]
     lines += [f"\n## Random unflagged pairs ({len(sample)}, seed {SEED})\n"]
@@ -230,14 +229,17 @@ def review_markdown(pairs: list, run: dict, flags: dict) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--results", help="also write the full run (with rows) to this JSON file")
+    parser.add_argument("--file", type=Path, help="check another key; REVIEW.md is not rewritten")
     args = parser.parse_args(argv)
-    pairs = load_eval()
+    pairs = load_eval(args.file) if args.file else load_eval()
     run = run_all(pairs)
     flags = flag_pairs(pairs, run)
-    REVIEW_FILE.write_text(review_markdown(pairs, run, flags))
+    if not args.file:
+        REVIEW_FILE.write_text(review_markdown(pairs, run, flags))
     if args.results:
         Path(args.results).write_text(json.dumps({"flags": flags, **run}, indent=1, default=str))
-    print(f"{len(pairs)} pairs, {len(flags)} flagged -> {REVIEW_FILE.relative_to(ROOT)}")
+    target = args.file or REVIEW_FILE.relative_to(ROOT)
+    print(f"{len(pairs)} pairs, {len(flags)} flagged -> {target}")
     for pid, reasons in sorted(flags.items()):
         print(f"  {pid}: {'; '.join(reasons)}")
     return 0

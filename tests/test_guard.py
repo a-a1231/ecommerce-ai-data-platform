@@ -1,4 +1,4 @@
-"""agent/guard.py (Day 13, Task 5): the 18 YAML samples pass, the bad set is refused."""
+"""agent/guard.py (Day 13, Task 5): the 19 YAML samples pass, the bad set is refused."""
 from __future__ import annotations
 
 import sys
@@ -20,7 +20,7 @@ SAMPLES = [(t, s["sql"]) for t, d in SEMANTIC.items() for s in d["samples"]]
 
 
 def test_the_guard_knows_the_same_twelve_tables_as_the_semantic_yaml():
-    assert guard.AGENT_TABLES == set(SEMANTIC) and len(SAMPLES) == 18
+    assert guard.AGENT_TABLES == set(SEMANTIC) and len(SAMPLES) == 19
 
 
 def unqualified(sql: str, limit_added: bool) -> str:
@@ -116,6 +116,25 @@ def test_qualified_agent_tables_and_ctes_and_joins_pass():
     ok, final, reason, _ = guard.check(sql)
     assert ok, reason
     assert "WITH r AS" in final and "r JOIN edp_beta_agent_views.dim_date AS d" in final
+
+
+@pytest.mark.parametrize("sql,real", [
+    ("WITH daily_revenue AS (SELECT order_date AS d FROM fact_orders) SELECT d FROM daily_revenue",
+     ["fact_orders"]),
+    ("WITH fact_orders AS (SELECT * FROM fact_orders) SELECT * FROM fact_orders", ["fact_orders"]),
+    ("WITH dim_date AS (SELECT order_day FROM daily_revenue) SELECT * FROM dim_date "
+     "WHERE order_day IN (SELECT order_day FROM dim_date)", ["daily_revenue"]),
+])
+def test_a_cte_named_like_an_agent_table_stays_the_cte(sql, real):
+    ok, final, reason, _ = guard.check(sql)
+    assert ok, reason
+    tables = sqlglot.parse_one(final, read="trino").find_all(exp.Table)
+    assert [t.name for t in tables if t.db] == real
+
+
+def test_a_cte_named_like_an_agent_table_alone_is_still_no_table():
+    assert guard.check("WITH fact_orders AS (SELECT 1 AS x) SELECT x FROM fact_orders")[2] == \
+        "no table used"
 
 
 def test_a_cte_only_query_has_no_table():

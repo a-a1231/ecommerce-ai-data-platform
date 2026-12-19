@@ -60,6 +60,7 @@ definitions:
 rules:
 - Never AVG(return_rate); recompute SUM(units_returned) / SUM(units_sold).
 - A past week's units_returned can still grow when late returns arrive.
+- 'units_sold includes the lines of cancelled orders. For units sold as the business defines them use fact_order_items joined to fact_orders with counts_for_revenue.'
 synonyms:
 - return rate
 - returns by product

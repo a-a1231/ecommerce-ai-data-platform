@@ -1,0 +1,74 @@
+# Hold-out set (Day 13, Task 9): only for checking. Never read its failures to choose a fix.
+# Same fields as text2sql_eval.yaml.
+- id: h-sal-01
+  category: sales
+  difficulty: simple
+  question: Which day had the lowest average order value?
+  gold_sql: SELECT order_day, aov FROM daily_revenue ORDER BY aov, order_day LIMIT 1
+- id: h-sal-02
+  category: sales
+  difficulty: join
+  question: How much net revenue came from customers of each acquisition channel?
+  gold_sql: SELECT c.acquisition_channel, SUM(o.net_revenue_amount) AS revenue FROM fact_orders o JOIN
+    dim_customer c ON c.customer_key = o.customer_key WHERE o.counts_for_revenue GROUP BY c.acquisition_channel
+    ORDER BY revenue DESC
+- id: h-ord-03
+  category: orders
+  difficulty: trap
+  question: What fraction of orders carried no discount at all?
+  gold_sql: SELECT CAST(SUM(CASE WHEN discount_amount = 0 THEN 1 ELSE 0 END) AS double) / COUNT(*) AS
+    no_discount_share FROM fact_orders WHERE counts_for_revenue
+- id: h-ord-04
+  category: orders
+  difficulty: time
+  question: How many orders left the warehouse on 4 October 2026?
+  gold_sql: SELECT COUNT(*) AS shipped FROM fact_orders WHERE counts_for_revenue AND shipped_date = DATE
+    '2026-10-04'
+- id: h-pro-05
+  category: products
+  difficulty: join
+  question: For each category, how many different products sold at least one unit?
+  gold_sql: SELECT p.category, COUNT(DISTINCT i.product_key) AS products_sold FROM fact_order_items i
+    JOIN fact_orders o ON o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key
+    WHERE o.counts_for_revenue GROUP BY p.category ORDER BY products_sold DESC
+- id: h-pro-06
+  category: products
+  difficulty: simple
+  question: How many catalog products weigh more than 2 kilograms?
+  gold_sql: SELECT COUNT(*) AS heavy FROM dim_product WHERE weight_g > 2000
+- id: h-cus-07
+  category: customers
+  difficulty: time
+  question: How many people opened an account during September 2026, New York time?
+  gold_sql: SELECT COUNT(*) AS customers FROM dim_customer WHERE is_current AND CAST(date_trunc('month',
+    signup_ts AT TIME ZONE 'America/New_York') AS date) = DATE '2026-09-01'
+- id: h-cus-08
+  category: customers
+  difficulty: join
+  question: How many different people bought through the mobile app?
+  gold_sql: SELECT COUNT(DISTINCT customer_id) AS buyers FROM fact_orders WHERE counts_for_revenue AND
+    channel_code = 'M'
+- id: h-pay-09
+  category: payments
+  difficulty: trap
+  question: What fraction of successfully paid money used payment method PP?
+  gold_sql: SELECT CAST(SUM(CASE WHEN payment_method_code = 'PP' THEN payment_amount ELSE 0 END) AS double)
+    / CAST(SUM(payment_amount) AS double) AS pp_share FROM fact_payments WHERE NOT is_failed
+- id: h-ret-10
+  category: returns
+  difficulty: join
+  question: In which product categories were items sent back as defective, and how many in each?
+  gold_sql: SELECT p.category, COUNT(*) AS defective_items FROM fact_returns r JOIN dim_product p ON p.product_key
+    = r.product_key WHERE r.return_reason = 'defective' GROUP BY p.category ORDER BY defective_items DESC
+- id: h-fun-11
+  category: funnel
+  difficulty: trap
+  question: Across the whole period, how likely was a mobile cart to reach the checkout step?
+  gold_sql: SELECT CAST(SUM(checkout_sessions) AS double) / SUM(add_cart_sessions) AS cart_to_checkout
+    FROM agg_daily_funnel_by_device WHERE device = 'mobile'
+- id: h-dat-12
+  category: dates
+  difficulty: simple
+  question: Counting from 7 October, how many Monday-to-Friday days remain in 2026?
+  gold_sql: SELECT COUNT(*) AS days_left FROM dim_date WHERE is_business_day AND year = 2026 AND calendar_date
+    >= DATE '2026-10-07'

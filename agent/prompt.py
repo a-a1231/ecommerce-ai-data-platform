@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-PROMPT_VERSION = "text2sql_v1"
+PROMPT_VERSION = "text2sql_v2"
 PROMPT_FILE = Path(__file__).resolve().parents[1] / "prompts" / f"{PROMPT_VERSION}.txt"
 ANSWER_ROWS = 20
 OUT_OF_SCOPE_REPLY = "I can't answer that from the available data."

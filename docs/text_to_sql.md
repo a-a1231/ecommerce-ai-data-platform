@@ -145,12 +145,42 @@ questions with no SQL), written independently of the YAML samples and the pilot 
 mode: the same retrieval, prompt, guard, retry and log as `agent.ask`, no Nova Lite sentence, and both
 the gold and the model's SQL pinned to the run's Iceberg snapshots (`eval/snapshots.py`).
 `eval/compare.py` decides whether two results are equal: row order is ignored unless the gold SQL has
-ORDER BY + LIMIT, columns are matched by their values, numbers are rounded to 2 decimals, extra columns
-are allowed (tag `superset`). Because of the rounding, ratios between 0 and 1 are compared coarsely.
+ORDER BY + LIMIT, columns are matched by their values, non-integer numbers are equal within 0.1 % of the gold
+value (integers exactly), extra columns are allowed (tag `superset`).
 An out-of-scope question is correct only if the agent refuses. Full records (with rows) go to
 `s3://edp-beta-gold-<account>/eval_runs/<run_id>/`; the repository only gets
 `eval/scores/<run_id>.md`. `--gold-only` runs the pinned gold SQL without Nova. `--rescore <run_id>`
 judges a saved run again after the answer key changes: only the gold SQL runs (pinned to the run's
 snapshots, which must not have been expired), the Nova results come from S3, and a new
-`eval/scores/<run_id>-rescore-<UTC time>.md` is written. Every score file starts with
-`PROVISIONAL: answer key not yet reviewed` until `eval/REVIEW.md` has been reviewed.
+`eval/scores/<run_id>-rescore-<UTC time>.md` is written. The answer key was reviewed on 19 Dec
+(rules R1-R7). `--holdout` uses `eval/holdout.yaml` (12 pairs, only for checking: its failures never
+choose a fix). `--ids`, `--cap` and `--snapshots-of <run_id>` score a subset against a saved run's
+snapshots.
+
+## Accuracy
+
+Execution accuracy on beta, Nova Pro at temperature 0, one run per question. Full tables:
+`eval/scores/20261219T191736Z-bd7fd8d.md`.
+
+| | first (baseline_v1) | final |
+|---|---|---|
+| Answer key (95 pairs) | 71/95 (74.7%) | 82/95 (86.3%) |
+| Hold-out (12 pairs) | 6/12 (50.0%) | 10/12 (83.3%) |
+
+Both columns use the same compare rule (with the old 2-decimal rounding the first figures were 72/95
+and 7/12: rounding had let two wrong ratios pass). The final 82/95 combines one full run with a
+re-score of the 10 payments pairs, and the hold-out is small: one pair is 8 points.
+
+What changed:
+
+- Answer key: units sold and line value count only orders that count; reworded or replaced pairs with
+  no single or no real answer; four pilot questions added.
+- Semantic YAML: rules for units sold, discounts, counting people by `customer_id`, EXISTS instead of
+  join, weeks and months, unpaid refunds; `fact_order_items` joins `fact_returns`.
+- Prompt `text2sql_v2`: `_ts` columns are UTC, divide as double, one row per group, one row for
+  "how many".
+- Guard: the query's own CTE is no longer rewritten to an agent table of the same name.
+
+A second round of fixes scored lower (79/95) and was reverted. Known gap: for New York clock times the
+right filter is `order_ts >= TIMESTAMP '2026-10-02 20:00:00 America/New_York'`; `order_ts` is a
+timestamp with time zone, and casting the converted value to `timestamp` gives UTC again.

@@ -48,7 +48,7 @@ THROTTLED = ("ThrottlingException", "TooManyRequestsException", "ServiceUnavaila
              "ModelNotReadyException")
 PREFIX = "eval_runs/"
 SCORES = ROOT / "eval" / "scores"
-HEADER = "PROVISIONAL: answer key not yet reviewed"  # until eval/REVIEW.md is reviewed
+HOLDOUT = ROOT / "eval" / "holdout.yaml"
 FAILURE_TYPES = ("sql_error", "empty", "wrong_numbers", "wrong_shape", "false_refusal",
                  "missed_refusal", "timeout")
 USD_PER_TB, MIN_BYTES_PER_QUERY = 5.0, 10 * 1024 * 1024  # Athena us-east-1
@@ -181,7 +181,6 @@ def markdown(manifest: dict, rows: list, total: int, nova_calls: int, rescored: 
     tokens_out = sum(r["output_tokens"] for r in rows)
     billed = sum(r["athena_billed_bytes"] for r in rows)
     lines = [
-        f"{HEADER}\n",
         f"# Text-to-SQL score, run {manifest['run_id']}{', rescored' if rescored else ''}\n",
         f"Execution accuracy (eval/compare.py), one run per question, temperature 0. UTC "
         f"{manifest['utc']}, git `{manifest['git_sha'][:7]}`, "
@@ -299,19 +298,41 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--gold-only", action="store_true",
                         help="run the pinned gold SQL only: no Nova, nothing written")
+    parser.add_argument("--holdout", action="store_true", help="use eval/holdout.yaml")
+    parser.add_argument("--ids", help="comma-separated pair ids: score only these")
+    parser.add_argument("--cap", type=int, default=CAP, help="most Nova Pro requests")
+    parser.add_argument("--snapshots-of", metavar="RUN_ID",
+                        help="pin to the snapshots of a saved run, not the latest")
+    parser.add_argument("--rows-out", help="also write the verdicts (no data) to this JSON file")
     parser.add_argument("--rescore", metavar="RUN_ID",
                         help="judge a saved run again: gold SQL only, no Nova")
     args = parser.parse_args(argv)
+    key = load_eval(HOLDOUT) if args.holdout else load_eval()
+    if args.ids:
+        wanted = set(args.ids.split(","))
+        key = [p for p in key if p["id"] in wanted]
+
+    def dump(rows):
+        if args.rows_out:
+            Path(args.rows_out).write_text(json.dumps(rows, indent=1))
+
     if args.rescore:
         import boto3  # the caller's own login reads eval_runs/
 
         path, rows = rescore(args.rescore, boto3.client("s3", region_name="us-east-1"),
-                             A.RoleSession(STAGE).client, load_eval())
+                             A.RoleSession(STAGE).client, key)
+        dump(rows)
         say(f"wrote {path.relative_to(ROOT)}: {share(rows)}; no Nova calls")
         return 0
-    pairs, budget = load_eval(), Budget()
+    pairs, budget = key, Budget(args.cap)
     clients = ThreadClients(budget)
-    pins = S.latest_snapshots(clients("athena"), STAGE)
+    if args.snapshots_of:
+        import boto3
+
+        pins = load_run(boto3.client("s3", region_name="us-east-1"),
+                        args.snapshots_of)[0]["snapshot_ids"]
+    else:
+        pins = S.latest_snapshots(clients("athena"), STAGE)
     say(f"snapshots of {len(pins)} tables recorded")
     if args.gold_only:
         bad = 0
@@ -366,6 +387,7 @@ def main(argv=None) -> int:
     SCORES.mkdir(exist_ok=True)
     path = SCORES / f"{manifest['run_id']}.md"
     path.write_text(markdown(manifest, rows, len(pairs), budget.used))
+    dump(rows)
     say(f"wrote {path.relative_to(ROOT)}: {share(rows)}; Nova calls {budget.used}")
     if unscored:
         say(f"not scored: {', '.join(sorted(unscored))}")
