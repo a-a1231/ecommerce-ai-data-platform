@@ -173,6 +173,7 @@ definitions:
   counts on the delivery day).
 - Average order value (AOV) = revenue divided by the number of orders that count for revenue. Per day
   it is daily_revenue.aov; over several days use SUM(revenue) / SUM(orders), never AVG(aov).
+- 'Discount on orders = SUM(fact_orders.discount_amount). fact_order_items.line_discount_amount splits it over lines and does not add up exactly: use it only for questions about lines or products.'
 rules:
 - For revenue or order counts that matter to the business filter counts_for_revenue = true (it already
   excludes test and cancelled orders).
@@ -184,6 +185,8 @@ rules:
 - order_date is the day the order was placed; delivered_date and shipped_date are null until it happens.
 - 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
   join, never to look up a real customer or try to reverse them.'
+- 'To keep only orders that have a return, payment or line and add up an order amount, filter with EXISTS. Do not join and do not GROUP BY order_id.'
+- 'To count or group people use customer_id. customer_key is a customer version used to join dim_customer; its ''unknown'' value covers many different customers, so GROUP BY or COUNT(DISTINCT) on it merges them.'
 synonyms:
 - sales
 - purchases

@@ -74,8 +74,11 @@ joins:
 - to: dim_date
   'on': fact_order_items.order_date = dim_date.calendar_date
   relationship: many_to_one
+- to: fact_returns
+  'on': fact_order_items.order_item_id = fact_returns.order_item_id
+  relationship: one_to_many
 definitions:
-- Units sold = SUM(quantity) over lines of non-test orders.
+- 'Units sold and line value = SUM(quantity) / SUM(line_amount) over lines whose order has fact_orders.counts_for_revenue = true (join on order_id).'
 - 'line_amount = quantity * unit_price - line discount: before tax and shipping, NOT net of refunds, and
   the lines of cancelled orders are included, so it is not ''revenue'' as the business defines it (see
   fact_orders.net_revenue_amount).'
@@ -94,5 +97,4 @@ synonyms:
 - units
 samples:
 - question: What are the 5 best-selling products by units?
-  sql: SELECT p.product_name, SUM(i.quantity) AS units FROM fact_order_items i JOIN dim_product p ON p.product_key
-    = i.product_key WHERE NOT i.is_test_order GROUP BY p.product_name ORDER BY units DESC LIMIT 5
+  sql: SELECT p.product_name, SUM(i.quantity) AS units FROM fact_order_items i JOIN fact_orders o ON o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key WHERE o.counts_for_revenue GROUP BY p.product_name ORDER BY units DESC, p.product_name LIMIT 5

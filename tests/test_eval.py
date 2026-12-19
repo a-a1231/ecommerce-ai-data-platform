@@ -22,12 +22,13 @@ SEMANTIC = {p.stem: yaml.safe_load(p.read_text())
             for p in sorted((ROOT / "semantic").glob("*.yaml"))}
 SAMPLES = [s["question"] for d in SEMANTIC.values() for s in d["samples"]]
 PILOT = [q for q in (ROOT / "eval" / "pilot_questions.txt").read_text().splitlines() if q]
+HOLDOUT = gc.load_eval(ROOT / "eval" / "holdout.yaml")
 SQL_PAIRS = [p for p in PAIRS if p.get("gold_sql")]
 OOS = [p for p in PAIRS if not p.get("gold_sql")]
 
 
 def test_size_categories_and_difficulties():
-    assert 80 <= len(PAIRS) <= 100 and len(SAMPLES) == 18 and len(PILOT) == 6
+    assert 80 <= len(PAIRS) <= 100 and len(SAMPLES) == 19 and len(PILOT) == 6
     assert {p["category"] for p in PAIRS} == set(gc.CATEGORIES)
     assert {p["difficulty"] for p in PAIRS} == set(gc.DIFFICULTIES)
     counts = Counter(p["category"] for p in SQL_PAIRS)
@@ -49,9 +50,11 @@ def test_five_or_six_out_of_scope_pairs_have_no_sql_and_say_so():
     assert all(p.get("expected") != "out_of_scope" for p in SQL_PAIRS)
 
 
-@pytest.mark.parametrize("question", [p["question"] for p in PAIRS])
-def test_no_eval_question_repeats_a_sample_or_a_pilot_question(question):
-    for other in SAMPLES + PILOT:
+@pytest.mark.parametrize("pair", PAIRS, ids=[p["id"] for p in PAIRS])
+def test_no_eval_question_repeats_a_sample_or_a_pilot_question(pair):
+    # pairs made from the pilot on purpose (source: pilot) are only checked against the samples
+    question = pair["question"]
+    for other in SAMPLES + ([] if pair.get("source") == "pilot" else PILOT):
         assert gc.similar(question, other) <= gc.SIMILAR, (question, other)
 
 
@@ -59,12 +62,24 @@ def test_no_duplicates_inside_the_eval_set():
     assert gc.duplicates(PAIRS) == {}
 
 
+def test_the_holdout_is_new_and_covers_every_area():
+    assert 10 <= len(HOLDOUT) <= 14
+    assert {p["category"] for p in HOLDOUT} == set(gc.CATEGORIES)
+    assert sum(p["difficulty"] == "trap" for p in HOLDOUT) >= 3
+    assert not {p["id"] for p in HOLDOUT} & {p["id"] for p in PAIRS}
+    assert gc.duplicates(PAIRS + HOLDOUT) == {}
+    for pair in HOLDOUT:
+        for other in SAMPLES + PILOT + [p["question"] for p in PAIRS]:
+            assert gc.similar(pair["question"], other) <= gc.SIMILAR, (pair["id"], other)
+
+
 def schema():
     return {t: {c["name"]: "varchar" for c in d["columns"] if c["masked"] != "dropped"}
             for t, d in SEMANTIC.items()}
 
 
-@pytest.mark.parametrize("pair", SQL_PAIRS, ids=[p["id"] for p in SQL_PAIRS])
+@pytest.mark.parametrize("pair", SQL_PAIRS + HOLDOUT,
+                         ids=[p["id"] for p in SQL_PAIRS + HOLDOUT])
 def test_every_gold_sql_passes_the_guard_and_uses_real_columns_and_breaks_no_rule(pair):
     ok, final, reason, _ = guard.check(pair["gold_sql"])
     assert ok, reason
@@ -159,4 +174,4 @@ def test_review_md_has_every_flagged_pair_and_twenty_unflagged_with_the_seed():
     assert "### p-003" in text and "### p-009" in text and "**Flag:** why" in text
     assert text.count("### ") == 22 and f"Random({gc.SEED})" in text
     assert text == gc.review_markdown(pairs, run, flags)  # fixed seed: same file every time
-    assert "['4']" not in text  # only the first 3 rows
+    assert "['1']" not in text and "First 3 rows" not in text  # no result rows in the repo

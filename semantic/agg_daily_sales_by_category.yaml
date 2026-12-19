@@ -43,11 +43,11 @@ rules:
 - 'Never add orders across categories to get a total number of orders: an order with items in two categories
   is counted in both. Use daily_revenue.orders for totals.'
 - For revenue as the business defines it use daily_revenue, not this table.
+- 'units and revenue_amount include the lines of cancelled orders. For units sold or line value as the business defines them use fact_order_items joined to fact_orders with counts_for_revenue, not this table.'
 synonyms:
 - category sales
 - sales by category
 - category performance
 samples:
 - question: Which categories sold the most units and line revenue?
-  sql: SELECT category, SUM(units) AS units, SUM(revenue_amount) AS line_revenue FROM agg_daily_sales_by_category
-    GROUP BY category ORDER BY line_revenue DESC
+  sql: SELECT p.category, SUM(i.quantity) AS units, SUM(i.line_amount) AS line_value FROM fact_order_items i JOIN fact_orders o ON o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key WHERE o.counts_for_revenue GROUP BY p.category ORDER BY line_value DESC

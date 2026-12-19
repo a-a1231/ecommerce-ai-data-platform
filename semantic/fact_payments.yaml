@@ -81,6 +81,9 @@ rules:
 - Exclude failed payments (is_failed = true) from any money total.
 - Never add payment_amount to an order-level amount from fact_orders in one query without aggregating
   payments per order first.
+- 'A question about payments counts all payment rows, failed ones included, unless it asks about successful
+  payments or money. Join fact_orders and filter counts_for_revenue only when the question asks about orders
+  or revenue, never for a question about payments.'
 synonyms:
 - transactions
 - card payments

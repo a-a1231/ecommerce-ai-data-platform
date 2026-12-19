@@ -99,6 +99,9 @@ definitions:
   Never convert a date column again.
 rules:
 - Use is_business_day for working-day questions; is_weekend is Saturday and Sunday.
+- 'To group or label by week use week_start_date (the Monday), not week_of_year.'
+- 'To find the weeks or months that have data, join the fact date column to dim_date.calendar_date and take DISTINCT week_start_date; the Monday itself may have no data.'
+- 'To group by month keep the year with the month: use month_start_date, or date_trunc(''month'', ...); never group by the month number or EXTRACT(MONTH ...) alone.'
 synonyms:
 - calendar
 - dates
@@ -110,3 +113,5 @@ samples:
 - question: How many business days does each month of 2026 have?
   sql: SELECT month, COUNT(*) AS business_days FROM dim_date WHERE year = 2026 AND is_business_day GROUP
     BY month ORDER BY month
+- question: Which months have any completed orders?
+  sql: SELECT DISTINCT d.year, d.month FROM completed_orders c JOIN dim_date d ON d.calendar_date = c.delivery_day ORDER BY d.year, d.month

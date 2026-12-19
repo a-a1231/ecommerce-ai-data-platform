@@ -62,12 +62,24 @@ def test_two_gold_columns_with_the_same_values_need_two_returned_columns():
 
 
 @pytest.mark.parametrize("gold,got,same", [
-    ("118.45", "118.4500001", True), ("2.005", "2.01", True), ("10", "10.00", True),
-    ("1234567.5", "1.2345675E6", True), ("0.004", "-0.004", True), ("1.00", "1.01", False),
+    ("118.45", "118.4500001", True), ("10", "10.00", True), ("1234567.5", "1.2345675E6", True),
+    ("116.92", "116.9239", True), ("0.0769", "0.07692", True), ("3.707", "3.71", True),
+    ("1.00", "1.01", False), ("1.8467", "1.8515", False), ("0", "0.0001", False),
+    ("2889", "2886", False), ("100000", "100001", False),
     ("B01", "B02", False), ("NaN", "NaN", True), ("true", "false", False),
 ])
-def test_numbers_are_rounded_to_two_decimals(gold, got, same):
+def test_non_integer_numbers_are_equal_within_a_tenth_of_a_percent(gold, got, same):
     assert check([[gold]], [[got]]).correct is same
+
+
+def test_close_numbers_must_still_pair_with_the_right_row():
+    assert check([["a", "1.5000"], ["b", "1.5001"]], [["a", "1.5000"], ["b", "1.5001"]]).correct
+    assert not check([["a", "1.5"], ["b", "2.5"]], [["a", "2.5001"], ["b", "1.5001"]]).correct
+
+
+def test_a_midnight_timestamp_equals_its_date():
+    assert check([["2026-09-01"]], [["2026-09-01 00:00:00.000000 UTC"]]).correct
+    assert not check([["2026-09-01"]], [["2026-09-01 04:00:00.000000 UTC"]]).correct
 
 
 def test_null_equals_null_and_nothing_else():
@@ -187,7 +199,7 @@ def test_the_score_file_has_totals_and_failures_but_no_rows():
            "attempts": 1, "input_tokens": 10, "output_tokens": 2, "usd": 0.001,
            "athena_bytes": 5, "athena_billed_bytes": score.MIN_BYTES_PER_QUERY}
     text = score.markdown(S.manifest(PINS, "abc"), [row], 91, 1)
-    assert text.startswith("PROVISIONAL: answer key not yet reviewed\n")
+    assert "PROVISIONAL" not in text
     assert "**Overall: 0/1 = 0.0%**" in text and "| sal-001 | empty |" in text
     assert "| sales | 0/1 | 0.0% |" in text and "| empty | 1 |" in text
     assert "Scored 1 of 91" in text
@@ -252,7 +264,7 @@ def test_rescore_runs_only_the_pinned_gold_sql_against_the_saved_results(tmp_pat
     assert all(f"FOR VERSION AS OF {PINS['fact_orders']}" in q for q in queries)
     assert path.name == f"{manifest['run_id']}-rescore-20261220T083000Z.md"
     text = path.read_text()
-    assert text.startswith(score.HEADER) and "**Overall: 2/3 = 66.7%**" in text
+    assert "**Overall: 2/3 = 66.7%**" in text
     assert "Gold SQL changed since the run: b" in text
     assert "Not scored: old (the question has changed), new (not in the run)" in text
     assert "no longer in the answer key: gone" in text

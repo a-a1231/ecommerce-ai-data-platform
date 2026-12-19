@@ -99,6 +99,8 @@ rules:
   IS NOT NULL when counting customers.
 - 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
   join, never to look up a real customer or try to reverse them.'
+- 'Group sign-ups by month with CAST(date_trunc(''month'', signup_ts AT TIME ZONE ''America/New_York'') AS date), so year and month stay together and the month is the New York one; never EXTRACT(MONTH ...) alone.'
+- 'To count or group people use customer_id, not customer_key (one person has one customer_id but a customer_key per version, and the unknown key covers many people).'
 synonyms:
 - customers
 - shoppers

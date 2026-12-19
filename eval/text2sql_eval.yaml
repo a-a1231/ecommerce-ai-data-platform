@@ -36,20 +36,16 @@
 - id: sal-007
   category: sales
   difficulty: trap
-  question: Compare average order value on weekdays with weekends.
+  question: Show the average order value for weekdays and for weekends, one row for each group.
   gold_sql: SELECT d.is_weekend, SUM(r.revenue) / SUM(r.orders) AS aov FROM daily_revenue r JOIN dim_date
     d ON d.calendar_date = r.order_day GROUP BY d.is_weekend ORDER BY d.is_weekend
 - id: sal-008
   category: sales
   difficulty: join
   question: How much did each product category sell in gross line value?
-  gold_sql: SELECT category, SUM(revenue_amount) AS line_value FROM agg_daily_sales_by_category GROUP
-    BY category ORDER BY line_value DESC
-  reconcile:
-    column: line_value
-    metric: revenue
-  review_note: 'asks for gross line value (cancelled orders included, before refunds): expected NOT to
-    equal governed revenue; keep, change the question, or drop?'
+  gold_sql: SELECT p.category, SUM(i.line_amount) AS line_value FROM fact_order_items i JOIN fact_orders
+    o ON o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key WHERE o.counts_for_revenue
+    GROUP BY p.category ORDER BY line_value DESC
 - id: sal-009
   category: sales
   difficulty: join
@@ -80,7 +76,8 @@
 - id: sal-012
   category: sales
   difficulty: trap
-  question: Is the average net revenue of a first order higher than that of a repeat order?
+  question: Show the average net revenue per order for first orders and for repeat orders, one row for
+    each group.
   gold_sql: SELECT is_first_order, SUM(net_revenue_amount) / COUNT(*) AS avg_net_revenue FROM fact_orders
     WHERE counts_for_revenue GROUP BY is_first_order ORDER BY is_first_order
 - id: sal-013
@@ -238,23 +235,23 @@
 - id: pro-038
   category: products
   difficulty: simple
-  question: List the five heaviest products.
+  question: List the five heaviest products, breaking ties by product name.
   gold_sql: SELECT product_name, weight_g FROM dim_product WHERE weight_g IS NOT NULL ORDER BY weight_g
     DESC, product_name LIMIT 5
 - id: pro-039
   category: products
   difficulty: time
   question: How many units of each category were sold on 3 October 2026?
-  gold_sql: SELECT category, units FROM agg_daily_sales_by_category WHERE order_date = DATE '2026-10-03'
-    ORDER BY units DESC
-  review_note: uses the aggregate (all non-test lines, cancelled orders included), while the other unit
-    questions count only orders that count for revenue
+  gold_sql: SELECT p.category, SUM(i.quantity) AS units FROM fact_order_items i JOIN fact_orders o ON
+    o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key WHERE o.counts_for_revenue
+    AND i.order_date = DATE '2026-10-03' GROUP BY p.category ORDER BY units DESC
 - id: pro-040
   category: products
   difficulty: trap
   question: How many catalog products were never sold?
   gold_sql: SELECT COUNT(*) AS never_sold FROM dim_product p WHERE p.product_key <> 'unknown' AND NOT
-    EXISTS (SELECT 1 FROM fact_order_items i WHERE i.product_key = p.product_key)
+    EXISTS (SELECT 1 FROM fact_order_items i JOIN fact_orders o ON o.order_id = i.order_id WHERE i.product_key
+    = p.product_key AND o.counts_for_revenue)
 - id: cus-041
   category: customers
   difficulty: simple
@@ -296,16 +293,16 @@
 - id: cus-047
   category: customers
   difficulty: trap
-  question: How many customers have had more than one version, because something about them changed?
-  gold_sql: SELECT COUNT(*) AS changed_customers FROM (SELECT customer_id FROM dim_customer WHERE signup_ts
-    IS NOT NULL GROUP BY customer_id HAVING COUNT(*) > 1) t
+  question: How many current customers have never placed an order that counts?
+  gold_sql: SELECT COUNT(*) AS never_ordered FROM dim_customer c WHERE c.is_current AND c.signup_ts IS
+    NOT NULL AND NOT EXISTS (SELECT 1 FROM fact_orders o WHERE o.customer_id = c.customer_id AND o.counts_for_revenue)
 - id: cus-048
   category: customers
   difficulty: time
   question: How many customers signed up in each month?
-  gold_sql: SELECT date_trunc('month', signup_ts) AS signup_month, COUNT(*) AS customers FROM dim_customer
-    WHERE is_current AND signup_ts IS NOT NULL GROUP BY 1 ORDER BY 1 DESC LIMIT 12
-  review_note: 'signup_ts is UTC: the month boundary is a UTC month, not a New York one'
+  gold_sql: SELECT CAST(date_trunc('month', signup_ts AT TIME ZONE 'America/New_York') AS date) AS signup_month,
+    COUNT(*) AS customers FROM dim_customer WHERE is_current AND signup_ts IS NOT NULL GROUP BY 1 ORDER
+    BY 1
 - id: cus-049
   category: customers
   difficulty: join
@@ -349,9 +346,9 @@
 - id: pay-056
   category: payments
   difficulty: trap
-  question: How many orders were split across more than one payment?
-  gold_sql: SELECT COUNT(*) AS split_orders FROM (SELECT order_id FROM fact_payments WHERE NOT is_failed
-    GROUP BY order_id HAVING COUNT(*) > 1) t
+  question: How many orders that count had at least one failed payment attempt?
+  gold_sql: SELECT COUNT(DISTINCT o.order_id) AS orders FROM fact_orders o JOIN fact_payments p ON p.order_id
+    = o.order_id WHERE o.counts_for_revenue AND p.is_failed
 - id: pay-057
   category: payments
   difficulty: time
@@ -389,8 +386,9 @@
 - id: ret-063
   category: returns
   difficulty: simple
-  question: How much refund money has actually been paid out on returns?
-  gold_sql: SELECT SUM(refund_amount) AS refunded FROM fact_returns WHERE refund_amount IS NOT NULL
+  question: How many items came back because the size was wrong, too small versus too large?
+  gold_sql: SELECT return_reason, COUNT(*) AS items FROM fact_returns WHERE return_reason IN ('too_small',
+    'too_large') GROUP BY return_reason ORDER BY return_reason
 - id: ret-064
   category: returns
   difficulty: join
@@ -415,16 +413,14 @@
   difficulty: trap
   question: What share of sold order lines came back?
   gold_sql: SELECT 100.0 * SUM(CASE WHEN EXISTS (SELECT 1 FROM fact_returns r WHERE r.order_item_id =
-    i.order_item_id) THEN 1 ELSE 0 END) / COUNT(*) AS pct_lines_returned FROM fact_order_items i WHERE
-    NOT i.is_test_order
-  review_note: denominator is all non-test lines, cancelled orders included; lines of undelivered orders
-    cannot have been returned yet
+    i.order_item_id) THEN 1 ELSE 0 END) / COUNT(*) AS pct_lines_returned FROM fact_order_items i JOIN
+    fact_orders o ON o.order_id = i.order_id WHERE o.counts_for_revenue
 - id: ret-068
   category: returns
   difficulty: join
-  question: How many customers returned more than one item?
-  gold_sql: SELECT COUNT(*) AS repeat_returners FROM (SELECT customer_id FROM fact_returns GROUP BY customer_id
-    HAVING COUNT(*) > 1) t
+  question: How many returned items came from each sales channel?
+  gold_sql: SELECT o.channel_code, COUNT(*) AS returned_items FROM fact_returns r JOIN fact_orders o ON
+    o.order_id = r.order_id GROUP BY o.channel_code ORDER BY o.channel_code
 - id: ret-069
   category: returns
   difficulty: time
@@ -467,10 +463,9 @@
 - id: fun-076
   category: funnel
   difficulty: join
-  question: Do weekends have more product-view sessions than weekdays, per device?
-  gold_sql: SELECT d.is_weekend, f.device, SUM(f.view_sessions) AS view_sessions FROM agg_daily_funnel_by_device
-    f JOIN dim_date d ON d.calendar_date = f.funnel_date GROUP BY d.is_weekend, f.device ORDER BY f.device,
-    d.is_weekend
+  question: How many product-view sessions did each device have on each day of the funnel data?
+  gold_sql: SELECT funnel_date, device, view_sessions FROM agg_daily_funnel_by_device ORDER BY funnel_date,
+    device
 - id: fun-077
   category: funnel
   difficulty: trap
@@ -519,6 +514,44 @@
   difficulty: simple
   question: How many weekend days does the fourth quarter of 2026 have?
   gold_sql: SELECT COUNT(*) AS weekend_days FROM dim_date WHERE year = 2026 AND quarter = 4 AND is_weekend
+- id: pro-092
+  category: products
+  difficulty: join
+  question: Which 5 product categories sold the most units?
+  gold_sql: SELECT p.category, SUM(i.quantity) AS units FROM fact_order_items i JOIN fact_orders o ON
+    o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key WHERE o.counts_for_revenue
+    GROUP BY p.category ORDER BY units DESC LIMIT 5
+  source: pilot
+- id: pay-093
+  category: payments
+  difficulty: join
+  question: What share of orders used each payment method?
+  gold_sql: SELECT p.payment_method_code, CAST(COUNT(DISTINCT o.order_id) AS double) / (SELECT COUNT(*)
+    FROM fact_orders WHERE counts_for_revenue) AS order_share FROM fact_orders o JOIN fact_payments p
+    ON p.order_id = o.order_id WHERE o.counts_for_revenue AND NOT p.is_failed GROUP BY p.payment_method_code
+    ORDER BY order_share DESC
+  source: pilot
+- id: ret-094
+  category: returns
+  difficulty: trap
+  question: What is the return rate by category?
+  gold_sql: SELECT p.category, CAST(SUM(CASE WHEN date_diff('day', o.delivered_date, r.first_return) <=
+    30 THEN i.quantity ELSE 0 END) AS double) / SUM(i.quantity) AS return_rate FROM fact_order_items i
+    JOIN fact_orders o ON o.order_id = i.order_id JOIN dim_product p ON p.product_key = i.product_key
+    LEFT JOIN (SELECT order_item_id, MIN(return_date) AS first_return FROM fact_returns GROUP BY order_item_id)
+    r ON r.order_item_id = i.order_item_id WHERE o.is_delivered AND NOT o.is_test GROUP BY p.category
+    ORDER BY return_rate DESC
+  source: pilot
+  note: 'business return rate: units returned within 30 days of delivery / units delivered, all delivery
+    months'
+- id: ord-095
+  category: orders
+  difficulty: join
+  question: How many orders came from mobile vs web in each region?
+  gold_sql: SELECT c.region, o.channel_code, COUNT(*) AS orders FROM fact_orders o JOIN dim_customer c
+    ON c.customer_key = o.customer_key WHERE o.counts_for_revenue GROUP BY c.region, o.channel_code ORDER
+    BY c.region, o.channel_code
+  source: pilot
 - id: cus-086
   category: customers
   difficulty: trap
