@@ -184,3 +184,26 @@ What changed:
 A second round of fixes scored lower (79/95) and was reverted. Known gap: for New York clock times the
 right filter is `order_ts >= TIMESTAMP '2026-10-02 20:00:00 America/New_York'`; `order_ts` is a
 timestamp with time zone, and casting the converted value to `timestamp` gives UTC again.
+
+## CI accuracy gate
+
+Job `eval-gate` in `.github/workflows/ci.yml`. It scores the whole answer key (never the hold-out)
+when a pull request changes `semantic/`, `prompts/`, `agent/` or `eval/` and comes from this
+repository; any other PR passes in seconds. It assumes `edp-beta-ci-eval` (pull_request runs only),
+which may assume the agent role and use the Gold bucket's `eval_runs/`. A run costs about $0.60 of
+Nova Pro and takes about 10 minutes.
+
+`eval/gate.py <run_id>` fails when the run has fewer than baseline - 1 correct pairs, when a category
+loses 2 or more, when a pair was not scored, or when the baseline has another compare rule version
+(`eval/compare.py` `VERSION`). The job summary shows the table against the baseline, the regressed
+and improved ids, the Nova calls and the cost.
+
+Update the baseline (it never updates itself) after a run that should become the new floor, from the
+laptop, then commit the file:
+
+```bash
+.venv/bin/python eval/gate.py --write-baseline <run_id>
+```
+
+The run's snapshots must still exist (the agent tables' old snapshots can be expired).
+

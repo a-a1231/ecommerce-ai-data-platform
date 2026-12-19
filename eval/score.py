@@ -5,7 +5,8 @@
     .venv/bin/python eval/score.py --rescore <run_id>   # AWS, no Nova: judge a saved run again
 
 The agent runs as in agent/ask.py (retrieval, prompt, guard, one retry, log), except that no Nova
-Lite answer is written, both SQLs are pinned to the run's snapshots and the log says source="eval".
+Lite answer is written, both SQLs are pinned to the run's snapshots and the log says source="eval"
+("ci" with --source ci). The last line printed is the run id.
 One run per question, 1 worker (Nova throttles), at most 200 Nova Pro calls in all. Per question the
 full record (SQL and both results' rows) goes to s3://edp-beta-gold-<account>/eval_runs/<run_id>/,
 written with the caller's own login, not the agent role. The repository only gets
@@ -127,12 +128,12 @@ def run_gold(pair: dict, pins: dict, client) -> athena.Result:
     return result
 
 
-def score_one(pair: dict, pins: dict, clients, semantic: dict):
+def score_one(pair: dict, pins: dict, clients, semantic: dict, source: str = "eval"):
     """(record for S3, row for the summary), or None when the agent could not be run."""
     gold = run_gold(pair, pins, clients("athena")) if pair.get("gold_sql") else None
     answer = A.ask(pair["question"], stage=STAGE, clients=clients, semantic=semantic,
                    transform_sql=lambda sql: S.pin(sql, pins, STAGE), answer_line=False,
-                   source="eval")
+                   source=source)
     if model_failed(answer):
         return None
     verdict = judge(pair, answer, gold)
@@ -303,6 +304,8 @@ def main(argv=None) -> int:
     parser.add_argument("--cap", type=int, default=CAP, help="most Nova Pro requests")
     parser.add_argument("--snapshots-of", metavar="RUN_ID",
                         help="pin to the snapshots of a saved run, not the latest")
+    parser.add_argument("--source", choices=("eval", "ci"), default="eval",
+                        help="the source field of the agent's log lines")
     parser.add_argument("--rows-out", help="also write the verdicts (no data) to this JSON file")
     parser.add_argument("--rescore", metavar="RUN_ID",
                         help="judge a saved run again: gold SQL only, no Nova")
@@ -365,7 +368,7 @@ def main(argv=None) -> int:
     def work(pair):
         if budget.refused:
             return None
-        return score_one(pair, pins, clients, semantic)
+        return score_one(pair, pins, clients, semantic, args.source)
 
     with ThreadPoolExecutor(WORKERS) as pool:
         futures = {pool.submit(work, p): p for p in pairs}
@@ -391,6 +394,7 @@ def main(argv=None) -> int:
     say(f"wrote {path.relative_to(ROOT)}: {share(rows)}; Nova calls {budget.used}")
     if unscored:
         say(f"not scored: {', '.join(sorted(unscored))}")
+    print(manifest["run_id"], flush=True)  # the last line: ci.yml hands it to eval/gate.py
     return 1 if unscored else 0
 
 

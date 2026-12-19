@@ -22,7 +22,7 @@ FIELDS = ("ts", "question", "retrieved_tables", "sql_generated", "sql_final", "g
           "guard_reason", "status", "rows_returned", "truncated", "bytes_scanned",
           "latency_llm_ms", "latency_athena_ms", "model_id", "prompt_version", "error",
           "attempt", "answer_model_id", "input_tokens", "output_tokens", "out_of_scope",
-          "source")  # source: "ask" or "eval". The columns of the Glue table text2sql_log.
+          "source")  # source: "ask", "eval" or "ci". The columns of the Glue table text2sql_log.
 NUMBERS = ("rows_returned", "bytes_scanned", "latency_llm_ms", "latency_athena_ms")
 
 

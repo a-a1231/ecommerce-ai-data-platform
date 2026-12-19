@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 
 import sqlglot
 
+VERSION = "2"  # of these rules; eval/baseline.json records it (1 = 2-decimal rounding)
 TOLERANCE = Decimal("0.001")  # relative, for non-integer numbers
 MIDNIGHT = re.compile(r"^(\d{4}-\d{2}-\d{2}) 00:00:00(?:\.0+)?(?: UTC)?$")
 

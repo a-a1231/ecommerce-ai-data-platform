@@ -342,7 +342,7 @@
   difficulty: join
   question: Which payment method had the most money refunded?
   gold_sql: SELECT payment_method_code, SUM(refund_amount) AS refunded FROM fact_payments GROUP BY payment_method_code
-    ORDER BY refunded DESC
+    ORDER BY refunded DESC, payment_method_code LIMIT 1
 - id: pay-056
   category: payments
   difficulty: trap

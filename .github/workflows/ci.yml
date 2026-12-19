@@ -9,7 +9,7 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Read-only token. No secrets and no AWS calls in this workflow.
+# Read-only token. No secrets. The only AWS calls are in the eval-gate job (role edp-beta-ci-eval).
 permissions:
   contents: read
 
@@ -28,6 +28,7 @@ jobs:
       cdk: ${{ steps.filter.outputs.cdk }}
       dbt: ${{ steps.filter.outputs.dbt }}
       dag: ${{ steps.filter.outputs.dag }}
+      eval: ${{ steps.filter.outputs.eval }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -51,6 +52,11 @@ jobs:
             dag:
               - 'airflow/**'
               - '.github/workflows/ci.yml'
+            eval:
+              - 'semantic/**'
+              - 'prompts/**'
+              - 'agent/**'
+              - 'eval/**'
 
   tests:
     runs-on: ubuntu-latest
@@ -230,3 +236,55 @@ jobs:
       - run: pip install -r dbt/requirements.txt
       - run: dbt parse --project-dir dbt --profiles-dir dbt
       - run: dbt ls --project-dir dbt --profiles-dir dbt
+
+  # The text-to-SQL accuracy gate (docs/text_to_sql.md, "CI accuracy gate"): score the whole answer
+  # key on beta (Athena + Nova Pro) and compare with eval/baseline.json. The job always runs, so it
+  # can be a required check: with nothing to score it succeeds in seconds. Fork PRs are never scored
+  # (GitHub gives them no OIDC token). The hold-out is never scored here.
+  eval-gate:
+    needs: changes
+    # not the default success(): a skipped job would count as a passed check when `changes` failed
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: eval-gate-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: us-east-1
+      SCORE: >-
+        ${{ needs.changes.outputs.eval == 'true' &&
+        github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - name: Stop if the changed paths are unknown
+        if: needs.changes.result != 'success'
+        run: exit 1
+      - name: Nothing to score
+        if: env.SCORE != 'true'
+        run: echo "Not scored (no change in semantic/, prompts/, agent/ or eval/, or a fork PR)."
+      - uses: actions/checkout@v7
+        if: env.SCORE == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        if: env.SCORE == 'true'
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+        if: env.SCORE == 'true'
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6 (v6.3.3)
+        if: env.SCORE == 'true'
+        with:
+          role-to-assume: arn:aws:iam::496744632397:role/edp-beta-ci-eval
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Score the answer key and compare with the baseline
+        if: env.SCORE == 'true'
+        shell: bash
+        run: |
+          python eval/score.py --source ci --cap 150 | tee "$RUNNER_TEMP/score.log"
+          python eval/gate.py "$(tail -n 1 "$RUNNER_TEMP/score.log")"
