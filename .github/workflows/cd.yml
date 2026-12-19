@@ -7,14 +7,17 @@ on:
   push:
     branches: [main]
     # A push whose changed files are ALL in these paths (or are *.md) does not deploy: nothing here is
-    # part of what CDK deploys or what the stage check tests (semantic/ is read by Airflow's mount
-    # and by tests, never deployed). Any other file in the push deploys as before.
+    # part of what CDK deploys or what the stage check tests (semantic/, agent/, eval/ and prompts/text2sql* run
+    # locally or in tests; Airflow only mounts semantic/, nothing is deployed from them). Any other file in the push deploys as before.
     paths-ignore:
       - 'docs/**'
       - 'tests/**'
       - 'sql/flink/**'
       - 'scripts/**'
       - 'semantic/**'
+      - 'agent/**'
+      - 'eval/**'
+      - 'prompts/text2sql*'
       - 'generator/**'
       - 'docker/kafka/**'
       - 'docker/flink/**'

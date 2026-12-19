@@ -55,16 +55,16 @@ columns:
   masked: kept
 - name: channel_code
   type: string
-  description: 'Sales channel: W = web, M = mobile app (as read from the source codes).'
+  description: 'Sales channel of the order: W = web, M = mobile app.'
   allowed_values:
   - W
   - M
   pii: none
   masked: kept
-  review: true
 - name: total_amount
   type: decimal(12,2)
-  description: Gross item amount before discount in USD.
+  description: Gross item amount of the order before discount, without tax and shipping (USD). What was
+    paid = total_amount - discount_amount + tax_amount + shipping_amount.
   pii: none
   masked: kept
 - name: discount_amount
@@ -176,7 +176,9 @@ definitions:
 rules:
 - For revenue or order counts that matter to the business filter counts_for_revenue = true (it already
   excludes test and cancelled orders).
-- 'Never SUM total_amount as revenue: it includes tax and shipping and ignores refunds; use net_revenue_amount.'
+- 'Never SUM total_amount as revenue: it is before discounts, ignores refunds and includes cancelled and
+  test orders (tax and shipping are NOT in it; they are separate columns). Use net_revenue_amount with
+  counts_for_revenue, or daily_revenue.'
 - 'Joining to fact_order_items, fact_payments or fact_returns repeats the order row: aggregate each side
   first, or COUNT(DISTINCT order_id).'
 - order_date is the day the order was placed; delivered_date and shipped_date are null until it happens.
@@ -189,6 +191,10 @@ synonyms:
 - transactions
 - revenue
 - orders placed
+- sales channel
+- channel
+- web orders
+- mobile orders
 samples:
 - question: How much revenue did first orders and repeat orders bring in?
   sql: SELECT is_first_order, COUNT(*) AS orders, SUM(net_revenue_amount) AS revenue FROM fact_orders

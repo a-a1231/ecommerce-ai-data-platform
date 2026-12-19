@@ -70,4 +70,3 @@ samples:
   sql: SELECT product_name, SUM(units_sold) AS units_sold, SUM(units_returned) AS units_returned, CAST(SUM(units_returned)
     AS double) / SUM(units_sold) AS return_rate FROM agg_weekly_returns_by_product GROUP BY product_name
     HAVING SUM(units_sold) >= 10 ORDER BY return_rate DESC LIMIT 5
-review: true

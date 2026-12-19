@@ -73,6 +73,9 @@ synonyms:
 - sessions
 - cart abandonment
 - checkout rate
+- web
+- mobile
+- device
 samples:
 - question: What was the checkout-to-order conversion on mobile for the latest 7 days?
   sql: SELECT funnel_date, checkout_sessions, order_sessions, checkout_to_order FROM agg_daily_funnel_by_device

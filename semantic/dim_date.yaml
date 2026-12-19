@@ -69,10 +69,10 @@ columns:
   masked: kept
 - name: is_business_day
   type: boolean
-  description: True Monday to Friday.
+  description: True for Monday to Friday. There is no holiday calendar, so public holidays count as business
+    days.
   pii: none
   masked: kept
-  review: true
 - name: is_month_end
   type: boolean
   description: True on the last day of the month.

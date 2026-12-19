@@ -41,10 +41,10 @@ columns:
   masked: kept
 - name: brand_code
   type: string
-  description: Code representing the brand of the product.
+  description: Brand code of the product, B01 to B59 (a code, not a brand name; 'unknown' for the unknown
+    member).
   pii: none
   masked: kept
-  review: true
 - name: is_active
   type: boolean
   description: Boolean flag indicating whether the product is currently active.

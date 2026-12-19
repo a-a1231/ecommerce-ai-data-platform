@@ -1,7 +1,8 @@
 # Text-to-SQL: the agent's safe area (Day 13)
 
-Status: D1-D5 built (YAML, tests, masked tables, workgroup and role). The agent itself (Task 5 and
-later) is not built yet. Files: `semantic/*.yaml`, `scripts/draft_semantic.py`,
+Status: the safe area (YAML, masked tables, workgroup, role), the guard, the Athena runner, the log and
+the agent (`agent/`) are built; the pilot and an answer key of ~90 questions (`eval/`) exist. Scoring the
+agent against the key is the next step. Files: `semantic/*.yaml`, `scripts/draft_semantic.py`,
 `scripts/build_agent_views.py`, `scripts/probe_agent_views.py`, `tests/test_semantic.py`.
 
 ## 1. Scope
@@ -38,7 +39,7 @@ Out of scope: writing data, free-form access to the lake, any non-Amazon model, 
 |---|---|
 | `order_revenue` | An intermediate model with plain `customer_id`. Its answers come from `fact_orders` (same flags and net revenue) and `daily_revenue`; one definition of revenue is easier to keep right. |
 | `dq_daily`, `dq_history` | Platform data-quality bookkeeping, not business data; nobody asks the agent about it and it only widens the surface. |
-| `agg_daily_funnel_by_segment` | The same funnel split by customer segment: summing it over segments double counts sessions (a session can have events in several segments). One funnel table, `_by_device`, with a rule against summing devices, is safer. |
+| `agg_daily_funnel_by_segment` | The same funnel split by device x product category x region (not by customer segment): summing it over categories or regions double counts sessions (a session can have events in several of them). One funnel table, `_by_device`, with a rule against summing devices, is safer. |
 
 ## 4. Masking rules
 
@@ -92,10 +93,7 @@ types and never overwrites an edited one. `tests/test_semantic.py` (CI, offline)
 structure, the columns against dbt's, and every sample with sqlglot (Trino): only the 12 tables, only
 columns that exist after masking, no dropped column.
 
-Open review items (marked `review: true`): channel codes `W`/`M`, payment method codes
-`CC/DC/PP/GC/AP`, `brand_code`, `is_business_day`, and the two aggregate tables (their numbers differ
-from the governed ones: `agg_daily_sales_by_category` is line revenue, not net revenue;
-`agg_weekly_returns_by_product` is a sales-week cohort, not "returns within 30 days of delivery").
+Review items (Day 13, Task 6, evidence in the Day 13 agent report): resolved and `review: true` removed for the channel codes (`W` web, `M` mobile: `generator/schemas.py:30`, `generator/simulate.py:303`, the fact_orders counts 6014 M / 5031 W), `brand_code` (`dbt/models/dim_product.sql:11`, `B01`-`B59`), `is_business_day` (`dbt/models/dim_date.sql:3,24`: Monday to Friday, no holidays) and the two aggregates (wording checked against their dbt SQL and against the numbers). The rule on `total_amount` is fixed: it is the gross amount before discount and **without** tax and shipping (paid = total_amount - discount_amount + tax_amount + shipping_amount, difference 0.00 on every non-failed payment). Still `review: true`: the payment method codes `CC/DC/PP/GC/AP` (no legend anywhere; the description says so).
 
 ## 7. Seed questions (about 15, two per area)
 
@@ -118,3 +116,25 @@ from the governed ones: `agg_daily_sales_by_category` is line revenue, not net r
 | 15 | Calendar | How many business days does each month of 2026 have? | `dim_date` |
 
 All 15 are samples in the YAML (a few tables carry a second one) and run in the probe.
+
+## 8. The agent (Day 13, Task 6) and the answer key (Task 7)
+
+`python -m agent.ask "question" [--json]` (beta, role `edp-beta-text2sql-agent`, workgroup
+`edp-beta-agent`; plain Python and boto3 Converse, no framework):
+
+1. `agent/retrieve.py`: word overlap of the question with each table's synonyms, names, column names
+   and descriptions (deterministic); the top 3 tables, the tables they join to, and the 2 best sample SQLs.
+2. `agent/prompt.py` + `prompts/text2sql_v1.txt`: only the chosen YAML goes to **Nova Pro** (temperature 0),
+   which answers `{"out_of_scope", "reason", "sql"}`. Out of scope: the fixed reply "I can't answer that
+   from the available data.", no SQL.
+3. `agent/guard.py` then `agent/athena.py` (30 s). A guard refusal, an Athena error or a timeout gets ONE
+   retry with the error text fed back; a second failure ends with a clean failure reply.
+4. **Nova Lite** writes one sentence from at most the first 20 rows (no rows at all: a fixed reply).
+5. Every attempt is one line in `agent_logs/` (`agent/log.py`): the Task 5 fields plus attempt,
+   answer model, tokens and `out_of_scope` (these five are in the JSON but are not columns of
+   `text2sql_log` yet: that needs a CDK change). Result rows are never logged.
+
+`eval/text2sql_eval.yaml`: the answer key (question, `gold_sql`, category, difficulty; a few out-of-scope
+questions with no SQL), written independently of the YAML samples and the pilot questions (checked by
+`tests/test_eval.py`). `eval/gold_check.py` runs every gold SQL under the role and writes
+`eval/REVIEW.md` (flagged pairs plus 20 random ones for a human). `eval/pilot.py` is the 6-question pilot.
