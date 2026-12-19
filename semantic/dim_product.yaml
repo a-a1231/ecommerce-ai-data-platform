@@ -88,6 +88,7 @@ synonyms:
 - SKUs
 - categories
 - brands
+- merchandise
 samples:
 - question: How many active products and what average list price does each category have?
   sql: SELECT category, COUNT(*) AS products, AVG(price_amount) AS avg_price FROM dim_product WHERE is_active
