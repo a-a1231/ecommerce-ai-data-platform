@@ -23,7 +23,8 @@ FIELDS = ("ts", "question", "retrieved_tables", "sql_generated", "sql_final", "g
           "latency_llm_ms", "latency_athena_ms", "model_id", "prompt_version", "error")
 # Written in the JSON as well, but NOT columns of the Glue table text2sql_log yet (its columns are
 # FIELDS; the Hive JSON SerDe ignores keys it has no column for). Exposing them takes a CDK change.
-EXTRA_FIELDS = ("attempt", "answer_model_id", "input_tokens", "output_tokens", "out_of_scope")
+EXTRA_FIELDS = ("attempt", "answer_model_id", "input_tokens", "output_tokens", "out_of_scope",
+                "source")  # source: "ask" or "eval"
 NUMBERS = ("rows_returned", "bytes_scanned", "latency_llm_ms", "latency_athena_ms")
 
 
@@ -37,7 +38,7 @@ def record(*, question: str, status: str, ts: datetime | None = None, retrieved_
            bytes_scanned: int = 0, latency_llm_ms: int = 0, latency_athena_ms: int = 0,
            model_id: str = "", prompt_version: str = "", error: str = "", attempt: int = 1,
            answer_model_id: str = "", input_tokens: int = 0, output_tokens: int = 0,
-           out_of_scope: bool = False) -> dict:
+           out_of_scope: bool = False, source: str = "ask") -> dict:
     """The log line as a dict: FIELDS in the documented order, then EXTRA_FIELDS. Raises on an
     unknown status. There is no field for result rows."""
     if status not in STATUSES:
@@ -55,7 +56,7 @@ def record(*, question: str, status: str, ts: datetime | None = None, retrieved_
     }
     out.update(attempt=int(attempt), answer_model_id=answer_model_id,
                input_tokens=int(input_tokens), output_tokens=int(output_tokens),
-               out_of_scope=bool(out_of_scope))
+               out_of_scope=bool(out_of_scope), source=source)
     assert tuple(out) == FIELDS + EXTRA_FIELDS
     return out
 

@@ -90,8 +90,12 @@ def converse(bedrock, model_id: str, system: str, user: str, max_tokens: int, cl
 
 
 def ask(question: str, *, stage: str = "beta", clients=None, semantic: dict | None = None,
-        write_log: bool = True, clock=time.monotonic, sleep=time.sleep) -> Answer:
-    """Answer one question. `clients(name)` returns a boto3 client (default: the agent role)."""
+        write_log: bool = True, clock=time.monotonic, sleep=time.sleep,
+        transform_sql=None, answer_line: bool = True, source: str = "ask") -> Answer:
+    """Answer one question. `clients(name)` returns a boto3 client (default: the agent role).
+
+    For the evaluation (eval/score.py): `transform_sql` rewrites the SQL the guard has passed
+    before it runs, `answer_line=False` skips Nova Lite, `source` goes into the log line."""
     clients = clients or RoleSession(stage).client
     semantic = semantic or retrieve.load_semantic()
     started = clock()
@@ -124,7 +128,7 @@ def ask(question: str, *, stage: str = "beta", clients=None, semantic: dict | No
             bytes_scanned=bytes_scanned, latency_llm_ms=llm_ms, latency_athena_ms=athena_ms,
             model_id=SQL_MODEL_ID, prompt_version=prompt.PROMPT_VERSION, error=error, attempt=n,
             answer_model_id=ANSWER_MODEL_ID if answered else "", input_tokens=tokens[0],
-            output_tokens=tokens[1], out_of_scope=out_of_scope)
+            output_tokens=tokens[1], out_of_scope=out_of_scope, source=source)
         try:
             out.log_keys.append(log.write(rec, clients("s3"), stage))
         except Exception as err:  # noqa: BLE001 - a log failure must not lose the answer
@@ -159,6 +163,8 @@ def ask(question: str, *, stage: str = "beta", clients=None, semantic: dict | No
                    tokens=(tok_in, tok_out), error=reason)
             previous.append({"sql": sql, "error": f"the SQL guard refused it: {reason}"})
             continue
+        if transform_sql:
+            final = transform_sql(final)
         result = athena.run(final, stage=stage, athena=clients("athena"), clock=clock, sleep=sleep)
         out.bytes_scanned = result.bytes_scanned
         if result.status != "ok":
@@ -176,6 +182,12 @@ def ask(question: str, *, stage: str = "beta", clients=None, semantic: dict | No
                    bytes_scanned=result.bytes_scanned, llm_ms=llm_ms, athena_ms=result.latency_ms,
                    tokens=(tok_in, tok_out))
             return finish("empty", prompt.EMPTY_REPLY)
+        if not answer_line:
+            record(n, status="ok", sql_generated=sql, sql_final=final, guard_ok=True,
+                   rows_returned=len(result.rows), truncated=out.truncated,
+                   bytes_scanned=result.bytes_scanned, llm_ms=llm_ms,
+                   athena_ms=result.latency_ms, tokens=(tok_in, tok_out))
+            return finish("ok", "")
         try:
             line, a_in, a_out, a_ms = converse(
                 clients("bedrock-runtime"), ANSWER_MODEL_ID, prompt.ANSWER_SYSTEM,

@@ -113,7 +113,8 @@ def test_the_record_has_exactly_the_agreed_fields_in_order_and_no_result_rows():
         "guard_reason", "status", "rows_returned", "truncated", "bytes_scanned",
         "latency_llm_ms", "latency_athena_ms", "model_id", "prompt_version", "error")
     assert tuple(r) == log.FIELDS + log.EXTRA_FIELDS and log.EXTRA_FIELDS == (
-        "attempt", "answer_model_id", "input_tokens", "output_tokens", "out_of_scope")
+        "attempt", "answer_model_id", "input_tokens", "output_tokens", "out_of_scope",
+        "source")
     assert not {"rows", "result", "results", "columns"} & set(r)
     with pytest.raises(TypeError):
         log.record(question="q", status="ok", rows=[[1]])
