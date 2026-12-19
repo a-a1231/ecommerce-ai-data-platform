@@ -177,6 +177,10 @@ class Stage:
         return f"edp_{self.name}_agent_views"  # beta only; masked copies of 12 Gold tables
 
     @property
+    def agent_logs_database(self) -> str:
+        return f"edp_{self.name}_agent_logs"  # beta only; the agent's audit log (JSON in S3)
+
+    @property
     def agent_workgroup(self) -> str:
         return self.resource("agent")
 

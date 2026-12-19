@@ -175,7 +175,8 @@ def test_names_carry_the_stage(templates, stage):
     } | ({f"edp_{n}_metadata"} if stage.metadata else set()) | (  # the review decisions (Iceberg)
         {f"edp_{n}_features", f"edp_{n}_featurestore"}  # the daily features (Iceberg), and the
         if stage.features else set()) | (  # Feature Store's offline tables
-        {f"edp_{n}_agent_views"} if stage.agent else set())  # the Text-to-SQL agent's tables
+        {f"edp_{n}_agent_views", f"edp_{n}_agent_logs"}  # the Text-to-SQL agent's tables, log
+        if stage.agent else set())
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
     maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
@@ -2183,7 +2184,9 @@ def test_the_agent_role_can_only_use_its_workgroup_its_database_its_prefixes_and
     assert sorted(bedrock["Resource"]) == [
         "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0",
         "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"]
-    assert len(got) == 7
+    put_logs = got[("s3:PutObject",)]  # the log lines: write only, on that prefix only
+    assert put_logs["Resource"] == f"{gold}/agent_logs/*"
+    assert len(got) == 8
 
 
 def test_the_agent_role_reaches_no_bronze_silver_or_gold_table_and_no_other_workgroup(templates):
@@ -2194,5 +2197,63 @@ def test_the_agent_role_reaches_no_bronze_silver_or_gold_table_and_no_other_work
         assert forbidden not in text, forbidden
     gold_resources = [r for st in agent_statements(templates) for r in as_list(st["Resource"])
                       if "edp-beta-gold" in r]
-    assert all("/agent_views/" in r or "/agent_results/" in r or r.endswith("-gold-" + ACCOUNT)
-               for r in gold_resources)
+    assert all("/agent_views/" in r or "/agent_results/" in r or "/agent_logs/" in r
+               or r.endswith("-gold-" + ACCOUNT) for r in gold_resources)
+
+
+# ---------- the agent's log: write-only for the role, 30-day expiry, its own database ----------
+def test_the_agent_log_database_and_table_with_date_projection(templates):
+    lake = "edp-beta-lakehouse"
+    db = glue_db(templates, lake, "edp_beta_agent_logs")
+    assert db["DatabaseInput"]["LocationUri"] == f"s3://edp-beta-gold-{ACCOUNT}/agent_logs/"
+    (table,) = [r for r in resources(templates, lake, "AWS::Glue::Table").values()
+                if r["Properties"]["DatabaseName"] == "edp_beta_agent_logs"]
+    ti = table["Properties"]["TableInput"]
+    assert ti["Name"] == "text2sql_log" and ti["TableType"] == "EXTERNAL_TABLE"
+    assert table["DeletionPolicy"] == "Retain"
+    params = ti["Parameters"]
+    assert params["projection.enabled"] == "true" and params["projection.date.type"] == "date"
+    assert params["projection.date.format"] == "yyyy-MM-dd"
+    assert params["storage.location.template"] == (
+        f"s3://edp-beta-gold-{ACCOUNT}/agent_logs/date=${{date}}/")
+    assert [c["Name"] for c in ti["PartitionKeys"]] == ["date"]
+    sd = ti["StorageDescriptor"]
+    assert sd["SerdeInfo"]["SerializationLibrary"] == "org.apache.hive.hcatalog.data.JsonSerDe"
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    from agent import log
+
+    assert [c["Name"] for c in sd["Columns"]] == list(log.FIELDS)  # the writer and the table agree
+
+
+@pytest.mark.parametrize("stage", (GAMMA, PROD), ids=lambda s: s.name)
+def test_no_agent_log_outside_beta(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    assert not [r for r in resources(templates, lake, "AWS::Glue::Table").values()
+                if "agent" in r["Properties"]["DatabaseName"]]
+    for bucket in resources(templates, lake, "AWS::S3::Bucket").values():
+        assert "LifecycleConfiguration" not in bucket["Properties"] or not any(
+            "agent" in rule.get("Id", "")
+            for rule in bucket["Properties"]["LifecycleConfiguration"]["Rules"])
+
+
+def test_agent_logs_expire_after_30_days_on_that_prefix_only(templates):
+    _, gold = named(templates, "edp-beta-lakehouse", "AWS::S3::Bucket", "BucketName",
+                    f"edp-beta-gold-{ACCOUNT}")
+    (rule,) = gold["Properties"]["LifecycleConfiguration"]["Rules"]
+    assert rule["Id"] == "expire-agent-logs" and rule["Status"] == "Enabled"
+    assert rule["Prefix"] == "agent_logs/" and rule["ExpirationInDays"] == 30
+
+
+def test_the_agent_role_can_write_its_log_but_not_read_or_query_it(templates):
+    allowed = [st for st in agent_statements(templates)
+               if any("agent_logs" in r for r in as_list(st["Resource"]))]
+    assert len(allowed) == 1 and as_list(allowed[0]["Action"]) == ["s3:PutObject"]
+    text = json.dumps([st for st in agent_statements(templates) if st not in allowed])
+    assert "agent_logs" not in text and "text2sql_log" not in text
+    glue_st = [st for st in agent_statements(templates)
+               if any(a.startswith("glue:") for a in as_list(st["Action"]))]
+    assert all("agent_logs" not in r for st in glue_st for r in as_list(st["Resource"]))
+    listing = [st for st in agent_statements(templates) if "s3:ListBucket" in as_list(st["Action"])]
+    assert "agent_logs/*" not in json.dumps(listing)

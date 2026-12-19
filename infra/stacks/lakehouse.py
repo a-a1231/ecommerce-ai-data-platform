@@ -74,6 +74,10 @@ ATHENA_RESULTS_PREFIX = f"{METADATA_PREFIX}athena/"  # query results of the meta
 AGENT_VIEWS_PREFIX = "agent_views/"  # in the Gold bucket: the Iceberg files of the agent tables
 AGENT_RESULTS_PREFIX = "agent_results/"  # in the Gold bucket: the agent workgroup's query results
 AGENT_CUTOFF_BYTES = 100 * 1024**2  # 100 MB scanned per query (Athena has no per-query timeout)
+AGENT_LOGS_PREFIX = "agent_logs/"  # in the Gold bucket: one JSON line per question (agent/log.py)
+AGENT_LOG_DAYS = 30  # S3 lifecycle: the log lines expire after this many days
+AGENT_LOG_TABLE = "text2sql_log"
+AGENT_LOG_START = "2026-12-01"  # first day of the table's date partition projection
 AGENT_ADMIN_USER = "akshay-admin"  # the only principal that may assume the agent role
 AGENT_SESSION_HOURS = 2
 NOVA_LITE_FILE = REPO_ROOT / "config" / "metadata" / "nova_lite_price.json"
@@ -272,7 +276,12 @@ class LakehouseStack(Stack):
     def _gold(self, stage: Stage) -> None:
         """Gold: bucket, database and the Athena workgroup dbt uses. dbt runs from the laptop with
         the user's own login for now, so there is no job and no role here."""
-        plain_bucket(self, "Gold", name=stage.gold_bucket, component="gold", enforce_ssl=True)
+        plain_bucket(
+            self, "Gold", name=stage.gold_bucket, component="gold", enforce_ssl=True,
+            lifecycle_rules=[s3.LifecycleRule(  # the agent's log lines (agent/log.py) expire
+                id="expire-agent-logs", prefix=AGENT_LOGS_PREFIX,
+                expiration=Duration.days(AGENT_LOG_DAYS))] if stage.agent else None,
+        )
         database = glue.CfnDatabase(
             self,
             "GoldDatabase",
@@ -575,6 +584,8 @@ class LakehouseStack(Stack):
         tag_component(workgroup, "agent")
         retain(workgroup)
 
+        self._agent_log(stage)
+
         model_ids = [
             json.loads(f.read_text())["model_id"] for f in (NOVA_PRICE_FILE, NOVA_LITE_FILE)
         ]
@@ -613,6 +624,10 @@ class LakehouseStack(Stack):
                                      "s3:ListMultipartUploadParts"],
                             resources=[f"{gold_arn}/{AGENT_RESULTS_PREFIX}*"],
                         ),
+                        iam.PolicyStatement(  # write its log lines, never read them
+                            actions=["s3:PutObject"],
+                            resources=[f"{gold_arn}/{AGENT_LOGS_PREFIX}*"],
+                        ),
                         iam.PolicyStatement(  # list only those two prefixes
                             actions=["s3:ListBucket"],
                             resources=[gold_arn],
@@ -636,6 +651,72 @@ class LakehouseStack(Stack):
         )
         tag_component(role, "agent")
         retain(role)
+
+    def _agent_log(self, stage: Stage) -> None:
+        """The agent's audit log: JSON lines in s3://<gold>/agent_logs/date=YYYY-MM-DD/ (written by
+        agent/log.py with the agent role's PutObject), read through a Glue table with partition
+        projection on date, in a database of its own. The agent role has no Glue permission on
+        this database and no S3 read on the prefix, so it cannot query or read its own log."""
+        database = glue.CfnDatabase(
+            self,
+            "AgentLogsDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=stage.agent_logs_database,
+                description="The Text-to-SQL agent's audit log: one JSON line per question",
+                location_uri=f"s3://{stage.gold_bucket}/{AGENT_LOGS_PREFIX}",
+            ),
+        )
+        tag_component(database, "agent")
+        retain(database)
+
+        def column(name, type_):
+            return glue.CfnTable.ColumnProperty(name=name, type=type_)
+
+        location = f"s3://{stage.gold_bucket}/{AGENT_LOGS_PREFIX}"
+        table = glue.CfnTable(
+            self,
+            "AgentLogTable",
+            catalog_id=self.account,
+            database_name=stage.agent_logs_database,
+            table_input=glue.CfnTable.TableInputProperty(
+                name=AGENT_LOG_TABLE,
+                description="One row per question asked of the Text-to-SQL agent (no results)",
+                table_type="EXTERNAL_TABLE",
+                parameters={
+                    "classification": "json",
+                    "EXTERNAL": "TRUE",
+                    "projection.enabled": "true",
+                    "projection.date.type": "date",
+                    "projection.date.format": "yyyy-MM-dd",
+                    "projection.date.range": f"{AGENT_LOG_START},NOW",
+                    "projection.date.interval": "1",
+                    "projection.date.interval.unit": "DAYS",
+                    "storage.location.template": location + "date=${date}/",
+                },
+                partition_keys=[column("date", "string")],
+                storage_descriptor=glue.CfnTable.StorageDescriptorProperty(
+                    location=location,
+                    input_format="org.apache.hadoop.mapred.TextInputFormat",
+                    output_format="org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat",
+                    serde_info=glue.CfnTable.SerdeInfoProperty(
+                        serialization_library="org.apache.hive.hcatalog.data.JsonSerDe"),
+                    columns=[
+                        column("ts", "string"), column("question", "string"),
+                        column("retrieved_tables", "array<string>"),
+                        column("sql_generated", "string"), column("sql_final", "string"),
+                        column("guard_ok", "boolean"), column("guard_reason", "string"),
+                        column("status", "string"), column("rows_returned", "bigint"),
+                        column("truncated", "boolean"), column("bytes_scanned", "bigint"),
+                        column("latency_llm_ms", "bigint"), column("latency_athena_ms", "bigint"),
+                        column("model_id", "string"), column("prompt_version", "string"),
+                        column("error", "string"),
+                    ],
+                ),
+            ),
+        )
+        table.add_dependency(database)
+        retain(table)
 
     def _features(self, stage: Stage) -> None:
         """Daily features (beta only): the database edp_<stage>_features, the Glue job that fills
