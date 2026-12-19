@@ -1,0 +1,55 @@
+table: daily_revenue
+agent_table: daily_revenue
+description: One row represents the daily revenue data for a specific business day in America/New_York,
+  including the total revenue, number of orders that count for revenue, and the average order value.
+grain: One row per order_day (the Eastern business day of the order).
+columns:
+- name: order_day
+  type: date
+  description: Business day of the order in America/New_York.
+  pii: none
+  masked: kept
+- name: revenue
+  type: decimal(18,2)
+  description: Sum of net_revenue over the orders that count for revenue in USD.
+  pii: none
+  masked: kept
+- name: orders
+  type: bigint
+  description: Number of orders that count for revenue.
+  pii: none
+  masked: kept
+- name: aov
+  type: decimal(12,2)
+  description: Average order value, calculated as revenue divided by the number of orders that count for
+    revenue in USD per order.
+  pii: none
+  masked: kept
+joins:
+- to: dim_date
+  'on': daily_revenue.order_day = dim_date.calendar_date
+  relationship: one_to_one
+definitions:
+- Revenue = order amount minus discounts minus the product share of refunds; no tax, shipping, cancelled
+  or test orders. Per order it is fact_orders.net_revenue_amount, counted only where counts_for_revenue
+  is true (not cancelled, not test, has a captured payment).
+- Average order value (AOV) = revenue divided by the number of orders that count for revenue. Per day
+  it is daily_revenue.aov; over several days use SUM(revenue) / SUM(orders), never AVG(aov).
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+rules:
+- This is the table for 'revenue', 'orders' and 'average order value' by day.
+- Never AVG(aov); use SUM(revenue) / SUM(orders) over the period.
+- Revenue is restated for the last 30 days, so recent days can still move.
+synonyms:
+- revenue
+- sales
+- turnover
+- AOV
+- average order value
+- basket size
+samples:
+- question: What were revenue, orders and average order value for the latest 7 days?
+  sql: SELECT order_day, revenue, orders, aov FROM daily_revenue ORDER BY order_day DESC LIMIT 7
+- question: What is the average order value over all days?
+  sql: SELECT SUM(revenue) / SUM(orders) AS aov FROM daily_revenue

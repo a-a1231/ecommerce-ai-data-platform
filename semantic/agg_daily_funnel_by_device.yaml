@@ -1,0 +1,82 @@
+table: agg_daily_funnel_by_device
+agent_table: agg_daily_funnel_by_device
+description: 'One row per New York day and device: distinct sessions at each funnel stage (view, add_cart,
+  checkout, order) and the three stage conversions, counted from the deduplicated live funnel events.'
+grain: One row per funnel_date (Eastern day) x device.
+columns:
+- name: funnel_date
+  type: date
+  description: Business day of the events in America/New_York (event_time is UTC).
+  pii: none
+  masked: kept
+- name: device
+  type: string
+  description: 'Device of the session: web or mobile.'
+  allowed_values:
+  - web
+  - mobile
+  pii: none
+  masked: kept
+- name: view_sessions
+  type: bigint
+  description: Distinct sessions with a view event.
+  pii: none
+  masked: kept
+- name: add_cart_sessions
+  type: bigint
+  description: Distinct sessions with an add_cart event.
+  pii: none
+  masked: kept
+- name: checkout_sessions
+  type: bigint
+  description: Distinct sessions with a checkout event.
+  pii: none
+  masked: kept
+- name: order_sessions
+  type: bigint
+  description: Distinct sessions with an order event.
+  pii: none
+  masked: kept
+- name: view_to_add_cart
+  type: double
+  description: add_cart_sessions divided by view_sessions; NULL when view_sessions is 0.
+  pii: none
+  masked: kept
+- name: add_cart_to_checkout
+  type: double
+  description: checkout_sessions divided by add_cart_sessions; NULL when add_cart_sessions is 0.
+  pii: none
+  masked: kept
+- name: checkout_to_order
+  type: double
+  description: order_sessions divided by checkout_sessions; NULL when checkout_sessions is 0.
+  pii: none
+  masked: kept
+joins:
+- to: dim_date
+  'on': agg_daily_funnel_by_device.funnel_date = dim_date.calendar_date
+  relationship: many_to_one
+definitions:
+- Conversion = share of sessions that reach a step from the previous step (view -> add_cart -> checkout
+  -> order). The three *_to_* columns are that ratio for one device and day; null when the earlier step
+  has 0 sessions.
+- view_sessions ... order_sessions are DISTINCT sessions that reached the step that day on that device.
+rules:
+- 'Never sum rows across devices (or add distinct counts) to get a total number of sessions: sessions
+  are distinct per device and day.'
+- 'Never AVG a conversion column across days: recompute it from the session counts of ONE device, e.g.
+  SUM(order_sessions) / SUM(checkout_sessions).'
+- Device is 'web' or 'mobile'.
+synonyms:
+- conversion
+- funnel
+- sessions
+- cart abandonment
+- checkout rate
+samples:
+- question: What was the checkout-to-order conversion on mobile for the latest 7 days?
+  sql: SELECT funnel_date, checkout_sessions, order_sessions, checkout_to_order FROM agg_daily_funnel_by_device
+    WHERE device = 'mobile' ORDER BY funnel_date DESC LIMIT 7
+- question: How many sessions viewed a product and how many ordered, per device?
+  sql: SELECT device, SUM(view_sessions) AS view_sessions, SUM(order_sessions) AS order_sessions FROM
+    agg_daily_funnel_by_device GROUP BY device

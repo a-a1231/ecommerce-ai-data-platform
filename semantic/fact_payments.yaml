@@ -1,0 +1,95 @@
+table: fact_payments
+agent_table: fact_payments
+description: One row per payment, used to track and analyze payment transactions in the e-commerce platform.
+grain: One row per payment (payment_id); an order can have several payments.
+columns:
+- name: payment_id
+  type: bigint
+  description: Unique identifier for the payment.
+  pii: none
+  masked: kept
+- name: order_id
+  type: bigint
+  description: Identifier for the order the payment is for.
+  pii: none
+  masked: kept
+- name: payment_method_code
+  type: string
+  description: 'Payment method: CC = credit card, DC = debit card, PP = PayPal, GC = gift card, AP = Apple
+    Pay (as read from the source codes).'
+  allowed_values:
+  - CC
+  - DC
+  - PP
+  - GC
+  - AP
+  pii: none
+  masked: kept
+  review: true
+- name: payment_status
+  type: string
+  description: Status of the payment (captured, failed, partially_refunded, refunded).
+  allowed_values:
+  - captured
+  - failed
+  - partially_refunded
+  - refunded
+  pii: none
+  masked: kept
+- name: payment_amount
+  type: decimal(12,2)
+  description: Amount of the payment in USD.
+  pii: none
+  masked: kept
+- name: refund_amount
+  type: decimal(12,2)
+  description: Amount refunded on the payment in USD; 0 if none.
+  pii: none
+  masked: kept
+- name: payment_ts
+  type: timestamp
+  description: Timestamp when the payment was made, in UTC.
+  pii: none
+  masked: kept
+- name: payment_date
+  type: date
+  description: Business day of the payment in America/New_York timezone.
+  pii: none
+  masked: kept
+- name: is_failed
+  type: boolean
+  description: Boolean flag indicating if the payment failed.
+  pii: none
+  masked: kept
+- name: response_code
+  type: string
+  description: Code from the payment processor indicating the response to the payment attempt.
+  pii: none
+  masked: kept
+joins:
+- to: fact_orders
+  'on': fact_payments.order_id = fact_orders.order_id
+  relationship: many_to_one
+definitions:
+- 'Refund amounts: fact_payments.refund_amount is money returned on a payment; fact_returns.refund_amount
+  is the refund of one returned item line (null until paid).'
+- Money paid = SUM(payment_amount) over payments where is_failed is false.
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+rules:
+- Exclude failed payments (is_failed = true) from any money total.
+- Never add payment_amount to an order-level amount from fact_orders in one query without aggregating
+  payments per order first.
+synonyms:
+- transactions
+- card payments
+- payment methods
+- chargebacks
+- refunded money
+samples:
+- question: What share of payments fail for each payment method?
+  sql: SELECT payment_method_code, COUNT(*) AS payments, AVG(CASE WHEN is_failed THEN 1.0 ELSE 0.0 END)
+    AS failure_rate FROM fact_payments GROUP BY payment_method_code ORDER BY failure_rate DESC
+- question: How much money was paid with each payment method?
+  sql: SELECT payment_method_code, SUM(payment_amount) AS paid FROM fact_payments WHERE NOT is_failed
+    GROUP BY payment_method_code ORDER BY paid DESC

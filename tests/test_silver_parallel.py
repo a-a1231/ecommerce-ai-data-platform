@@ -22,9 +22,9 @@ def test_the_silver_loads_have_no_order_between_them_and_all_feed_dbt():
 
 def test_dbt_keeps_the_default_trigger_rule_so_it_fails_closed():
     # default all_success: one failed load skips dbt_build. The only other rule in the file is the
-    # publish gate's, the embed gate's and the feature gate's (below), and the loads feed dbt_build
+    # publish, embed, feature and agent gates (below), and the loads feed dbt_build
     # directly.
-    assert DAG.count("trigger_rule=") == 3 and "TriggerRule.ALL_DONE" in DAG
+    assert DAG.count("trigger_rule=") == 4 and "TriggerRule.ALL_DONE" in DAG
     assert "loads >> dbt_build" in DAG
     dbt_block = DAG[DAG.index("dbt_build = BashOperator"):DAG.index("loads >> dbt_build")]
     assert "trigger_rule" not in dbt_block

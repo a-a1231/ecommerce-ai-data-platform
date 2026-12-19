@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from aws_cdk import Stack
+from aws_cdk import Duration, Stack
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_glue as glue
 from aws_cdk import aws_iam as iam
@@ -71,6 +71,12 @@ PUBLISH_CODE_PREFIX = ENRICH_CODE_PREFIX  # the publish script lives next to it
 REVIEW_PREFIX = f"{METADATA_PREFIX}review/"  # the merged review sheet (review/metadata_review.csv)
 REVIEW_TABLES_PREFIX = f"{METADATA_PREFIX}review_tables/"  # the Iceberg review table's files
 ATHENA_RESULTS_PREFIX = f"{METADATA_PREFIX}athena/"  # query results of the metadata workgroup
+AGENT_VIEWS_PREFIX = "agent_views/"  # in the Gold bucket: the Iceberg files of the agent tables
+AGENT_RESULTS_PREFIX = "agent_results/"  # in the Gold bucket: the agent workgroup's query results
+AGENT_CUTOFF_BYTES = 100 * 1024**2  # 100 MB scanned per query (Athena has no per-query timeout)
+AGENT_ADMIN_USER = "akshay-admin"  # the only principal that may assume the agent role
+AGENT_SESSION_HOURS = 2
+NOVA_LITE_FILE = REPO_ROOT / "config" / "metadata" / "nova_lite_price.json"
 NOVA_PRICE_FILE = REPO_ROOT / "config" / "metadata" / "nova_pro_price.json"  # the model id, once
 EMBED_PREFIX = f"{METADATA_PREFIX}embeddings/"  # profiles.jsonl: the embed role's only write
 EMBED_CODE_PREFIX = ENRICH_CODE_PREFIX  # the embed script lives next to the others
@@ -458,6 +464,8 @@ class LakehouseStack(Stack):
             self._feature_store(stage, silver)
             self._training_set(stage)
             self._train_reorder(stage)
+        if stage.agent:
+            self._agent(stage)
         if stage.metadata:
             self._metadata(stage, silver)
             self._enrich(stage, silver)
@@ -522,6 +530,112 @@ class LakehouseStack(Stack):
                 prune=False,
                 retain_on_delete=True,
             )
+
+    def _agent(self, stage: Stage) -> None:
+        """The Text-to-SQL agent's safe area (beta only): the Glue database for the masked copies
+        (scripts/build_agent_views.py fills it), an Athena workgroup with enforced settings, and
+        the one role the agent assumes. The role sees the agent tables and nothing else: no Bronze,
+        Silver or Gold (not even their Glue definitions), no other workgroup. Athena has no
+        per-workgroup query timeout, so the agent itself stops slow queries (StopQueryExecution)."""
+        glue_arn = f"arn:aws:glue:{stage.region}:{stage.account}"
+        gold_arn = f"arn:aws:s3:::{stage.gold_bucket}"
+        database = glue.CfnDatabase(
+            self,
+            "AgentViewsDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(
+                name=stage.agent_database,
+                description="Masked copies of 12 Gold tables for the Text-to-SQL agent (Iceberg)",
+                location_uri=f"s3://{stage.gold_bucket}/{AGENT_VIEWS_PREFIX}",
+            ),
+        )
+        tag_component(database, "agent")
+        retain(database)
+
+        workgroup = athena.CfnWorkGroup(
+            self,
+            "AgentWorkGroup",
+            name=stage.agent_workgroup,
+            description="The Text-to-SQL agent: 100 MB per query, results in its own prefix",
+            work_group_configuration=athena.CfnWorkGroup.WorkGroupConfigurationProperty(
+                result_configuration=athena.CfnWorkGroup.ResultConfigurationProperty(
+                    output_location=f"s3://{stage.gold_bucket}/{AGENT_RESULTS_PREFIX}",
+                    encryption_configuration=(
+                        athena.CfnWorkGroup.EncryptionConfigurationProperty(
+                            encryption_option="SSE_S3")
+                    ),
+                ),
+                enforce_work_group_configuration=True,
+                bytes_scanned_cutoff_per_query=AGENT_CUTOFF_BYTES,
+                managed_query_results_configuration=(
+                    athena.CfnWorkGroup.ManagedQueryResultsConfigurationProperty(enabled=False)
+                ),
+            ),
+        )
+        tag_component(workgroup, "agent")
+        retain(workgroup)
+
+        model_ids = [
+            json.loads(f.read_text())["model_id"] for f in (NOVA_PRICE_FILE, NOVA_LITE_FILE)
+        ]
+        role = iam.Role(
+            self,
+            "Text2SqlAgentRole",
+            role_name=stage.agent_role,
+            assumed_by=iam.ArnPrincipal(f"arn:aws:iam::{stage.account}:user/{AGENT_ADMIN_USER}"),
+            max_session_duration=Duration.hours(AGENT_SESSION_HOURS),
+            inline_policies={
+                stage.agent_role: iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(  # Athena, in the agent workgroup only
+                            actions=["athena:StartQueryExecution", "athena:GetQueryExecution",
+                                     "athena:GetQueryResults", "athena:StopQueryExecution"],
+                            resources=[
+                                f"arn:aws:athena:{stage.region}:{stage.account}"
+                                f":workgroup/{stage.agent_workgroup}"
+                            ],
+                        ),
+                        iam.PolicyStatement(  # Glue read: catalog, agent database, tables
+                            actions=["glue:GetDatabase", "glue:GetTable", "glue:GetTables",
+                                     "glue:GetPartitions"],
+                            resources=[
+                                f"{glue_arn}:catalog",
+                                f"{glue_arn}:database/{stage.agent_database}",
+                                f"{glue_arn}:table/{stage.agent_database}/*",
+                            ],
+                        ),
+                        iam.PolicyStatement(  # read the agent tables' files
+                            actions=["s3:GetObject"],
+                            resources=[f"{gold_arn}/{AGENT_VIEWS_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # read and write its own query results
+                            actions=["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload",
+                                     "s3:ListMultipartUploadParts"],
+                            resources=[f"{gold_arn}/{AGENT_RESULTS_PREFIX}*"],
+                        ),
+                        iam.PolicyStatement(  # list only those two prefixes
+                            actions=["s3:ListBucket"],
+                            resources=[gold_arn],
+                            conditions={"StringLike": {"s3:prefix": [
+                                f"{AGENT_VIEWS_PREFIX}*", f"{AGENT_RESULTS_PREFIX}*"]}},
+                        ),
+                        iam.PolicyStatement(  # Athena asks for the bucket's region
+                            actions=["s3:GetBucketLocation"],
+                            resources=[gold_arn],
+                        ),
+                        iam.PolicyStatement(  # Nova Pro and Nova Lite only (as Day 10)
+                            actions=["bedrock:InvokeModel"],
+                            resources=[
+                                f"arn:aws:bedrock:{stage.region}::foundation-model/{m}"
+                                for m in model_ids
+                            ],
+                        ),
+                    ]
+                )
+            },
+        )
+        tag_component(role, "agent")
+        retain(role)
 
     def _features(self, stage: Stage) -> None:
         """Daily features (beta only): the database edp_<stage>_features, the Glue job that fills

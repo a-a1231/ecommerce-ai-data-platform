@@ -86,7 +86,8 @@ def check_silver_gold(stage):
     publish = ["publish_metadata", "publish_settled"] if stage == "beta" else []
     # feature_ingest is OFF (Day 11 Task 8, FEATURE_INGEST in the DAG): the online store is gone
     embed = (["embed_metadata", "reload_search_index", "embed_settled", "feature_build",
-              "feature_settled", "chain_done"] if stage == "beta" else [])
+              "feature_settled", "build_agent_views", "agent_settled", "chain_done"]
+             if stage == "beta" else [])
     ids = [f"silver_{t}" for t in tables] + publish + ["dbt_build"] + embed
     if sorted(t.task_id for t in dag.tasks) != sorted(ids):
         got = sorted(t.task_id for t in dag.tasks)
@@ -101,7 +102,8 @@ def check_silver_gold(stage):
             problems.append(f"{SILVER_GOLD}/{here}: downstream is {got}, want {sorted(after_load)}")
         if by_id[here].upstream_task_ids:
             problems.append(f"{SILVER_GOLD}/{here}: must not wait for another Silver load")
-    want_after_dbt = {"embed_metadata", "feature_build", "chain_done"} if embed else set()
+    want_after_dbt = (
+        {"embed_metadata", "feature_build", "build_agent_views", "chain_done"} if embed else set())
     if set(by_id["dbt_build"].downstream_task_ids) != want_after_dbt:
         problems.append(f"{SILVER_GOLD}/dbt_build: downstream is "
                         f"{sorted(by_id['dbt_build'].downstream_task_ids)}, want "
@@ -160,7 +162,7 @@ def check_silver_gold(stage):
         check_embed(dag, by_id, stage)
     for task in dag.tasks:  # fail closed: a failed task must skip everything after it
         want_rule = ("all_done" if task.task_id in ("publish_settled", "embed_settled",
-                                                  "feature_settled")
+                                                  "feature_settled", "agent_settled")
                      else "all_success")
         if task.trigger_rule != want_rule:
             problems.append(f"{SILVER_GOLD}/{task.task_id}: trigger_rule is {task.trigger_rule!r}")
@@ -208,7 +210,11 @@ def check_embed(dag, by_id, stage):
         "embed_settled": ({"reload_search_index"}, {"chain_done"}),
         "feature_build": ({"dbt_build"}, {"feature_settled"}),
         "feature_settled": ({"feature_build"}, {"chain_done"}),
-        "chain_done": ({"dbt_build", "embed_settled", "feature_settled"}, set()),
+        # the masked agent tables (scripts/build_agent_views.py): after Gold, blocks nothing
+        "build_agent_views": ({"dbt_build"}, {"agent_settled"}),
+        "agent_settled": ({"build_agent_views"}, {"chain_done"}),
+        "chain_done": (
+            {"dbt_build", "embed_settled", "feature_settled", "agent_settled"}, set()),
     }
     for task_id, (up, down) in edges.items():
         task = by_id[task_id]
@@ -223,6 +229,11 @@ def check_embed(dag, by_id, stage):
                         f"{(feature.input or {}).get('arguments')!r}")
     if feature.pool != "default_pool":
         problems.append(f"{SILVER_GOLD}/feature_build: must not take a Silver pool slot")
+    agent = by_id["build_agent_views"]
+    if f"build_agent_views.py --stage {stage}" not in (agent.bash_command or ""):
+        problems.append(f"{SILVER_GOLD}/build_agent_views: bash_command is {agent.bash_command!r}")
+    if agent.pool != "default_pool":
+        problems.append(f"{SILVER_GOLD}/build_agent_views: must not take a Silver pool slot")
     if type(by_id["reload_search_index"]).__name__ != "PythonOperator":
         problems.append(f"{SILVER_GOLD}/reload_search_index: must be a PythonOperator")
     if by_id["reload_search_index"].retries != 0:

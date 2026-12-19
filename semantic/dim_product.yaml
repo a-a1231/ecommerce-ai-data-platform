@@ -1,0 +1,94 @@
+table: dim_product
+agent_table: dim_product
+description: One row represents the current state of a product in the catalog, including details like
+  product ID, name, category, price, and activity status.
+grain: One row per product (product_key); the current state of the catalog entry.
+columns:
+- name: product_key
+  type: string
+  description: Surrogate key for the product, generated as an MD5 hash of the product_id.
+  pii: none
+  masked: kept
+- name: product_id
+  type: bigint
+  description: Unique identifier for the product from the catalog.
+  pii: none
+  masked: kept
+- name: product_name
+  type: string
+  description: Name of the product.
+  pii: none
+  masked: kept
+- name: category
+  type: string
+  description: Category to which the product belongs.
+  allowed_values:
+  - apparel
+  - beauty
+  - books
+  - electronics
+  - grocery
+  - home
+  - sports
+  - toys
+  - unknown
+  pii: none
+  masked: kept
+- name: price_amount
+  type: decimal(12,2)
+  description: List price of the product in USD.
+  pii: none
+  masked: kept
+- name: brand_code
+  type: string
+  description: Code representing the brand of the product.
+  pii: none
+  masked: kept
+  review: true
+- name: is_active
+  type: boolean
+  description: Boolean flag indicating whether the product is currently active.
+  pii: none
+  masked: kept
+- name: weight_g
+  type: int
+  description: Weight of the product in grams.
+  pii: none
+  masked: kept
+- name: created_ts
+  type: timestamp
+  description: Timestamp indicating when the product was created, in UTC.
+  pii: none
+  masked: kept
+- name: updated_ts
+  type: timestamp
+  description: Timestamp indicating when the product was last updated, in UTC.
+  pii: none
+  masked: kept
+joins:
+- to: fact_order_items
+  'on': dim_product.product_key = fact_order_items.product_key
+  relationship: one_to_many
+- to: fact_returns
+  'on': dim_product.product_key = fact_returns.product_key
+  relationship: one_to_many
+- to: agg_weekly_returns_by_product
+  'on': dim_product.product_key = agg_weekly_returns_by_product.product_key
+  relationship: one_to_many
+definitions:
+- Active product = is_active is true. price_amount is the current list price in USD, not the price paid
+  (see fact_order_items.unit_price_amount).
+rules:
+- One extra row is the unknown member (product_key 'unknown', category 'unknown') for lines whose product
+  is not in the catalog.
+synonyms:
+- products
+- catalog
+- items
+- SKUs
+- categories
+- brands
+samples:
+- question: How many active products and what average list price does each category have?
+  sql: SELECT category, COUNT(*) AS products, AVG(price_amount) AS avg_price FROM dim_product WHERE is_active
+    GROUP BY category ORDER BY products DESC

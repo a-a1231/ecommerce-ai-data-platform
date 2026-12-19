@@ -1,0 +1,198 @@
+table: fact_orders
+agent_table: fact_orders
+description: One row represents an individual order placed on the online shop, capturing details such
+  as order status, customer information, and financial details. It is used for analyzing order patterns,
+  customer behavior, and revenue generation.
+grain: One row per order (order_id).
+columns:
+- name: order_id
+  type: bigint
+  description: Unique identifier for the order.
+  pii: none
+  masked: kept
+- name: customer_key
+  type: string
+  description: Version of the customer valid at the time the order was placed, or 'unknown' if the customer
+    is blank or unknown.
+  pii: id
+  masked: hashed
+- name: customer_id
+  type: string
+  description: Identifier of the customer as on the order, may be blank for some orders.
+  pii: id
+  masked: hashed
+- name: order_ts
+  type: timestamp
+  description: Timestamp when the order was placed, in UTC.
+  pii: none
+  masked: kept
+- name: order_date
+  type: date
+  description: Business day of the order in America/New_York timezone.
+  pii: none
+  masked: kept
+- name: order_state
+  type: string
+  description: Status of the order on the orders table, can be open, complete, cancelled, or refunded.
+  allowed_values:
+  - open
+  - complete
+  - cancelled
+  - refunded
+  pii: none
+  masked: kept
+- name: fulfillment_status
+  type: string
+  description: Status from order_status, indicating if the order is placed, shipped, delivered, cancelled,
+    or refunded.
+  allowed_values:
+  - placed
+  - shipped
+  - delivered
+  - cancelled
+  - refunded
+  pii: none
+  masked: kept
+- name: channel_code
+  type: string
+  description: 'Sales channel: W = web, M = mobile app (as read from the source codes).'
+  allowed_values:
+  - W
+  - M
+  pii: none
+  masked: kept
+  review: true
+- name: total_amount
+  type: decimal(12,2)
+  description: Gross item amount before discount in USD.
+  pii: none
+  masked: kept
+- name: discount_amount
+  type: decimal(12,2)
+  description: Discount applied to the order in USD.
+  pii: none
+  masked: kept
+- name: tax_amount
+  type: decimal(12,2)
+  description: Tax amount for the order in USD.
+  pii: none
+  masked: kept
+- name: shipping_amount
+  type: decimal(12,2)
+  description: Shipping cost for the order in USD.
+  pii: none
+  masked: kept
+- name: net_revenue_amount
+  type: decimal(12,2)
+  description: Net revenue from the order in USD, excluding tax and shipping.
+  pii: none
+  masked: kept
+- name: counts_for_revenue
+  type: boolean
+  description: Boolean flag indicating if the order counts for revenue calculation.
+  pii: none
+  masked: kept
+- name: has_captured_payment
+  type: boolean
+  description: Boolean flag indicating if the order has a captured, partially refunded, or refunded payment.
+  pii: none
+  masked: kept
+- name: is_test
+  type: boolean
+  description: Boolean flag indicating if the order is a test order.
+  pii: none
+  masked: kept
+- name: is_cancelled
+  type: boolean
+  description: Boolean flag indicating if the order is cancelled.
+  pii: none
+  masked: kept
+- name: is_shipped
+  type: boolean
+  description: Boolean flag indicating if the order has been shipped.
+  pii: none
+  masked: kept
+- name: is_delivered
+  type: boolean
+  description: Boolean flag indicating if the order has been delivered.
+  pii: none
+  masked: kept
+- name: placed_date
+  type: date
+  description: Business day the order was placed, derived from order_status.
+  pii: none
+  masked: kept
+- name: shipped_date
+  type: date
+  description: Business day the order was shipped.
+  pii: none
+  masked: kept
+- name: delivered_date
+  type: date
+  description: Business day the order was delivered.
+  pii: none
+  masked: kept
+- name: cancelled_date
+  type: date
+  description: Business day the order was cancelled.
+  pii: none
+  masked: kept
+- name: days_to_deliver
+  type: bigint
+  description: Number of days from the placed date to the delivered date.
+  pii: none
+  masked: kept
+- name: is_first_order
+  type: boolean
+  description: Boolean flag indicating if this is the customer's earliest non-test order.
+  pii: none
+  masked: kept
+joins:
+- to: dim_customer
+  'on': fact_orders.customer_key = dim_customer.customer_key
+  relationship: many_to_one
+- to: fact_order_items
+  'on': fact_orders.order_id = fact_order_items.order_id
+  relationship: one_to_many
+- to: fact_payments
+  'on': fact_orders.order_id = fact_payments.order_id
+  relationship: one_to_many
+- to: fact_returns
+  'on': fact_orders.order_id = fact_returns.order_id
+  relationship: one_to_many
+- to: dim_date
+  'on': fact_orders.order_date = dim_date.calendar_date
+  relationship: many_to_one
+definitions:
+- Revenue = order amount minus discounts minus the product share of refunds; no tax, shipping, cancelled
+  or test orders. Per order it is fact_orders.net_revenue_amount, counted only where counts_for_revenue
+  is true (not cancelled, not test, has a captured payment).
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+- Completed order = delivered, not cancelled, not a test order and not fully refunded (table completed_orders;
+  counts on the delivery day).
+- Average order value (AOV) = revenue divided by the number of orders that count for revenue. Per day
+  it is daily_revenue.aov; over several days use SUM(revenue) / SUM(orders), never AVG(aov).
+rules:
+- For revenue or order counts that matter to the business filter counts_for_revenue = true (it already
+  excludes test and cancelled orders).
+- 'Never SUM total_amount as revenue: it includes tax and shipping and ignores refunds; use net_revenue_amount.'
+- 'Joining to fact_order_items, fact_payments or fact_returns repeats the order row: aggregate each side
+  first, or COUNT(DISTINCT order_id).'
+- order_date is the day the order was placed; delivered_date and shipped_date are null until it happens.
+- 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
+  join, never to look up a real customer or try to reverse them.'
+synonyms:
+- sales
+- purchases
+- baskets
+- transactions
+- revenue
+- orders placed
+samples:
+- question: How much revenue did first orders and repeat orders bring in?
+  sql: SELECT is_first_order, COUNT(*) AS orders, SUM(net_revenue_amount) AS revenue FROM fact_orders
+    WHERE counts_for_revenue GROUP BY is_first_order
+- question: How many orders were cancelled in each sales channel?
+  sql: SELECT channel_code, COUNT(*) AS cancelled_orders FROM fact_orders WHERE is_cancelled AND NOT is_test
+    GROUP BY channel_code ORDER BY cancelled_orders DESC

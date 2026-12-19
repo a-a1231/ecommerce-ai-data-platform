@@ -1,0 +1,73 @@
+table: agg_weekly_returns_by_product
+agent_table: agg_weekly_returns_by_product
+description: One row represents the sales and return data for a specific product during a particular week,
+  used for analyzing weekly sales trends and return rates by product.
+grain: One row per week (week_start_date, a Monday) x product.
+columns:
+- name: week_start_date
+  type: date
+  description: The Monday of the week in America/New_York timezone.
+  pii: none
+  masked: kept
+- name: product_key
+  type: string
+  description: The key for the product dimension, which is unknown for products not listed in the dim_product
+    table.
+  pii: none
+  masked: kept
+- name: product_id
+  type: bigint
+  description: The unique identifier for the product, with -1 indicating an unknown product.
+  pii: none
+  masked: kept
+- name: product_name
+  type: string
+  description: The name of the product.
+  pii: none
+  masked: kept
+- name: category
+  type: string
+  description: The category to which the product belongs.
+  pii: none
+  masked: kept
+- name: units_sold
+  type: bigint
+  description: The number of units sold on non-test order lines during the week.
+  pii: none
+  masked: kept
+- name: units_returned
+  type: bigint
+  description: The number of units returned from the sales made in this week, regardless of when the return
+    occurred.
+  pii: none
+  masked: kept
+- name: return_rate
+  type: double
+  description: The ratio of units returned to units sold, calculated as units_returned divided by units_sold,
+    with a value between 0 and 1, or null if no units were sold.
+  pii: none
+  masked: kept
+joins:
+- to: dim_product
+  'on': agg_weekly_returns_by_product.product_key = dim_product.product_key
+  relationship: many_to_one
+definitions:
+- 'Cohort view: units_sold and units_returned both use the week the order line was sold; a return counts
+  its whole line, however late it comes.'
+- return_rate = units_returned / units_sold, between 0 and 1, null when nothing was sold. It is NOT the
+  business 'return rate' (returns within 30 days of delivery, by delivery month); say so when asked for
+  that.
+rules:
+- Never AVG(return_rate); recompute SUM(units_returned) / SUM(units_sold).
+- A past week's units_returned can still grow when late returns arrive.
+synonyms:
+- return rate
+- returns by product
+- product returns
+- return percentage
+samples:
+- question: Which products have the highest return rate (at least 10 units sold)?
+  sql: SELECT product_name, SUM(units_sold) AS units_sold, SUM(units_returned) AS units_returned, CAST(SUM(units_returned)
+    AS double) / SUM(units_sold) AS return_rate FROM agg_weekly_returns_by_product GROUP BY product_name
+    HAVING SUM(units_sold) >= 10 ORDER BY return_rate DESC LIMIT 5
+review: true

@@ -25,6 +25,11 @@ written. feature_ingest (the new days into the Feature Store, glue/feature_inges
 (FEATURE_INGEST = False, Day 11 Task 8: the online store was torn down). A failure alerts (the state machine and the DAG's failure
 callback) but blocks nothing: the embed chain does not wait for it, feature_settled ends in
 any state, and chain_done waits for it.
+
+build_agent_views (beta only) runs after dbt_build, beside the embed and feature chains: it rebuilds
+the masked agent tables of the Text-to-SQL agent from the Gold views (scripts/build_agent_views.py,
+docs/text_to_sql.md). A failure alerts but blocks nothing: agent_settled ends in any state and
+chain_done waits for it.
 """
 import os
 from datetime import datetime, timedelta
@@ -71,6 +76,8 @@ FEATURES_ARGS = {"--stage": STAGE}  # no dates: the days after the last one writ
 FEATURE_INGEST = False
 INGEST_JOB = f"edp-{STAGE}-feature-ingest"
 INGEST_ARGS = {"--stage": STAGE}  # no dates: the days after the last one sent (the watermark)
+AGENT_VIEWS = STAGE == "beta"
+AGENT_SCRIPT = "/opt/airflow/repo/scripts/build_agent_views.py"  # mounted by docker-compose.yaml
 
 
 
@@ -159,3 +166,17 @@ with DAG(
             [dbt_build, embed_settled, feature_settled] >> chain_done
         else:
             [dbt_build, embed_settled] >> chain_done
+        if AGENT_VIEWS:
+            # The masked copies for the Text-to-SQL agent, rebuilt from the new Gold. The script
+            # reads semantic/*.yaml and the salt in SSM; a failure alerts, Gold stays as it is.
+            agent_views = BashOperator(
+                task_id="build_agent_views",
+                bash_command=f"python {AGENT_SCRIPT} --stage {STAGE}",
+                append_env=True,
+                env={"EDP_REPO_DIR": "/opt/airflow/repo"},
+                execution_timeout=timedelta(minutes=30),
+            )
+            agent_settled = EmptyOperator(
+                task_id="agent_settled", trigger_rule=TriggerRule.ALL_DONE
+            )
+            dbt_build >> agent_views >> agent_settled >> chain_done

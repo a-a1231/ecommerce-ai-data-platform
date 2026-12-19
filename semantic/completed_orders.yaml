@@ -1,0 +1,78 @@
+table: completed_orders
+agent_table: completed_orders
+description: One row per completed order, representing orders that have been delivered, are not cancelled,
+  are not test orders, and are not fully refunded. Used for tracking and analyzing completed transactions.
+grain: One row per completed order (order_id).
+columns:
+- name: order_id
+  type: bigint
+  description: Unique identifier for the order.
+  pii: none
+  masked: kept
+- name: customer_id
+  type: string
+  description: Identifier of the customer who placed the order.
+  pii: id
+  masked: hashed
+- name: order_day
+  type: date
+  description: Business day of the order in America/New_York timezone.
+  pii: none
+  masked: kept
+- name: status
+  type: string
+  description: Status of the order, which is 'complete' for all rows in this table.
+  allowed_values:
+  - open
+  - complete
+  - cancelled
+  - refunded
+  pii: none
+  masked: kept
+- name: delivered_at
+  type: timestamp
+  description: Timestamp when the order was delivered, in UTC.
+  pii: none
+  masked: kept
+- name: delivery_day
+  type: date
+  description: Business day of delivery in America/New_York timezone.
+  pii: none
+  masked: kept
+- name: total_paid
+  type: decimal(12,2)
+  description: Sum of the order's successful payments in USD.
+  pii: none
+  masked: kept
+- name: total_refunded
+  type: decimal(12,2)
+  description: Sum of refunded amounts over the order's payments, in USD.
+  pii: none
+  masked: kept
+joins:
+- to: fact_orders
+  'on': completed_orders.order_id = fact_orders.order_id
+  relationship: one_to_one
+- to: dim_customer
+  'on': completed_orders.customer_id = dim_customer.customer_id AND dim_customer.is_current
+  relationship: many_to_one
+definitions:
+- Completed order = delivered, not cancelled, not a test order and not fully refunded (table completed_orders;
+  counts on the delivery day).
+- 'Refund amounts: fact_payments.refund_amount is money returned on a payment; fact_returns.refund_amount
+  is the refund of one returned item line (null until paid).'
+- total_paid is the sum of non-failed payments; total_refunded the money returned on them. Completed orders
+  count on delivery_day.
+rules:
+- Count completed orders per delivery_day (not order_day) when asked 'how many orders were completed on
+  a day'.
+- 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
+  join, never to look up a real customer or try to reverse them.'
+synonyms:
+- delivered orders
+- fulfilled orders
+- completed sales
+samples:
+- question: How many orders were completed on each of the latest 7 delivery days?
+  sql: SELECT delivery_day, COUNT(*) AS completed_orders FROM completed_orders GROUP BY delivery_day ORDER
+    BY delivery_day DESC LIMIT 7

@@ -30,6 +30,7 @@ services:
       - ../glue:/opt/airflow/repo/glue:ro
       - ../scripts:/opt/airflow/repo/scripts:ro
       - ../config/metadata:/opt/airflow/repo/config/metadata:ro
+      - ../semantic:/opt/airflow/repo/semantic:ro  # build_agent_views reads the masking from here
       # credentials come only from the host's ~/.aws (read-only); no key env vars.
       # The aws login token is short-lived and botocore rotates it by writing ~/.aws/login/cache,
       # so that one folder is writable (the host's own `aws` CLI reads the same rotated token).
