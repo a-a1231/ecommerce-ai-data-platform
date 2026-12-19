@@ -76,8 +76,9 @@ joins:
   relationship: many_to_one
 definitions:
 - Units sold = SUM(quantity) over lines of non-test orders.
-- line_amount is before tax and shipping and is NOT net of refunds, so it is not 'revenue' as the business
-  defines it (see fact_orders.net_revenue_amount).
+- 'line_amount = quantity * unit_price - line discount: before tax and shipping, NOT net of refunds, and
+  the lines of cancelled orders are included, so it is not ''revenue'' as the business defines it (see
+  fact_orders.net_revenue_amount).'
 - Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
   Never convert a date column again.
 rules:

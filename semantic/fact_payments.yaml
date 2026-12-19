@@ -15,8 +15,9 @@ columns:
   masked: kept
 - name: payment_method_code
   type: string
-  description: 'Payment method: CC = credit card, DC = debit card, PP = PayPal, GC = gift card, AP = Apple
-    Pay (as read from the source codes).'
+  description: 'Payment method code as stored: CC, DC, PP, GC or AP. No legend exists in the repo or the
+    source (generator/simulate.py:37 only lists the codes), so the usual reading (credit card, debit card,
+    PayPal, gift card, Apple Pay) is a guess: show the code and do not claim a meaning.'
   allowed_values:
   - CC
   - DC

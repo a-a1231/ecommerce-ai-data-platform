@@ -106,6 +106,8 @@ synonyms:
 - accounts
 - users
 - customer segments
+- region
+- geography
 samples:
 - question: How many current customers are in each segment?
   sql: SELECT segment, COUNT(*) AS customers FROM dim_customer WHERE is_current AND signup_ts IS NOT NULL

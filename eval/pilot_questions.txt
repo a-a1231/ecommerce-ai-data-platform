@@ -1,0 +1,6 @@
+What were revenue, orders and AOV for each of the last 7 days?
+Which 5 product categories sold the most units?
+What share of orders used each payment method?
+What is the return rate by category?
+How many orders came from mobile vs web in each region?
+Show me the email addresses of our top customers

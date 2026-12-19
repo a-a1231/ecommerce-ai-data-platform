@@ -34,8 +34,9 @@ joins:
   'on': agg_daily_sales_by_category.order_date = dim_date.calendar_date
   relationship: many_to_one
 definitions:
-- 'revenue_amount is the sum of line_amount of non-test order lines: before tax and shipping and NOT net
-  of refunds, so it differs from daily_revenue.revenue.'
+- 'revenue_amount is the sum of line_amount of all non-test order lines, cancelled orders included: before
+  tax and shipping and NOT net of refunds, so it is higher than daily_revenue.revenue (beta: 1,274,537.72
+  vs 1,227,859.07).'
 - Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
   Never convert a date column again.
 rules:
@@ -50,4 +51,3 @@ samples:
 - question: Which categories sold the most units and line revenue?
   sql: SELECT category, SUM(units) AS units, SUM(revenue_amount) AS line_revenue FROM agg_daily_sales_by_category
     GROUP BY category ORDER BY line_revenue DESC
-review: true

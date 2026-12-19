@@ -120,7 +120,8 @@ def test_cd_still_runs_on_main_and_by_hand():
 
 def test_cd_ignored_paths_are_exactly_the_agreed_list():
     assert set(PUSH["paths-ignore"]) == {
-        "docs/**", "tests/**", "sql/flink/**", "scripts/**", "semantic/**", "generator/**",
+        "docs/**", "tests/**", "sql/flink/**", "scripts/**", "semantic/**", "agent/**", "eval/**",
+        "prompts/text2sql*", "generator/**",
         "docker/kafka/**", "docker/flink/**", "**.md",
     }
 
@@ -131,6 +132,8 @@ def test_cd_ignored_paths_are_exactly_the_agreed_list():
     ["sql/flink/funnel.sql"], ["docker/kafka/compose.yml", "docker/flink/Dockerfile"],
     ["infra/README.md"], ["semantic/fact_orders.yaml"],
     ["semantic/daily_revenue.yaml", "docs/text_to_sql.md", "tests/test_semantic.py"],
+    ["agent/ask.py", "agent/guard.py", "eval/text2sql_eval.yaml", "eval/REVIEW.md"],
+    ["prompts/text2sql_v1.txt", "tests/test_agent.py"],
 ])
 def test_pushes_that_only_touch_ignored_paths_do_not_deploy(files):
     assert not deploys(files)
@@ -142,7 +145,8 @@ def test_pushes_that_only_touch_ignored_paths_do_not_deploy(files):
     ["docs/design.md", "glue/bronze_load.py"],  # one deploying file is enough
     [".github/workflows/cd.yml"], ["docker/spark/Dockerfile"], ["sql/reports/nightly_funnel.sql"],
     ["airflow/dags/x.py"], ["lambdas/f.py"], ["pyproject.toml"],
-    ["semantic/fact_orders.yaml", "agent/guard.py"],  # one deploying file is enough
+    ["semantic/fact_orders.yaml", "glue/bronze_load.py"],  # one deploying file is enough
+    ["prompts/enrich_v1.txt"],  # only prompts/text2sql* is skipped
 ])
 def test_any_other_file_still_deploys(files):
     assert deploys(files)
