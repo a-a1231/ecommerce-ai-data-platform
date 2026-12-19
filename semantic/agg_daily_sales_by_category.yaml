@@ -1,0 +1,53 @@
+table: agg_daily_sales_by_category
+agent_table: agg_daily_sales_by_category
+description: One row represents the aggregated sales data for a specific order date and product category,
+  including the number of orders, units sold, and total revenue amount.
+grain: One row per order_date x product category.
+columns:
+- name: order_date
+  type: date
+  description: Business day of the order in America/New_York.
+  pii: none
+  masked: kept
+- name: category
+  type: string
+  description: Product category, or unknown for a product not in dim_product.
+  pii: none
+  masked: kept
+- name: orders
+  type: bigint
+  description: Distinct orders with a line in this category on this day.
+  pii: none
+  masked: kept
+- name: units
+  type: bigint
+  description: Units sold (sum of quantity).
+  pii: none
+  masked: kept
+- name: revenue_amount
+  type: decimal(18,2)
+  description: Sum of line_amount (USD), before tax and shipping.
+  pii: none
+  masked: kept
+joins:
+- to: dim_date
+  'on': agg_daily_sales_by_category.order_date = dim_date.calendar_date
+  relationship: many_to_one
+definitions:
+- 'revenue_amount is the sum of line_amount of non-test order lines: before tax and shipping and NOT net
+  of refunds, so it differs from daily_revenue.revenue.'
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+rules:
+- 'Never add orders across categories to get a total number of orders: an order with items in two categories
+  is counted in both. Use daily_revenue.orders for totals.'
+- For revenue as the business defines it use daily_revenue, not this table.
+synonyms:
+- category sales
+- sales by category
+- category performance
+samples:
+- question: Which categories sold the most units and line revenue?
+  sql: SELECT category, SUM(units) AS units, SUM(revenue_amount) AS line_revenue FROM agg_daily_sales_by_category
+    GROUP BY category ORDER BY line_revenue DESC
+review: true

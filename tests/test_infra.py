@@ -174,7 +174,8 @@ def test_names_carry_the_stage(templates, stage):
         f"edp_{n}_gold_green",  # point at the other
     } | ({f"edp_{n}_metadata"} if stage.metadata else set()) | (  # the review decisions (Iceberg)
         {f"edp_{n}_features", f"edp_{n}_featurestore"}  # the daily features (Iceberg), and the
-        if stage.features else set())  # Feature Store's offline tables
+        if stage.features else set()) | (  # Feature Store's offline tables
+        {f"edp_{n}_agent_views"} if stage.agent else set())  # the Text-to-SQL agent's tables
     jobs = {r["Properties"]["Name"] for r in resources(templates, lake, "AWS::Glue::Job").values()}
     perf_jobs = {f"edp-{n}-perf-build", f"edp-{n}-perf-join"} if stage.perf else set()
     maintenance_job = {f"edp-{n}-maintenance"} if stage.maintenance else set()
@@ -207,7 +208,8 @@ def test_names_carry_the_stage(templates, stage):
         {f"edp-{n}-features-role", f"edp-{n}-feature-ingest-role",
          f"edp-{n}-featurestore-offline-role", f"edp-{n}-training-set-role",
          f"edp-{n}-train-reorder-role", f"edp-{n}-train-reorder-glue-role"}
-        if stage.features else set())
+        if stage.features else set()) | (
+        {f"edp-{n}-text2sql-agent"} if stage.agent else set())
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
@@ -315,7 +317,9 @@ def test_role_permissions_are_inline_so_the_roles_can_be_imported(templates, sta
     }
     # the Bronze role, the Silver role, and beta's perf, maintenance and metadata roles (context,
     # enrich, publish, embed)
-    assert len(ours) == 2 + stage.perf + stage.maintenance + 4 * stage.metadata + 6 * stage.features
+    assert len(ours) == (
+        2 + stage.perf + stage.maintenance + 4 * stage.metadata + 6 * stage.features + stage.agent
+    )
     assert all("Policies" in res["Properties"] for res in ours.values())
     for policy in resources(templates, lake, "AWS::IAM::Policy").values():
         attached = {ref["Ref"] for ref in policy["Properties"]["Roles"]}
@@ -2095,3 +2099,100 @@ def test_the_email_subscription_comes_only_from_the_environment(tmp_path, monkey
             assert logical.startswith("AlertsEmail") and "example" not in logical
         else:  # gamma keeps its confirmed subscription: the same construct as before
             assert logical.startswith("Alerts") and not logical.startswith("AlertsEmail")
+
+
+# ---------- the Text-to-SQL agent's safe area (Day 13) ----------
+AGENT_ROLE = "edp-beta-text2sql-agent"
+AGENT_ARN_USER = f"arn:aws:iam::{ACCOUNT}:user/akshay-admin"
+
+
+def agent_role(templates):
+    return named(templates, "edp-beta-lakehouse", "AWS::IAM::Role", "RoleName", AGENT_ROLE)[1]
+
+
+def agent_statements(templates) -> list[dict]:
+    (policy,) = agent_role(templates)["Properties"]["Policies"]
+    return policy["PolicyDocument"]["Statement"]
+
+
+@pytest.mark.parametrize("stage", (GAMMA, PROD), ids=lambda s: s.name)
+def test_the_agent_area_exists_in_beta_only(templates, stage):
+    lake = f"edp-{stage.name}-lakehouse"
+    assert not [r for r in resources(templates, lake, "AWS::Glue::Database").values()
+                if r["Properties"]["DatabaseInput"]["Name"].endswith("_agent_views")]
+    assert not [r for r in resources(templates, lake, "AWS::IAM::Role").values()
+                if "agent" in r["Properties"].get("RoleName", "")]
+    assert not [r for r in resources(templates, lake, "AWS::Athena::WorkGroup").values()
+                if r["Properties"]["Name"].endswith("-agent")]
+
+
+def test_the_agent_database_and_workgroup_in_beta(templates):
+    lake = "edp-beta-lakehouse"
+    db = glue_db(templates, lake, "edp_beta_agent_views")
+    assert db["DatabaseInput"]["LocationUri"] == f"s3://edp-beta-gold-{ACCOUNT}/agent_views/"
+    _, wg = named(templates, lake, "AWS::Athena::WorkGroup", "Name", "edp-beta-agent")
+    config = wg["Properties"]["WorkGroupConfiguration"]
+    assert config["EnforceWorkGroupConfiguration"] is True
+    assert config["BytesScannedCutoffPerQuery"] == 100 * 1024**2
+    assert config["ResultConfiguration"] == {
+        "OutputLocation": f"s3://edp-beta-gold-{ACCOUNT}/agent_results/",
+        "EncryptionConfiguration": {"EncryptionOption": "SSE_S3"},
+    }
+    assert config["ManagedQueryResultsConfiguration"] == {"Enabled": False}
+    assert as_dict(wg["Properties"]["Tags"])["component"] == "agent"
+    assert wg["DeletionPolicy"] == "Retain"
+
+
+def test_only_the_admin_user_can_assume_the_agent_role_and_for_two_hours(templates):
+    props = agent_role(templates)["Properties"]
+    assert props["MaxSessionDuration"] == 2 * 3600
+    assert props["AssumeRolePolicyDocument"]["Statement"] == [{
+        "Action": "sts:AssumeRole", "Effect": "Allow", "Principal": {"AWS": AGENT_ARN_USER}}]
+    assert "ManagedPolicyArns" not in props  # inline permissions only
+
+
+def test_the_agent_role_can_only_use_its_workgroup_its_database_its_prefixes_and_two_models(
+        templates):
+    got = {}
+    for st in agent_statements(templates):
+        assert st["Effect"] == "Allow"
+        for action in as_list(st["Action"]):
+            assert "*" not in action, action
+        for resource in as_list(st["Resource"]):
+            assert resource != "*"
+        got[tuple(sorted(as_list(st["Action"])))] = st
+    glue_arn = f"arn:aws:glue:us-east-1:{ACCOUNT}"
+    gold = f"arn:aws:s3:::edp-beta-gold-{ACCOUNT}"
+
+    athena = got[("athena:GetQueryExecution", "athena:GetQueryResults",
+                  "athena:StartQueryExecution", "athena:StopQueryExecution")]
+    assert athena["Resource"] == f"arn:aws:athena:us-east-1:{ACCOUNT}:workgroup/edp-beta-agent"
+    glue_st = got[("glue:GetDatabase", "glue:GetPartitions", "glue:GetTable", "glue:GetTables")]
+    assert sorted(glue_st["Resource"]) == [
+        f"{glue_arn}:catalog", f"{glue_arn}:database/edp_beta_agent_views",
+        f"{glue_arn}:table/edp_beta_agent_views/*"]
+    assert got[("s3:GetObject",)]["Resource"] == f"{gold}/agent_views/*"
+    results = got[("s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts",
+                   "s3:PutObject")]
+    assert results["Resource"] == f"{gold}/agent_results/*"
+    listing = got[("s3:ListBucket",)]
+    assert listing["Resource"] == gold
+    assert listing["Condition"] == {"StringLike": {"s3:prefix": ["agent_views/*",
+                                                                 "agent_results/*"]}}
+    bedrock = got[("bedrock:InvokeModel",)]
+    assert sorted(bedrock["Resource"]) == [
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"]
+    assert len(got) == 7
+
+
+def test_the_agent_role_reaches_no_bronze_silver_or_gold_table_and_no_other_workgroup(templates):
+    text = json.dumps(agent_statements(templates))
+    for forbidden in ("edp_beta_bronze", "edp_beta_silver", "edp_beta_gold", "edp-beta-bronze",
+                      "edp-beta-silver", "workgroup/edp-beta-dbt", "workgroup/primary",
+                      "_athena/", "dim_customer", "edp_beta_audit"):
+        assert forbidden not in text, forbidden
+    gold_resources = [r for st in agent_statements(templates) for r in as_list(st["Resource"])
+                      if "edp-beta-gold" in r]
+    assert all("/agent_views/" in r or "/agent_results/" in r or r.endswith("-gold-" + ACCOUNT)
+               for r in gold_resources)

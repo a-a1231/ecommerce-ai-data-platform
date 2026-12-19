@@ -1,0 +1,97 @@
+table: fact_order_items
+agent_table: fact_order_items
+description: One row represents an individual item within an order, detailing the product, quantity, pricing,
+  and other relevant information. It is used for analyzing order details and customer purchasing behavior.
+grain: One row per order line (order_item_id).
+columns:
+- name: order_item_id
+  type: bigint
+  description: Unique identifier for each order line.
+  pii: none
+  masked: kept
+- name: order_id
+  type: bigint
+  description: Identifier for the order to which the line belongs.
+  pii: none
+  masked: kept
+- name: product_key
+  type: string
+  description: Key from the dim_product table, 'unknown' if the product has been deleted.
+  pii: none
+  masked: kept
+- name: customer_key
+  type: string
+  description: Key from the dim_customer table valid at the time of the order, 'unknown' if none.
+  pii: id
+  masked: hashed
+- name: product_id
+  type: bigint
+  description: Identifier for the product on the order line.
+  pii: none
+  masked: kept
+- name: quantity
+  type: int
+  description: Number of units of the product ordered, with common values ranging from 1 to 4.
+  pii: none
+  masked: kept
+- name: unit_price_amount
+  type: decimal(12,2)
+  description: Price per unit of the product in USD.
+  pii: none
+  masked: kept
+- name: line_discount_amount
+  type: decimal(12,2)
+  description: Discount applied to the order line in USD.
+  pii: none
+  masked: kept
+- name: line_amount
+  type: decimal(12,2)
+  description: Total amount for the order line calculated as quantity times unit price minus discount.
+  pii: none
+  masked: kept
+- name: order_date
+  type: date
+  description: Business day of the order in America/New_York timezone, with common values from October
+    1 to October 6, 2026.
+  pii: none
+  masked: kept
+- name: is_test_order
+  type: boolean
+  description: Boolean flag indicating if the order is a test order, with common values being True or
+    False.
+  pii: none
+  masked: kept
+joins:
+- to: fact_orders
+  'on': fact_order_items.order_id = fact_orders.order_id
+  relationship: many_to_one
+- to: dim_product
+  'on': fact_order_items.product_key = dim_product.product_key
+  relationship: many_to_one
+- to: dim_customer
+  'on': fact_order_items.customer_key = dim_customer.customer_key
+  relationship: many_to_one
+- to: dim_date
+  'on': fact_order_items.order_date = dim_date.calendar_date
+  relationship: many_to_one
+definitions:
+- Units sold = SUM(quantity) over lines of non-test orders.
+- line_amount is before tax and shipping and is NOT net of refunds, so it is not 'revenue' as the business
+  defines it (see fact_orders.net_revenue_amount).
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+rules:
+- Filter is_test_order = false for any business question.
+- Joining to fact_orders and summing an order-level amount repeats it once per line.
+- 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
+  join, never to look up a real customer or try to reverse them.'
+synonyms:
+- order lines
+- line items
+- basket items
+- products sold
+- units
+samples:
+- question: What are the 5 best-selling products by units?
+  sql: SELECT p.product_name, SUM(i.quantity) AS units FROM fact_order_items i JOIN dim_product p ON p.product_key
+    = i.product_key WHERE NOT i.is_test_order GROUP BY p.product_name ORDER BY units DESC LIMIT 5

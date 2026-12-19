@@ -1,0 +1,112 @@
+table: dim_date
+agent_table: dim_date
+description: One row per calendar day (America/New_York business day) from 2024-01-01 to 2027-12-31. It
+  is used for time-based analysis and reporting.
+grain: One row per calendar day (calendar_date), 2024-01-01 to 2027-12-31.
+columns:
+- name: calendar_date
+  type: date
+  description: The day.
+  pii: none
+  masked: kept
+- name: year
+  type: bigint
+  description: Calendar year.
+  pii: none
+  masked: kept
+- name: quarter
+  type: bigint
+  description: Calendar quarter, 1 to 4.
+  pii: none
+  masked: kept
+- name: month
+  type: bigint
+  description: Month number, 1 to 12.
+  pii: none
+  masked: kept
+- name: month_name
+  type: string
+  description: Month name.
+  pii: none
+  masked: kept
+- name: month_start_date
+  type: date
+  description: First day of the month.
+  pii: none
+  masked: kept
+- name: week_start_date
+  type: date
+  description: Monday of the week.
+  pii: none
+  masked: kept
+- name: week_of_year
+  type: bigint
+  description: ISO week number.
+  pii: none
+  masked: kept
+- name: day_of_week
+  type: bigint
+  description: Day number, 1 (Monday) to 7 (Sunday).
+  allowed_values:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  - 7
+  pii: none
+  masked: kept
+- name: day_name
+  type: string
+  description: Day name.
+  pii: none
+  masked: kept
+- name: is_weekend
+  type: boolean
+  description: True on Saturday and Sunday.
+  pii: none
+  masked: kept
+- name: is_business_day
+  type: boolean
+  description: True Monday to Friday.
+  pii: none
+  masked: kept
+  review: true
+- name: is_month_end
+  type: boolean
+  description: True on the last day of the month.
+  pii: none
+  masked: kept
+- name: business_day_of_month
+  type: bigint
+  description: Count of business days in the month up to and including this day.
+  pii: none
+  masked: kept
+joins:
+- to: fact_orders
+  'on': dim_date.calendar_date = fact_orders.order_date
+  relationship: one_to_many
+- to: daily_revenue
+  'on': dim_date.calendar_date = daily_revenue.order_day
+  relationship: one_to_many
+- to: agg_daily_funnel_by_device
+  'on': dim_date.calendar_date = agg_daily_funnel_by_device.funnel_date
+  relationship: one_to_many
+definitions:
+- Weeks start on Monday (week_start_date); day_of_week 1 = Monday ... 7 = Sunday.
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+rules:
+- Use is_business_day for working-day questions; is_weekend is Saturday and Sunday.
+synonyms:
+- calendar
+- dates
+- weeks
+- months
+- weekends
+- business days
+samples:
+- question: How many business days does each month of 2026 have?
+  sql: SELECT month, COUNT(*) AS business_days FROM dim_date WHERE year = 2026 AND is_business_day GROUP
+    BY month ORDER BY month

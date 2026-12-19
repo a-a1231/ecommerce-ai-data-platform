@@ -281,7 +281,7 @@ def test_a_failed_embed_or_reload_fails_nothing_but_a_failed_dbt_build_still_doe
     assert 'task_id="embed_settled", trigger_rule=TriggerRule.ALL_DONE' in SILVER_GOLD
     assert "[dbt_build, embed_settled, feature_settled] >> chain_done" in SILVER_GOLD
     # the only all_done gates; dbt_build itself keeps the default rule
-    assert SILVER_GOLD.count("trigger_rule=") == 3
+    assert SILVER_GOLD.count("trigger_rule=") == 4  # + the agent gate
     check = (ROOT / "ci/check_dags.py").read_text()
     for need in ("embed_settled", "chain_done", "reload_search_index",
                  "check_embed(dag, by_id, stage)"):
@@ -396,4 +396,4 @@ def test_the_feature_store_ingest_is_off_in_the_dag_but_the_job_name_stays():
     assert "if FEATURE_INGEST:" in SILVER_GOLD  # the code to switch it back on is still there
     assert 'INGEST_JOB = f"edp-{STAGE}-feature-ingest"' in SILVER_GOLD
     assert "dbt_build >> features >> ingest >> feature_settled" in SILVER_GOLD  # only if on
-    assert SILVER_GOLD.count("trigger_rule=") == 3  # feature_build stays on, ingest has no gate
+    assert SILVER_GOLD.count("trigger_rule=") == 4  # + agent gate; ingest has no gate

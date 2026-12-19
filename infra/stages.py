@@ -59,6 +59,10 @@ class Stage:
     # The live funnel (infra/stacks/funnel.py): a DynamoDB table, a writer Lambda and the mobile
     # checkout-to-order alarm. Beta only.
     funnel: bool = False
+    # The Text-to-SQL agent's safe area (Day 13): the database edp_<stage>_agent_views (masked
+    # copies of 12 Gold tables, scripts/build_agent_views.py), its Athena workgroup and the one
+    # role the agent assumes. Beta only.
+    agent: bool = False
 
     @property
     def dq_metrics(self) -> str:
@@ -169,6 +173,18 @@ class Stage:
         return f"edp_{self.name}_perf"  # beta only; made by the perf-build job
 
     @property
+    def agent_database(self) -> str:
+        return f"edp_{self.name}_agent_views"  # beta only; masked copies of 12 Gold tables
+
+    @property
+    def agent_workgroup(self) -> str:
+        return self.resource("agent")
+
+    @property
+    def agent_role(self) -> str:
+        return self.resource("text2sql-agent")
+
+    @property
     def gold_bucket(self) -> str:
         return f"edp-{self.name}-gold-{self.account}"
 
@@ -198,6 +214,7 @@ BETA = Stage(
     search=True,
     job_alarms=True,
     funnel=True,
+    agent=True,
     alarms=True,
     silver_nightly=True,
     dms_tasks=(

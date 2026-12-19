@@ -1,0 +1,129 @@
+table: fact_returns
+agent_table: fact_returns
+description: One row per return of an order line, used to track and analyze return activities in the e-commerce
+  platform.
+grain: One row per return of an order line (return_id).
+columns:
+- name: return_id
+  type: bigint
+  description: Unique identifier for the return.
+  pii: none
+  masked: kept
+- name: order_id
+  type: bigint
+  description: Identifier of the order associated with the return.
+  pii: none
+  masked: kept
+- name: order_item_id
+  type: bigint
+  description: Identifier of the order line that was returned.
+  pii: none
+  masked: kept
+- name: product_key
+  type: string
+  description: Key to the dim_product table, 'unknown' if the product is deleted.
+  pii: none
+  masked: kept
+- name: customer_key
+  type: string
+  description: Key to the dim_customer table valid at the time of return.
+  pii: id
+  masked: hashed
+- name: product_id
+  type: bigint
+  description: Identifier of the product that was returned.
+  pii: none
+  masked: kept
+- name: customer_id
+  type: string
+  description: Identifier of the customer who made the return.
+  pii: id
+  masked: hashed
+- name: return_ts
+  type: timestamp
+  description: Timestamp when the return was made, in UTC.
+  pii: none
+  masked: kept
+- name: return_date
+  type: date
+  description: Business day of the return in America/New_York timezone.
+  pii: none
+  masked: kept
+- name: return_type
+  type: string
+  description: Type of return, such as exchange or return.
+  allowed_values:
+  - return
+  - exchange
+  - damaged
+  pii: none
+  masked: kept
+- name: return_reason
+  type: string
+  description: Reason provided for the return.
+  allowed_values:
+  - arrived_late
+  - changed_mind
+  - damaged_in_transit
+  - defective
+  - not_as_described
+  - too_large
+  - too_small
+  pii: none
+  masked: kept
+- name: refund_amount
+  type: decimal(12,2)
+  description: Amount refunded in USD; null if not yet paid.
+  pii: none
+  masked: kept
+- name: refund_ts
+  type: timestamp
+  description: Timestamp when the refund was paid, in UTC; null if not yet paid.
+  pii: none
+  masked: kept
+- name: refund_date
+  type: date
+  description: Business day of the refund in America/New_York timezone; null if not yet paid.
+  pii: none
+  masked: kept
+joins:
+- to: fact_order_items
+  'on': fact_returns.order_item_id = fact_order_items.order_item_id
+  relationship: many_to_one
+- to: fact_orders
+  'on': fact_returns.order_id = fact_orders.order_id
+  relationship: many_to_one
+- to: dim_product
+  'on': fact_returns.product_key = dim_product.product_key
+  relationship: many_to_one
+- to: dim_customer
+  'on': fact_returns.customer_key = dim_customer.customer_key
+  relationship: many_to_one
+definitions:
+- 'Return types: return, exchange, damaged; exchanges and damaged items count as returns.'
+- 'Refund amounts: fact_payments.refund_amount is money returned on a payment; fact_returns.refund_amount
+  is the refund of one returned item line (null until paid).'
+- 'Return rate (business definition): items returned within 30 days after delivery divided by items delivered,
+  by delivery month. agg_weekly_returns_by_product uses a simpler sales-week cohort and is NOT the same
+  number (see its rules).'
+- Every date column is an America/New_York (Eastern) business day; every *_ts column is a UTC timestamp.
+  Never convert a date column again.
+rules:
+- 'refund_amount and refund_date are null until the refund is paid: use refund_amount IS NOT NULL for
+  money actually refunded.'
+- Count returns with COUNT(*) (one row per return); count returned orders with COUNT(DISTINCT order_id).
+- 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
+  join, never to look up a real customer or try to reverse them.'
+synonyms:
+- refunds
+- returned items
+- exchanges
+- damaged items
+- RMA
+samples:
+- question: What are the most common return reasons?
+  sql: SELECT return_reason, COUNT(*) AS return_count FROM fact_returns GROUP BY return_reason ORDER BY
+    return_count DESC
+- question: How much money was refunded for each return type?
+  sql: SELECT return_type, SUM(refund_amount) AS refunded FROM fact_returns WHERE refund_amount IS NOT
+    NULL GROUP BY return_type

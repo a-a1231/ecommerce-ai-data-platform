@@ -1,0 +1,115 @@
+table: dim_customer
+agent_table: dim_customer
+description: One row represents a version of a customer's data, used for tracking changes over time in
+  a slowly changing dimension type 2 (SCD2) model.
+grain: One row per customer version (customer_key); a customer has several rows when region, segment or
+  status changed.
+columns:
+- name: customer_key
+  type: string
+  description: Surrogate key for a customer version, unique across all versions.
+  pii: id
+  masked: hashed
+- name: customer_id
+  type: string
+  description: Unique identifier for a customer.
+  pii: id
+  masked: hashed
+- name: region
+  type: string
+  description: Sales region of the customer.
+  allowed_values:
+  - midwest
+  - northeast
+  - southeast
+  - southwest
+  - west
+  - unknown
+  pii: none
+  masked: kept
+- name: segment
+  type: string
+  description: Customer segment based on behavior or characteristics.
+  allowed_values:
+  - at_risk
+  - new
+  - regular
+  - vip
+  - unknown
+  pii: none
+  masked: kept
+- name: account_status
+  type: string
+  description: Current status of the customer's account.
+  allowed_values:
+  - closed
+  - open
+  - unknown
+  pii: none
+  masked: kept
+- name: acquisition_channel
+  type: string
+  description: Channel through which the customer was acquired.
+  pii: none
+  masked: kept
+- name: is_marketing_opt_in
+  type: boolean
+  description: Indicator showing if the customer has opted in to marketing communications.
+  pii: none
+  masked: kept
+- name: signup_ts
+  type: timestamp
+  description: Timestamp when the customer signed up, in UTC.
+  pii: none
+  masked: kept
+- name: valid_from
+  type: timestamp
+  description: Start date of the version's validity, in UTC.
+  pii: none
+  masked: kept
+- name: valid_to
+  type: timestamp
+  description: End date of the version's validity, exclusive, in UTC.
+  pii: none
+  masked: kept
+- name: is_current
+  type: boolean
+  description: Indicator for whether this version is the current one for the customer.
+  pii: none
+  masked: kept
+joins:
+- to: fact_orders
+  'on': dim_customer.customer_key = fact_orders.customer_key
+  relationship: one_to_many
+- to: fact_returns
+  'on': dim_customer.customer_key = fact_returns.customer_key
+  relationship: one_to_many
+- to: fact_order_items
+  'on': dim_customer.customer_key = fact_order_items.customer_key
+  relationship: one_to_many
+definitions:
+- Current customer = the row with is_current = true (valid_to is 9999-12-31).
+- Customer attributes as they were when an order was placed = join on customer_key (the version valid
+  at that time), not on customer_id.
+- Name, email, phone and address are not in this table (and not in any agent table).
+rules:
+- Use is_current = true unless the question asks for history (then use valid_from / valid_to).
+- Joining facts on customer_id instead of customer_key repeats each fact once per version.
+- One extra row is the unknown member (used when an order has no known customer); exclude it with signup_ts
+  IS NOT NULL when counting customers.
+- 'Customer ids are salted hashes (64 hex characters) in this agent table: use them to count, group and
+  join, never to look up a real customer or try to reverse them.'
+synonyms:
+- customers
+- shoppers
+- buyers
+- accounts
+- users
+- customer segments
+samples:
+- question: How many current customers are in each segment?
+  sql: SELECT segment, COUNT(*) AS customers FROM dim_customer WHERE is_current AND signup_ts IS NOT NULL
+    GROUP BY segment ORDER BY customers DESC
+- question: How many current customers who opted in to marketing came from each acquisition channel?
+  sql: SELECT acquisition_channel, COUNT(*) AS customers FROM dim_customer WHERE is_current AND signup_ts
+    IS NOT NULL AND is_marketing_opt_in GROUP BY acquisition_channel ORDER BY customers DESC

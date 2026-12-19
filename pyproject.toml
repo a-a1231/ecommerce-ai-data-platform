@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5", "pyyaml>=6"]  # pyyaml: tests/test_apply_gold_docs.py
+dev = ["pytest>=8", "ruff>=0.5", "pyyaml>=6", "sqlglot>=25"]  # pyyaml: tests/test_apply_gold_docs.py; sqlglot: tests/test_semantic.py
 infra = ["aws-cdk-lib>=2.278,<3", "constructs>=10,<11"]  # the CDK app in infra/
 ml = ["scikit-learn>=1.6,<1.7", "pyarrow"]  # ml/: the reorder model (tests/test_train_reorder.py)
 kafka = ["kafka-python>=2.0.2"]  # generator --kafka (local Kafka, docs/funnel.md)
