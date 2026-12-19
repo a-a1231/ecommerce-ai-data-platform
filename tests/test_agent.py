@@ -271,7 +271,7 @@ def test_write_log_false_writes_nothing():
 def test_every_logged_line_has_only_known_fields_and_no_rows():
     answer, _, _, s3 = run([sql_reply(GOOD_SQL), "Fine."], [OK])
     for line in logged(s3):
-        assert set(line) == set(log.FIELDS) | set(log.EXTRA_FIELDS)
+        assert set(line) == set(log.FIELDS)
     assert "rows" not in json.loads(s3.puts[0]["Body"])
 
 
@@ -308,3 +308,16 @@ def test_the_guard_is_what_decides_what_runs():
     answer, _, athena_c, _ = run([sql_reply("SELECT 1; DROP TABLE x")] * 2, [])
     assert athena_c.queries == [] and answer.status == "failed"
     assert guard.check("SELECT 1; DROP TABLE x")[2] == "one statement only"
+
+
+def test_eval_mode_pins_the_sql_skips_the_answer_model_and_logs_its_source():
+    bedrock, athena_c, s3 = FakeBedrock([sql_reply(GOOD_SQL)]), FakeAthena([OK]), FakeS3()
+    clients = {"bedrock-runtime": bedrock, "athena": athena_c, "s3": s3}.__getitem__
+    answer = ask_mod.ask("revenue per day?", clients=clients, semantic=SEM, source="eval",
+                         answer_line=False, transform_sql=lambda sql: sql + " /* pinned */")
+    assert answer.status == "ok" and answer.answer == "" and len(answer.rows) == 2
+    assert [c["modelId"] for c in bedrock.calls] == ["amazon.nova-pro-v1:0"]
+    assert athena_c.queries == [answer.sql] and answer.sql.endswith("/* pinned */")
+    assert answer.attempts[0]["sql_generated"] == GOOD_SQL
+    (line,) = logged(s3)
+    assert line["source"] == "eval" and line["answer_model_id"] == ""
