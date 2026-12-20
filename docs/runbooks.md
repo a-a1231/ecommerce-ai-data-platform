@@ -1,6 +1,6 @@
 # Runbooks
 
-For the person holding the pager. Every `[HIGH]` Glue alert links to one section here; the anchor is in the alert (`lambdas/classify_failure.py`). Which failures retry by themselves and which do not: `docs/failure-types.md`.
+For the person holding the pager. Every `[HIGH]` Glue alert links to one section here; the anchor is in the alert (`lambdas/classify_failure.py`). Which failures retry by themselves and which do not: `docs/failure-types.md`. Every failure mode by layer, alert or not: [runbook.md](runbook.md).
 
 **Every section starts with the stage line** (`S=beta`, or `gamma`/`prod`): the commands use it.
 **How a fix ships:** PR → merge → CD (about 12 minutes; watch the Actions run go green). Nothing is deployed from a laptop and nothing is changed by hand in the console. Restart only after CD is green.
