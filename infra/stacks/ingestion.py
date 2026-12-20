@@ -10,7 +10,13 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
-from stacks.common import aws_managed, plain_bucket, retain, tag_component
+from stacks.common import (
+    aws_managed,
+    keep_logs_14_days,
+    plain_bucket,
+    retain,
+    tag_component,
+)
 from stages import REPO_ROOT, Stage
 
 LIFECYCLE_FILE = REPO_ROOT / "config" / "s3" / "landing-lifecycle.json"
@@ -88,6 +94,8 @@ class IngestionStack(Stack):
             environment={"LANDING_BUCKET": stage.landing_bucket},
         )
         tag_component(function, "ddb-stream")
+        keep_logs_14_days(self, "StreamToLandingLogs",
+                          f"/aws/lambda/{stage.resource('ddb-stream-to-landing')}")
 
         # One mapping per source table (beta only). L1, so CDK adds no policy of its own: the
         # role already reads the streams through the managed policy.

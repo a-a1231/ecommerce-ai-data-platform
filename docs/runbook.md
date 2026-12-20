@@ -31,7 +31,7 @@ Two things to know before any re-run:
 - **Tested:** not tested.
 
 ### 1.3 Source stale (freshness, rule 12)
-- **Symptom:** `DQ WARNING <source>.*: Freshness <= 26h` in the Glue log; alarm `edp-beta-dq-warning` (dashboard only, no email).
+- **Symptom:** `DQ WARNING <source>.*: Freshness <= 26h` in the Glue log; no alarm and no email: see the dashboard `edp-beta-data-quality`.
 - **Means:** more than 26 h since this source's last load. Expected after a pause.
 - **Check:** `SELECT source, max(loaded_at) FROM edp_beta_bronze._load_history GROUP BY 1`
 - **Fix:** if unexpected, check the producer (DMS task, stream Lambda, export).
@@ -105,7 +105,7 @@ Two things to know before any re-run:
 - **Tested:** Spark tests (PR #39); not drilled on beta.
 
 ### 2.3 Warnings
-- **Symptom:** `DQ WARNING` in the log; `edp-beta-dq-warning` (no email).
+- **Symptom:** `DQ WARNING` in the log and on the dashboard (no alarm).
 - **Means:** published anyway. Rows per day outside the band, blank customer_id, invalid share over 1%.
 - **Check:** `_dq_results` as in 2.1; Gold `dq_daily`.
 - **Fix:** tell the source owner. A half day is judged only once a later day exists ([numbers/p2-dq.md](numbers/p2-dq.md)).
@@ -150,7 +150,7 @@ Two things to know before any re-run:
 - **Tested:** not tested.
 
 ### 3.3 dbt warnings
-- **Symptom:** `WARN=` in the log (orphans, funnel stage order). Alarm `dq-warning`, no email.
+- **Symptom:** `WARN=` in the log (orphans, funnel stage order). No alarm; the dashboard shows it.
 - **Fix:** usually the other side arrives a run later. Persisting for two runs: check the source.
 - **Tested:** seen on 11 and 18 Dec.
 
@@ -262,6 +262,14 @@ Two things to know before any re-run:
 - **Fix:** bigger input (backfill, full reload) is expected; otherwise find the change.
 - **Tested:** not drilled.
 
+### 6.9 AI monitoring alarm `edp-beta-medium-ai-monitoring`
+- **Symptom:** `[MEDIUM]` alarm; metric `EDP/AI MonitoringBreaches` above 0.
+- **Means:** a feature moved outside its band, or table search recall@5 is below 0.90 ([monitoring.md](monitoring.md)). **With little history, feature drift is expected:** the features are cumulative from 30 September, so counts, recency and coverage grow every day until there are more than 30 days (90 for the 90-day features). It was in ALARM for that reason at the teardown.
+- **Check:** `SELECT kind, name, stat, value, baseline, detail FROM edp_beta_features.ai_monitoring WHERE breach ORDER BY kind, name` (newest run). `kind = 'search'` is the one that matters now; `kind = 'feature'` with growing counts is the history effect.
+- **Fix:** history effect: nothing. Low recall: check the table profiles (`embed_metadata`, 7.2). A real shift in a feature: find the source change.
+- **Quiet it:** `aws cloudwatch disable-alarm-actions --alarm-names edp-beta-medium-ai-monitoring` (no more email; `enable-alarm-actions` turns it back on). Or keep the DAG `ai_monitoring` paused: no new data, and the alarm returns to OK after a day.
+- **Tested:** the proof run of 19 Dec ([monitoring.md](monitoring.md)).
+
 ## 7. Metadata and search
 
 ### 7.1 `publish_metadata` failed
@@ -340,13 +348,13 @@ Two things to know before any re-run:
 - **Tested:** real incident, PR #95.
 
 ### 10.2 Alarm list
-`dq-critical` (email), `dq-warning` (no email), `high-silver-orders-stale`, `medium-ddb-stream-errors`, `medium-dms-cdc-latency`, `dms-task-failed` (rule), `medium-job-dpu-ratio`, `mobile-checkout-to-order`, plus the `load-failed` rule for any Glue job.
+`dq-critical` (email), `high-silver-orders-stale`, `medium-ddb-stream-errors`, `medium-ai-monitoring`, `dms-task-failed` (rule), `medium-job-dpu-ratio`, `mobile-checkout-to-order`, plus the `load-failed` rule for any Glue job.
 
 ## 11. Cost
 
 ### 11.1 Something billed by the hour was left on
 - **Check:** `aws rds describe-db-instances --query 'DBInstances[].[DBInstanceIdentifier,DBInstanceStatus]' --output text`; `aws dms describe-replication-instances`; `aws opensearch list-domain-names`; `aws ec2 describe-instances --filters Name=instance-state-name,Values=running`; `aws sagemaker list-endpoints`
-- **Fix:** `aws rds stop-db-instance --db-instance-identifier <id>`; `destroy-search` workflow; delete the DMS instance.
+- **Fix:** delete it ([restart.md](restart.md) section 9 has the commands); a stopped RDS instance still bills storage.
 - **Tested:** shutdown check after each session.
 
 ### 11.2 RDS restarts itself after 7 days stopped

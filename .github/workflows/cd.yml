@@ -207,3 +207,25 @@ jobs:
         run: >
           cdk deploy edp-prod-ingestion edp-prod-lakehouse edp-prod-orchestration
           --app cdk.out --require-approval never --no-notices
+
+  # The last job of every run: delete this run's cdk-out artifact (it holds the alert email and the
+  # repo is public), whether the deploys passed or failed. So "Re-run failed jobs" has nothing to
+  # download: use "Re-run all jobs".
+  delete-artifact:
+    needs: [synth, deploy-beta, deploy-gamma, deploy-prod]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the cdk-out artifact of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name == "cdk-out") | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}"
+            echo "deleted artifact ${id}"
+          done

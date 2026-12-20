@@ -262,6 +262,6 @@ The error may not say so: a denied S3 read reaches Spark as `[PATH_NOT_FOUND] Pa
 
 - **`edp-<stage>-high-silver-orders-stale` (HIGH):** Silver orders not loaded for 26 hours. Check Airflow `silver_gold` (paused? failed?), then `scripts/restart.sh $S silver_gold`.
 - **`edp-<stage>-medium-ddb-stream-errors` (MEDIUM):** the DynamoDB stream Lambda threw errors; its batches retry by themselves. Logs: CloudWatch → `/aws/lambda/edp-<stage>-ddb-stream-to-landing`.
-- **`edp-<stage>-medium-dms-cdc-latency` and `dms-task-failed` (MEDIUM):** DMS is behind or failed. See *Late file* above.
+- **`dms-task-failed` (MEDIUM):** a DMS task failed. See *Late file* above.
 - **`[MEDIUM] Airflow task failed after retries`:** open the task log from the message; then the section for its error.
 - **`edp-beta-dq-critical` (HIGH):** see *Critical data quality failure*.

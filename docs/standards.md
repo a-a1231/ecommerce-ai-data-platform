@@ -60,8 +60,7 @@ Everything goes to the stage's SNS topic `edp-<stage>-alerts`, tagged in the mes
 | HIGH | critical DQ issue | alarm `edp-beta-dq-critical` (beta only) |
 | HIGH | Silver orders not loaded for 26 h | the Silver job puts `SilverLoadSuccess` (Stage, Table=orders) on a nightly success; alarm `high-silver-orders-stale`, missing data breaches |
 | MEDIUM | DynamoDB stream Lambda errors > 0 in 5 min | alarm `medium-ddb-stream-errors` |
-| MEDIUM | DMS CDC latency > 15 min | alarm `medium-dms-cdc-latency` (missing is fine: DMS runs in sessions); needs the names `edp-<stage>-dms` and `edp-<stage>-dms-<source>` (`stages.py`) |
 | MEDIUM | DMS task failed | EventBridge rule `dms-task-failed` |
 | MEDIUM | Airflow task failed after its retries | `on_failure_callback` publishes to the topic (`airflow/dags/edp_alerts.py`), no alarm |
 
-A CloudWatch alarm's email subject is fixed by AWS, so the new alarms carry the level in their name. Alarms are per stage (`Stage.alarms`, `Stage.silver_nightly`): freshness only where a nightly Silver load runs (beta, prod), Lambda and DMS in beta and gamma; the account keeps to 10 CloudWatch alarms (7 now). CD gets the email from the repository secret `EDP_ALERT_EMAIL`, read when its synth job builds the assembly.
+A CloudWatch alarm's email subject is fixed by AWS, so the new alarms carry the level in their name. Alarms are per stage (`Stage.alarms`, `Stage.silver_nightly`): freshness only where a nightly Silver load runs (beta, prod), Lambda and DMS in beta and gamma; the account keeps to 10 CloudWatch alarm metrics, the free allowance (a math alarm counts once per metric; 9 now, 10 with prod's freshness alarm). CD gets the email from the repository secret `EDP_ALERT_EMAIL`, read when its synth job builds the assembly.

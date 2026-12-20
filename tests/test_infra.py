@@ -82,7 +82,9 @@ def templates(tmp_path_factory) -> dict[str, dict]:
 
 
 def resources(templates, stack, type_) -> dict[str, dict]:
-    return {k: v for k, v in templates[stack]["Resources"].items() if v["Type"] == type_}
+    """Without CDK's log retention helper (LogRetention*), which has its own tests below."""
+    return {k: v for k, v in templates[stack]["Resources"].items()
+            if v["Type"] == type_ and not k.startswith("LogRetention")}
 
 
 def one(templates, stack, type_) -> dict:
@@ -215,7 +217,7 @@ def test_names_carry_the_stage(templates, stage):
     assert one(templates, orch, "AWS::SNS::Topic")["Properties"]["TopicName"] == f"edp-{n}-alerts"
     rules = {r["Properties"]["Name"]
              for r in resources(templates, orch, "AWS::Events::Rule").values()}
-    dms = {f"edp-{n}-dms-task-failed"} if stage.dms_tasks else set()
+    dms = {f"edp-{n}-dms-task-failed"} if stage.dms else set()
     metrics = {f"edp-{n}-job-succeeded"} if stage.job_alarms else set()
     assert rules == {f"edp-{n}-load-failed"} | dms | metrics
 
@@ -932,16 +934,7 @@ def test_stream_lambda_errors_alarm_is_medium(templates, stage):
     assert "Alerts" in props["AlarmActions"][0]["Ref"]
 
 
-def test_dms_latency_alarm_and_failed_rule_are_medium_and_missing_is_fine(templates):
-    props = alarm_props(templates, BETA, "medium-dms-cdc-latency")
-    assert props["AlarmDescription"].startswith("[MEDIUM]")
-    assert (props["Threshold"], props["ComparisonOperator"]) == (900, "GreaterThanThreshold")
-    assert props["TreatMissingData"] == "notBreaching"
-    stats = [m["MetricStat"]["Metric"] for m in props["Metrics"] if "MetricStat" in m]
-    assert {m["Namespace"] for m in stats} == {"AWS/DMS"}
-    assert {m["MetricName"] for m in stats} == {"CDCLatencySource", "CDCLatencyTarget"}
-    assert {d["Value"] for m in stats for d in m["Dimensions"]} == {
-        "edp-beta-dms", "edp-beta-dms-postgres", "edp-beta-dms-mysql"}
+def test_dms_failed_rule_is_medium(templates):
     rule = rule_named(templates, BETA, "dms-task-failed")
     assert rule["EventPattern"]["source"] == ["aws.dms"]
     assert message_text(rule["Targets"][0]).startswith('"[MEDIUM] DMS task failed')
@@ -976,8 +969,8 @@ def test_beta_has_the_ai_monitoring_alarm(templates):
 
 
 
-@pytest.mark.parametrize("level", ["critical", "warning"])
-def test_beta_has_one_alarm_per_dq_level(templates, level):
+def test_beta_has_one_dq_alarm_for_critical_issues_only(templates):
+    level = "critical"
     _, alarm = named(
         templates, "edp-beta-orchestration", "AWS::CloudWatch::Alarm",
         "AlarmName", f"edp-beta-dq-{level}",
@@ -987,11 +980,8 @@ def test_beta_has_one_alarm_per_dq_level(templates, level):
     assert props["ComparisonOperator"] == "GreaterThanThreshold"
     assert props["EvaluationPeriods"] == 1
     assert props["TreatMissingData"] == "notBreaching"
-    if level == "critical":  # HIGH: mails the alerts topic; the warning stays quiet
-        assert props["AlarmDescription"].startswith("[HIGH]")
-        assert "Alerts" in props["AlarmActions"][0]["Ref"]
-    else:
-        assert "AlarmActions" not in props
+    assert props["AlarmDescription"].startswith("[HIGH]")
+    assert "Alerts" in props["AlarmActions"][0]["Ref"]
     (math,) = [m for m in props["Metrics"] if "Expression" in m]
     assert math["Expression"] == "SUM([bronze, silver, gold])"
     stats = [m["MetricStat"] for m in props["Metrics"] if "MetricStat" in m]
@@ -1025,7 +1015,7 @@ def test_beta_dq_dashboard(templates):
         for layer in ("bronze", "silver", "gold")
         for level in ("critical", "warning")
     )
-    assert len(status["alarms"]) == 2
+    assert len(status["alarms"]) == 1
     assert "edp_beta_gold.dq_history" in text["markdown"]
     assert "edp_beta_gold.dq_daily" in text["markdown"]
 
@@ -1044,17 +1034,61 @@ def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
         res for template in templates.values() for res in template["Resources"].values()
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
-    # beta: dq critical, dq warning, freshness, lambda, dms, job DPU ratio, mobile checkout to
-    # order, AI monitoring; gamma: lambda; prod: freshness. Prod is deployed only by hand, so the
-    # account holds 9 until then.
-    assert len(alarms) == 10
-    assert len(alarms) <= 10
+    # CloudWatch bills per alarm METRIC (10 free): a math expression counts once per metric in it.
+    # beta: dq critical (3 layers), freshness, lambda, job DPU ratio, mobile checkout to order, AI
+    # monitoring; gamma: lambda; prod: freshness. 10 in all, with prod's.
+    metrics = sum(
+        sum("MetricStat" in m for m in a["Properties"].get("Metrics", [])) or 1 for a in alarms
+    )
+    assert len(alarms) == 8
+    assert metrics == 10
     dashboards = sum(
         res["Type"] == "AWS::CloudWatch::Dashboard"
         for template in templates.values()
         for res in template["Resources"].values()
     )
     assert dashboards == 1  # free tier: 3
+
+
+# ---------- nothing costs money while idle ----------
+def test_the_funnel_table_is_on_demand(templates):
+    table = one(templates, "edp-beta-orchestration", "AWS::DynamoDB::Table")["Properties"]
+    assert table["BillingMode"] == "PAY_PER_REQUEST"
+    assert "ProvisionedThroughput" not in table
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_log_groups_are_kept_14_days(templates, stage):
+    names, kept = [], []
+    for component in COMPONENTS:
+        stack = f"edp-{stage.name}-{component}"
+        for res in templates[stack]["Resources"].values():
+            if res["Type"] == "Custom::LogRetention":
+                assert res["Properties"]["RetentionInDays"] == 14
+                names.append(json.dumps(res["Properties"]["LogGroupName"]))
+            elif res["Type"] == "AWS::Lambda::Function":
+                kept.append(res["Properties"].get("FunctionName"))
+    for function in ("ddb-stream-to-landing", "classify-failure"):
+        assert f'"/aws/lambda/edp-{stage.name}-{function}"' in names
+    assert any("CustomCDKBucketDeployment" in n for n in names)
+    assert any("/aws-glue/" in n for n in names) == (stage.name == "beta")  # account-wide
+
+
+@pytest.mark.parametrize("stage", STAGES, ids=lambda s: s.name)
+def test_the_log_retention_role_reaches_only_this_stages_log_groups(templates, stage):
+    for component in COMPONENTS:
+        stack = f"edp-{stage.name}-{component}"
+        template = templates[stack]["Resources"]
+        (role,) = [r["Properties"] for k, r in template.items()
+                   if r["Type"] == "AWS::IAM::Role" and k.startswith("LogRetentionRole")]
+        assert role["RoleName"] == f"edp-{stage.name}-{component}-logs-role"
+        assert "ManagedPolicyArns" not in role
+        (statement,) = role["Policies"][0]["PolicyDocument"]["Statement"]
+        text = json.dumps(statement["Resource"])
+        assert f"log-group:/aws/lambda/edp-{stage.name}-*" in text
+        assert "*" not in as_list(statement["Resource"])
+        assert not [k for k, r in template.items()
+                    if r["Type"] == "AWS::IAM::Policy" and k.startswith("LogRetention")]
 
 
 # ---------- account stack (edp-account): GitHub OIDC role and the deny policy ----------
@@ -1480,10 +1514,10 @@ def test_the_job_metrics_role_reads_only_the_tracked_runs_and_writes_one_namespa
     assert put == JOBS_METRIC_STATEMENT
 
 
-def test_the_stacks_use_all_10_free_alarms(templates):
+def test_the_stacks_stay_inside_the_free_alarms(templates):
     alarms = [r for t in templates.values() for r in t["Resources"].values()
               if r["Type"] == "AWS::CloudWatch::Alarm"]
-    assert len(alarms) == 10  # none left: the next alarm costs money or replaces one
+    assert len(alarms) == 8  # 10 alarm metrics, see test_alarms_stay_within_the_ten...
     # Custom metrics: the 7 data quality ones live in beta today (6 layer/level pairs and the
     # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`), the job one, the
     # funnel one and the AI monitoring one = 10 of the 10 the free tier holds.
@@ -1982,7 +2016,7 @@ def test_funnel_table_keys_ttl_and_capacity(templates):
     ]
     assert {a["AttributeName"]: a["AttributeType"] for a in p["AttributeDefinitions"]} == {
         "pk": "S", "sk": "S"}
-    assert p["ProvisionedThroughput"] == {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}
+    assert p["BillingMode"] == "PAY_PER_REQUEST"  # nothing to pay while idle
     assert p["TimeToLiveSpecification"] == {"AttributeName": "expires_at", "Enabled": True}
     assert table["DeletionPolicy"] == "Delete"
     tags = as_dict(p["Tags"])

@@ -1,20 +1,20 @@
 """OrchestrationStack: an SNS topic for alerts, and everything that publishes to it.
 
 HIGH (a person acts now): any Glue job edp-<stage>-* FAILED, TIMEOUT or STOPPED (an EventBridge
-rule, not an alarm: it also covers a script that dies before Spark starts); the critical data quality alarm;
-Silver orders not loaded for more than 26 h (the Silver job puts a metric on success; missing data
-counts as breaching, so a job that never runs alarms too).
-MEDIUM (look today): Lambda errors in the DynamoDB stream function; DMS CDC latency over 15 min
-(missing data is fine: DMS only runs in sessions); a DMS task that failed (EventBridge rule);
-Airflow tasks that failed after their retries publish to the topic themselves (airflow/dags/
-edp_alerts.py), no alarm.
+rule, not an alarm: it also covers a script that dies before Spark starts); the critical data
+quality alarm; Silver orders not loaded for more than 26 h (the Silver job puts a metric on success;
+missing data counts as breaching, so a job that never runs alarms too).
+MEDIUM (look today): Lambda errors in the DynamoDB stream function; a DMS task that failed
+(EventBridge rule); Airflow tasks that failed after their retries publish to the topic themselves
+(airflow/dags/edp_alerts.py), no alarm.
 Alarm and event messages start with [HIGH] or [MEDIUM]. A CloudWatch alarm's email subject is
 fixed by AWS ('ALARM: "<alarm name>"'), so the new alarms carry the level in their name.
 The email address is not in git: set EDP_ALERT_EMAIL when deploying (beta from the laptop).
 MEDIUM: a Glue run of Bronze, Silver or the maintenance job used far more DPU-seconds than usual
 (stacks/job_metrics.py; perf jobs excluded).
 MEDIUM, beta: the weekly AI monitoring breached (feature drift or search recall@5).
-Alarms follow Stage.alarms and Stage.silver_nightly; the account keeps to 10.
+Alarms follow Stage.alarms and Stage.silver_nightly; the account keeps to 10 alarm METRICS (the
+free allowance: an alarm on a math expression counts once per metric in it).
 """
 
 from __future__ import annotations
@@ -38,6 +38,8 @@ from stacks.common import (
     DQ_NAMESPACE,
     FRESHNESS_METRIC,
     FRESHNESS_TABLE,
+    GLUE_LOG_GROUPS,
+    keep_logs_14_days,
     tag_component,
 )
 from stacks.funnel import add_funnel
@@ -117,13 +119,16 @@ class OrchestrationStack(Stack):
 
         if stage.name != "beta":
             return
+        for i, group in enumerate(GLUE_LOG_GROUPS):
+            keep_logs_14_days(self, f"GlueLogs{i}", group)
         # The metric has no stage dimension (6 metrics in all, inside the free tier), so the
         # alarms and the dashboard are the account's, in beta. 3 alarm metrics per alarm.
+        # Critical only: each layer is one alarm metric and the account has 10 free. Warnings are
+        # on the dashboard and in _dq_results.
         alarms = [
             self._dq_alarm(
                 stage, "DqCritical", "critical", "[HIGH] A critical DQ check failed.", topic
             ),
-            self._dq_alarm(stage, "DqWarning", "warning", "A data quality warning was raised."),
         ]
         self._dq_dashboard(stage, alarms)
         self._ai_monitoring_alarm(stage, topic)
@@ -221,31 +226,8 @@ class OrchestrationStack(Stack):
             threshold=0, operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
             missing=cloudwatch.TreatMissingData.NOT_BREACHING,
         )
-        if not stage.dms_tasks:
+        if not stage.dms:
             return
-        # MEDIUM: DMS CDC latency over 15 minutes (900 s), worst of the tasks and both ends.
-        period = Duration.minutes(5)
-        parts = {}
-        for i, (instance, task) in enumerate(stage.dms_tasks):
-            for end in ("Source", "Target"):
-                parts[f"{end[0].lower()}{i}"] = cloudwatch.Metric(
-                    namespace="AWS/DMS", metric_name=f"CDCLatency{end}", statistic="Maximum",
-                    dimensions_map={
-                        "ReplicationInstanceIdentifier": instance,
-                        "ReplicationTaskIdentifier": task,
-                    },
-                    period=period,
-                )
-        alarm(
-            "DmsCdcLatency", "medium-dms-cdc-latency",
-            "[MEDIUM] DMS CDC latency is over 15 minutes.",
-            cloudwatch.MathExpression(
-                expression=f"MAX([{', '.join(parts)}])", label="CDC latency (s)",
-                period=period, using_metrics=parts,
-            ),
-            threshold=900, operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
-            missing=cloudwatch.TreatMissingData.NOT_BREACHING,
-        )
         # MEDIUM: a DMS task failed. No CloudWatch metric says so; the DMS event does.
         field = events.EventField.from_path
         rule = events.Rule(
