@@ -66,6 +66,7 @@ Last runs of a job: `aws glue get-job-runs --job-name edp-$S-bronze-load --max-r
 **Set the stage first:** `S=beta` (or `gamma` / `prod`)
 
 **Alert means:** the job's role lacks a permission or a Lake Formation grant. Retrying cannot help.
+The error may not say so: a denied S3 read reaches Spark as `[PATH_NOT_FOUND] Path does not exist`. The classifier lists that path, and if it exists you get this section (`class: ... PATH_NOT_FOUND, but the path exists`).
 
 **Who is affected / who to tell:** dashboards and Gold show data as of the last good run (the alert says when: "last good run"). Tell the source owner now; post in the team channel if it is not fixed by 9 a.m.
 

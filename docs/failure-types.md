@@ -15,7 +15,7 @@ Task 5's failure classifier uses this list: its patterns come from the "How to r
 | Schema change / missing column | permanent | The source changed shape; code or config must be updated, a rerun reads the same file. | `AnalysisException: cannot resolve ...`, `Column ... not found`, renamed or new column in the landing file |
 | Critical data quality failure | permanent | The data itself is wrong (for example a half-volume file, duplicate ids, empty keys); someone must fix or reload the data. | Critical rule failed in `_dq_results`; row count far below the usual volume |
 | dbt test failure | permanent | A Gold model or its data breaks a test; the model or the data must change. | `dbt build` exit code 1, `Failure in test ...`, `FAIL` in `run_results.json` |
-| AccessDenied | permanent | The role lacks a permission or a Lake Formation grant; a person must change access. | `AccessDeniedException`, `AccessDenied`, `Insufficient Lake Formation permission` |
+| AccessDenied | permanent | The role lacks a permission or a Lake Formation grant; a person must change access. | `AccessDeniedException`, `AccessDenied`, `Insufficient Lake Formation permission`; `PATH_NOT_FOUND` / `Path does not exist` for an `s3://` path that exists (a denied read looks like this) |
 | ExpiredToken | permanent | The sign-in or session expired; a person must log in again (the retry would use the same dead token). | `ExpiredToken`, `ExpiredTokenException`, `The security token included in the request is expired` |
 | No space left on device | permanent | Disk is full on the worker or the Airflow host; someone must free space or resize it. | `No space left on device` (`OSError: [Errno 28]`) |
 

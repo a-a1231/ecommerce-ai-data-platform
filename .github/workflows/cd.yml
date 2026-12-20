@@ -90,7 +90,8 @@ jobs:
           name: cdk-out
           path: infra/cdk.out
           if-no-files-found: error
-          retention-days: 7
+          # public repo: the assembly holds the alert email, so keep it as short as GitHub allows
+          retention-days: 1
 
   deploy-beta:
     needs: synth

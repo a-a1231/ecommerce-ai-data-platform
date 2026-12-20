@@ -74,7 +74,7 @@ Two things to know before any re-run:
 
 ## 2. Silver
 
-### 2.1 Critical DQ rule before the MERGE (rules 1, 2, 4 >5%, 5, 8)
+### 2.1 Critical DQ rule before the MERGE (rules 1, 2, 3, 4 >5%, 5, 8)
 - **Symptom:** `[HIGH] Glue job edp-beta-silver-load failed (permanent: no retry)` with `DataQualityError: <table> batch not merged: <rule>`; `[MEDIUM]` Airflow `silver_gold.silver_<table>`; alarm `edp-beta-dq-critical`; `dbt_build` is `upstream_failed`.
 - **Means:** nothing was merged. Silver and Gold keep the last good numbers. Other Silver tables still load.
 - **Check:** `SELECT run_ts, "table", rule, detail FROM edp_beta_silver._dq_results WHERE outcome <> 'Passed' ORDER BY run_ts DESC LIMIT 10` and `SELECT * FROM edp_beta_silver._quarantine ORDER BY quarantined_at DESC LIMIT 20`
@@ -86,7 +86,7 @@ Two things to know before any re-run:
 |---|---|---|
 | 1 | key null or repeated (before and after the MERGE) | critical |
 | 2 | required column null | critical |
-| 3 | negative money or quantity | **never fires today**: see note |
+| 3 | negative money or quantity (not on delete rows) | critical |
 | 4 | invalid share > 1% / > 5% | warning / critical |
 | 5 | value outside the allowed list | critical |
 | 8 | orders status null (unknown code) | critical |
@@ -94,7 +94,7 @@ Two things to know before any re-run:
 | 10 | orphan items, payments, statuses (dbt) | warning |
 | 11 | rows per day outside the band | warning / critical |
 
-**Note on rule 3 (found in the drill):** a negative amount makes the row `_is_valid = false`, and `IsNonNegative` looks only at valid rows. So a few negative amounts are **merged** and flagged; only above 5% does rule 4 stop them. Find them: `SELECT order_id, _dq_reason FROM edp_beta_silver.orders WHERE NOT _is_valid`.
+**Note on rule 3:** `IsNonNegative` looks at every row that will be written (not deletes), so one negative amount stops the batch. (Until the 19 Dec drill it looked only at valid rows and could never fire.) The rows are in `edp_beta_silver._quarantine`.
 
 ### 2.2 Critical table check after the MERGE (rule 1 on the table, rule 11)
 - **Symptom:** `... merged, but the table fails: ...; rolled back to snapshot <id>`.
@@ -364,7 +364,7 @@ Two things to know before any re-run:
 
 ### 12.1 AccessDenied
 - **Symptom:** `[HIGH] ... (permanent: no retry)` with `AccessDenied` or `Insufficient Lake Formation permission`. No retries.
-- **It can look like something else:** a denied `s3:GetObject` on a landing file reached the Bronze job as `AnalysisException: [PATH_NOT_FOUND] Path does not exist`, so the alert said `schema_change` and linked the wrong section. If the path in the message exists (`aws s3 ls <path>`), check the role's permissions.
+- **It can look like something else:** a denied `s3:GetObject` on a landing file reaches the Bronze job as `AnalysisException: [PATH_NOT_FOUND] Path does not exist`. The classifier lists the path: if it exists, the alert is `access_denied` and links [this section](runbooks.md#glue-failed-access-denied); if not, it is `unknown`. (In the drill, before this fix, it said `schema_change`.)
 - **Check:** the action and resource in the message; `aws iam get-role-policy --role-name <role> --policy-name <name>`; drift: `aws cloudformation detect-stack-drift --stack-name edp-beta-lakehouse`.
 - **Fix:** in CDK, by PR. For a hand edit, restore the CDK document and prove `IN_SYNC`.
 - **Re-run:** `scripts/restart.sh`. Safe: the failed load recorded nothing.
@@ -374,3 +374,9 @@ Two things to know before any re-run:
 - **Symptom:** `ExpiredToken` mid-run of the agent, Flink or eval (chained roles last 1 h at most).
 - **Fix:** start again with a fresh session; `aws login` on the laptop.
 - **Tested:** see 4.3.
+
+### 12.3 Known drift: tags on edp-beta-lakehouse
+- **Symptom:** `detect-stack-drift` says `DRIFTED`: `edp-beta-glue-role`, the `edp-beta-bronze-load` job and the Bronze bucket. Checked 19 Dec 2026.
+- **Means:** only tags differ (the role lacks `project`, `stage`, `component`; the role drifted between 11 Dec and the drill, the cause is not known). No policy difference.
+- **Fix:** none yet (known item). Fix it in CDK by PR, never by hand.
+- **Tested:** seen in the drill's drift check.

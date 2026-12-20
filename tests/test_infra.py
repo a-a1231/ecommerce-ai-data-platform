@@ -870,7 +870,11 @@ def test_glue_run_machine_and_classifier_roles_are_named_and_scoped(templates):
     actions = {a for p in classify_role["Properties"]["Policies"]
                for st in p["PolicyDocument"]["Statement"]
                for a in ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])}
-    assert actions == {"glue:GetJobRun", "glue:GetJobRuns", "sns:Publish"}
+    assert actions == {"glue:GetJobRun", "glue:GetJobRuns", "sns:Publish", "s3:ListBucket"}
+    listed = [st["Resource"] for p in classify_role["Properties"]["Policies"]
+              for st in p["PolicyDocument"]["Statement"] if st["Action"] == "s3:ListBucket"]
+    assert listed == [[f"arn:aws:s3:::edp-beta-{layer}-496744632397"
+                       for layer in ("landing", "bronze", "silver", "gold")]]
 
 
 def alarm_props(templates, stage, name):

@@ -34,6 +34,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--write", action="store_true", help="write one day to the beta sources")
     p.add_argument("--day", type=int, help="0-based day to write (with --write or --kafka)")
     p.add_argument("--kafka", action="store_true", help="send funnel events to Kafka")
+    p.add_argument(
+        "--shipments",
+        action="store_true",
+        help="one shipments landing file for --day: local (--dry-run) or beta (--write)",
+    )
     p.add_argument("--bootstrap", default="localhost:9092", help="Kafka address (with --kafka)")
     p.add_argument("--topic", default="funnel_events", help="Kafka topic (with --kafka)")
     p.add_argument("--start-time", default="12:00", help="HH:MM on --day to start from (--kafka)")
@@ -203,8 +208,29 @@ def main_kafka(args: argparse.Namespace, producer=None) -> int:
     return 0
 
 
+def main_shipments(args: argparse.Namespace) -> int:
+    from generator import shipments
+
+    if args.kafka or args.dry_run == args.write:
+        print("--shipments needs exactly one of --dry-run or --write", file=sys.stderr)
+        return 2
+    day = 0 if args.day is None else args.day
+    if not 0 <= day < args.days:
+        print(f"--day must be between 0 and {args.days - 1}", file=sys.stderr)
+        return 2
+    table = shipments.shipments_table(args.seed, day, args.start_date)
+    if args.write:
+        where = shipments.land(table, day)
+    else:
+        where = shipments.write_local(table, day, args.out)
+    print(f"shipments: {table.num_rows} rows -> {where}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.shipments:
+        return main_shipments(args)
     if sum([args.dry_run, args.write, args.kafka]) > 1:
         print("choose one of --dry-run, --write, --kafka", file=sys.stderr)
         return 2

@@ -1,0 +1,28 @@
+{
+  "source": "shipments",
+  "schedule": "nightly",
+  "tables": [
+    {
+      "table": "shipments",
+      "keys": [
+        "shipment_id"
+      ],
+      "inputs": [
+        {
+          "system": "files.shipping",
+          "format": "parquet",
+          "path": "files/shipping/shipments/",
+          "op_column": "op",
+          "change_ts_column": "changed_at",
+          "seq_column": "change_seq"
+        }
+      ]
+    }
+  ],
+  "sla_minutes": 120,
+  "dq": {
+    "not_empty": "critical",
+    "freshness_hours": 26,
+    "freshness_level": "warning"
+  }
+}

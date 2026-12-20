@@ -49,6 +49,48 @@ def test_permanent_patterns(state, message, kind):
     assert got["max_tries"] == 0 and got["wait_seconds"] == 0
 
 
+# the drill's break 4: s3:GetObject denied on a landing prefix, reported by Spark like this
+DRILL = ("AnalysisException: [PATH_NOT_FOUND] Path does not exist: "
+         "s3://edp-beta-landing-1/dms/orders/orders/LOAD00000001.parquet.")
+
+
+def _s3(count=None, error=None):
+    client = MagicMock()
+    client.list_objects_v2.return_value = {"KeyCount": count}
+    client.list_objects_v2.side_effect = error
+    return client
+
+
+def test_path_not_found_on_an_existing_path_is_a_permission_failure():
+    s3 = _s3(1)
+    got = cf.classify("FAILED", DRILL, s3=s3)
+    assert (got["class"], got["kind"], got["max_tries"]) == ("permanent", "access_denied", 0)
+    s3.list_objects_v2.assert_called_once_with(
+        Bucket="edp-beta-landing-1", Prefix="dms/orders/orders/LOAD00000001.parquet", MaxKeys=1)
+    assert cf.runbook_link(got["class"], got["kind"], False).endswith("#glue-failed-access-denied")
+
+
+@pytest.mark.parametrize("s3", [_s3(0), _s3(error=RuntimeError("AccessDenied"))])
+def test_path_not_found_is_never_a_schema_change(s3):
+    got = cf.classify("FAILED", DRILL, s3=s3)
+    assert (got["class"], got["kind"]) == ("permanent", "unknown")
+
+
+def test_path_not_found_without_an_s3_path_does_not_call_s3():
+    s3 = _s3(1)
+    got = cf.classify("FAILED", "AnalysisException: [PATH_NOT_FOUND] file:/tmp/x", s3=s3)
+    assert got["kind"] == "unknown"
+    s3.list_objects_v2.assert_not_called()
+
+
+def test_handler_classifies_the_drill_message(monkeypatch):
+    monkeypatch.setattr(cf, "path_exists", lambda message, client=None: True)
+    cause = json.dumps({"JobRunState": "FAILED", "ErrorMessage": DRILL, "Id": "jr_4"})
+    got = cf.handler(
+        {"action": "classify", "error": "States.TaskFailed", "cause": cause, "tries": 0})
+    assert got["kind"] == "access_denied"
+
+
 def test_unknown_is_permanent():
     got = cf.classify("FAILED", "NoSuchKey: The specified key does not exist.")
     assert (got["class"], got["kind"]) == ("permanent", "unknown")

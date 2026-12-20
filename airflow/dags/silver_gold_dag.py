@@ -1,4 +1,4 @@
-"""silver_gold: Bronze -> Silver (the Glue loads, 4 at a time) -> publish table text -> Gold (dbt build).
+"""silver_gold: Bronze -> Silver (7 Glue loads, 4 at a time) -> publish table text -> Gold (dbt build).
 
 The Silver tables and the Bronze sources come from config/silver/*.json (sorted). Runs when every
 one of those Bronze loads has produced fresh data (Datasets, not a clock). Fail closed: the loads
