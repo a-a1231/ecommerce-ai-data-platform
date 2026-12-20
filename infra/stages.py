@@ -32,9 +32,8 @@ class Stage:
     # The nightly Silver load runs here, so "orders not loaded for 26 h" is a real alarm. Gamma only
     # runs it in a pipeline check, which would leave the alarm on for no reason.
     silver_nightly: bool = False
-    # DMS is made by hand: (replication instance id, task id) pairs the CDC latency alarm watches.
-    # The names are the convention edp-<stage>-dms and edp-<stage>-dms-<source>.
-    dms_tasks: tuple[tuple[str, str], ...] = ()
+    # DMS is made by hand (edp-<stage>-dms); this adds the "DMS task failed" rule.
+    dms: bool = False
     # The perf copy (docs/numbers/p5-baseline.md): two one-off Glue jobs and their role. Beta only.
     perf: bool = False
     # The daily compaction job (glue/iceberg_maintenance.py, scheduled by Airflow). Beta only.
@@ -221,10 +220,7 @@ BETA = Stage(
     agent=True,
     alarms=True,
     silver_nightly=True,
-    dms_tasks=(
-        ("edp-beta-dms", "edp-beta-dms-postgres"),
-        ("edp-beta-dms", "edp-beta-dms-mysql"),
-    ),
+    dms=True,
     ddb_streams=(
         _stream("carts", "2026-12-05T19:10:14.330"),
         _stream("order-status", "2026-12-05T19:10:14.931"),

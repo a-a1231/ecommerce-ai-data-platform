@@ -18,7 +18,7 @@ from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as tasks
 from constructs import Construct
 
-from stacks.common import aws_managed, tag_component, tag_workload
+from stacks.common import aws_managed, keep_logs_14_days, tag_component, tag_workload
 from stages import REPO_ROOT, Stage
 
 # the arguments the caller gave, plus the marker the Glue-failed rule's Lambda looks for
@@ -76,6 +76,7 @@ def add_glue_run(scope: Construct, stage: Stage, topic: sns.ITopic):
         environment={"TOPIC_ARN": topic.topic_arn},
     )
     tag_component(function, "retry")
+    keep_logs_14_days(scope, "ClassifyLogs", f"/aws/lambda/{stage.resource('classify-failure')}")
 
     # --- the machine ---
     start = sfn.Pass(

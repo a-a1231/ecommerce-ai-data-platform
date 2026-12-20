@@ -47,6 +47,8 @@ One measured chain of 9 Flex Glue runs cost $0.1891 against $0.2869 at the Stand
 | OpenSearch t3.small.search + 10 GB | about $0.04 | about $29 | created and destroyed by workflow (**estimate**) |
 | Public IPv4 address | $0.005 | $3.6 each | public access removed from both databases (**estimate**) |
 
+Since the 20 Dec 2026 teardown none of these exist, and beta costs about $0.20 a month while idle (S3 and one ECR image, **estimate**). See [restart.md](restart.md).
+
 ## What drives the bill
 
 - Glue is nearly all of it, and most of a small run is start-up. Fewer, larger runs would be cheaper than 16 small ones; kept as one run per table for isolation and simple retries.

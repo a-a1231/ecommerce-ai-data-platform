@@ -26,6 +26,7 @@ from stacks.common import (
     WORKER_COUNT,
     WORKER_TYPE,
     aws_managed,
+    keep_logs_14_days,
     plain_bucket,
     put_dq_metric_statement,
     retain,
@@ -274,6 +275,15 @@ class LakehouseStack(Stack):
 
         self._silver(stage)
         self._gold(stage)
+
+        self._upload_logs()
+
+    def _upload_logs(self) -> None:
+        """The file uploads (BucketDeployment) share one Lambda, with a generated name."""
+        for child in self.node.children:
+            if child.node.id.startswith("Custom::CDKBucketDeployment"):
+                function = child.node.default_child
+                keep_logs_14_days(self, "UploadLogs", f"/aws/lambda/{function.ref}")
 
     def _gold(self, stage: Stage) -> None:
         """Gold: bucket, database and the Athena workgroup dbt uses. dbt runs from the laptop with

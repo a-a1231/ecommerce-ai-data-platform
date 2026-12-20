@@ -25,6 +25,7 @@ from stacks.common import (
     JOBS_METRIC,
     JOBS_NAMESPACE,
     aws_managed,
+    keep_logs_14_days,
     put_metric_statement,
     tag_component,
 )
@@ -77,6 +78,7 @@ def add_job_metrics(scope: Construct, stage: Stage, topic: sns.ITopic) -> None:
         environment={"USUAL_DPU_SECONDS": json.dumps(usual, sort_keys=True)},
     )
     tag_component(function, "alerts")
+    keep_logs_14_days(scope, "JobMetricsLogs", f"/aws/lambda/{stage.resource('job-metrics')}")
 
     # only the tracked jobs, by exact name: a perf job never reaches the Lambda
     rule = events.Rule(

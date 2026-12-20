@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from aws_cdk import RemovalPolicy, Tags
+from aws_cdk import RemovalPolicy, Stack, Tags
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
@@ -59,6 +60,57 @@ def retain(*resources) -> None:
     deletion policy on everything it imports."""
     for resource in resources:
         resource.apply_removal_policy(RemovalPolicy.RETAIN)
+
+
+LOG_RETENTION = logs.RetentionDays.TWO_WEEKS
+# Glue writes to these; they are shared by the whole account, so only beta's stack sets them.
+GLUE_LOG_GROUPS = (
+    "/aws-glue/jobs/error",
+    "/aws-glue/jobs/logs-v2",
+    "/aws-glue/jobs/output",
+    "/aws-glue/python-jobs/error",
+    "/aws-glue/python-jobs/output",
+)
+
+
+def keep_logs_14_days(stack: Stack, id: str, log_group_name: str) -> None:
+    """Sets the retention of a log group that Lambda or Glue makes itself. A LogGroup resource
+    would fail on a group that already exists; this creates it only when it is missing."""
+    logs.LogRetention(
+        stack, id, log_group_name=log_group_name, retention=LOG_RETENTION,
+        # CDK's own role would allow every log group (Resource *) in a separate policy resource
+        role=_log_retention_role(stack).without_policy_updates(),
+    )
+
+
+def _log_retention_role(stack: Stack) -> iam.IRole:
+    """One per stack, for CDK's log retention Lambda: only this stage's log groups and Glue's."""
+    existing = stack.node.try_find_child("LogRetentionRole")
+    if existing:
+        return existing
+    layer = stack.stack_name.rsplit("-", 1)[1]  # edp-<stage>-<layer>
+    stage = stack.stack_name.split("-")[1]
+    arn = f"arn:aws:logs:{stack.region}:{stack.account}:log-group:"
+    role = iam.Role(
+        stack,
+        "LogRetentionRole",
+        role_name=f"edp-{stage}-{layer}-logs-role",
+        assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+        inline_policies={
+            "log-retention": iam.PolicyDocument(
+                statements=[
+                    iam.PolicyStatement(
+                        actions=["logs:CreateLogGroup", "logs:CreateLogStream",
+                                 "logs:PutLogEvents", "logs:PutRetentionPolicy",
+                                 "logs:DeleteRetentionPolicy"],
+                        resources=[f"{arn}/aws/lambda/edp-{stage}-*", f"{arn}/aws-glue/*"],
+                    )
+                ]
+            )
+        },
+    )
+    tag_component(role, "logs")
+    return role
 
 
 def aws_managed(name: str) -> iam.IManagedPolicy:

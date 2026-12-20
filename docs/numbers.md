@@ -34,7 +34,7 @@ Each count is the day's inserts minus its deletes, and it matches the dry run ex
 | MySQL `binlog_row_image` | FULL |
 | MySQL binlog retention | 24 hours (set by `setup_sources`) |
 | DynamoDB streams (carts, order-status, sessions) | enabled, `NEW_AND_OLD_IMAGES` |
-| DynamoDB point-in-time recovery (all 3 tables) | enabled |
+| DynamoDB point-in-time recovery (all 3 tables) | enabled; turned off in the 20 Dec teardown |
 
 ### Load time
 
