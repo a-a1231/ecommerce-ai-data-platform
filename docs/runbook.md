@@ -249,6 +249,7 @@ Two things to know before any re-run:
 
 ### 6.6 Disk full
 - [runbooks.md](runbooks.md#glue-failed-no-space). `docker system prune` removes only unused images and containers; never `down -v`.
+- **Tested:** not tested.
 
 ### 6.7 Iceberg maintenance failed
 - **Symptom:** `[MEDIUM]` for DAG `iceberg_maintenance`; small files build up, queries slow.
