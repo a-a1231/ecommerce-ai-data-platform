@@ -18,11 +18,11 @@ DMS full load plus CDC to S3 Parquet, with the change sequence (`AR_H_CHANGE_SEQ
 - Harder: changes in one transaction share a commit timestamp. The first parallel check with the legacy extract failed on 152 keys per table until `_seq` was added (`docs/numbers/legacy-migration.md`). The tasks were created by hand, not in CDK.
 - Risk accepted: capture runs only during sessions.
 
-## At a company I'd
+## At production scale I'd
 Use whichever the database team already operates: DMS for a migration or a simple lake feed, Debezium on MSK where other consumers need the change stream. Either way, capture runs all the time from a replica, with lag alarms and a documented reload.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** one small DMS instance, tens of thousands of changes per loaded day, stopped between sessions.
-> 2. **At Amazon (illustrative):** always-on capture from production databases and replicas, many tables, schema changes every week.
+> **At production scale**
+> 1. **This build:** one small DMS instance, tens of thousands of changes per loaded day, stopped between sessions.
+> 2. **At 100× volume or with a team:** always-on capture from production databases and replicas, many tables, schema changes every week.
 > 3. **Downstream:** lag alarms page someone; a schema registry or contract is required; reloads are planned events.
 > 4. **Earlier decisions that would change:** hand-made DMS tasks (infrastructure as code), Parquet files as the only interface (a change stream other teams can subscribe to).

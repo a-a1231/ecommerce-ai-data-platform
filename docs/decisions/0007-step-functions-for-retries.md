@@ -17,11 +17,11 @@ Every nightly Glue load goes through the state machine `edp-<stage>-glue-run`: a
 - Easier: one place for retry rules; the retry survives Airflow stopping; measured failure to green 5 min 14 s with no person (`docs/numbers/p4-recovery.md`).
 - Harder: two places to read a run (Airflow and Step Functions); a waiting task holds an Airflow worker slot, because the deferrable operator cannot use the laptop's `aws login` session.
 
-## At a company I'd
+## At production scale I'd
 Keep failure classification close to the compute, use MWAA with deferrable operators so waiting is free, and send permanent failures to a pager with a runbook link.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** Airflow in Docker, one DAG owner, SNS email.
-> 2. **At Amazon (illustrative):** MWAA shared by several teams, paging and tickets with severities.
+> **At production scale**
+> 1. **This build:** Airflow in Docker, one DAG owner, SNS email.
+> 2. **At 100× volume or with a team:** MWAA shared by several teams, paging and tickets with severities.
 > 3. **Downstream:** many more failures per week, so alert grouping and error budgets matter; retry storms need limits shared across pipelines.
 > 4. **Earlier decisions that would change:** email as the only channel; non-deferrable waits; no automatic ticket.

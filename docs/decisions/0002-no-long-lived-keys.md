@@ -13,7 +13,7 @@ Code and tools need AWS credentials from two places: the engineer's laptop and t
 
 ## Alternatives considered
 - **IAM access keys on the laptop and as GitHub secrets:** the classic setup, rejected because the keys never expire.
-- **IAM Identity Center (`aws sso login`):** the usual company choice, rejected because it needs AWS Organizations, which ends the Free plan (see 0001).
+- **IAM Identity Center (`aws sso login`):** the usual team choice, rejected because it needs AWS Organizations, which ends the Free plan (see 0001).
 
 ## Consequences
 - Nothing in the repo or in GitHub settings can leak a working AWS key.

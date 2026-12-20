@@ -55,8 +55,8 @@ Since the 20 Dec 2026 teardown none of these exist, and beta costs about $0.20 a
 - Athena is cents for the whole month to date: dbt workgroup 2,979 queries, 11.7 GB billed (about $0.06); agent workgroup 2,643 queries, 24.8 GB billed (about $0.12) [AQ].
 - The CI gate is the most expensive thing per event, which is why it runs only when the agent's code, prompt or semantic files change.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** about $0.41 a night (about $12.5 a month if it ran every night), cents of Athena, $0.63 per gated PR; Airflow is run by hand, so most nights cost nothing.
-> 2. **At Amazon (illustrative):** EMR clusters, Redshift and MWAA run all the time; a platform like this costs thousands to tens of thousands of dollars a month, charged back to teams.
+> **At production scale**
+> 1. **This build:** about $0.41 a night (about $12.5 a month if it ran every night), cents of Athena, $0.63 per gated PR; Airflow is run by hand, so most nights cost nothing.
+> 2. **At 100× volume or with a team:** EMR clusters, Redshift and MWAA run all the time; a platform like this costs thousands to tens of thousands of dollars a month, charged back to teams.
 > 3. **Downstream:** runtime and data scanned become the cost drivers instead of start-up; idle capacity matters; every team needs a budget and tags.
 > 4. **Earlier decisions that would change:** 2-worker fixed clusters (autoscaling with Spot), rebuild-all Gold (incremental), a full eval on every agent PR (a sample per PR, the full set nightly).
