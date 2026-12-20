@@ -13,6 +13,7 @@ fixed by AWS ('ALARM: "<alarm name>"'), so the new alarms carry the level in the
 The email address is not in git: set EDP_ALERT_EMAIL when deploying (beta from the laptop).
 MEDIUM: a Glue run of Bronze, Silver or the maintenance job used far more DPU-seconds than usual
 (stacks/job_metrics.py; perf jobs excluded).
+MEDIUM, beta: the weekly AI monitoring breached (feature drift or search recall@5).
 Alarms follow Stage.alarms and Stage.silver_nightly; the account keeps to 10.
 """
 
@@ -31,6 +32,8 @@ from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
 
 from stacks.common import (
+    AI_METRIC,
+    AI_NAMESPACE,
     DQ_METRIC,
     DQ_NAMESPACE,
     FRESHNESS_METRIC,
@@ -123,6 +126,30 @@ class OrchestrationStack(Stack):
             self._dq_alarm(stage, "DqWarning", "warning", "A data quality warning was raised."),
         ]
         self._dq_dashboard(stage, alarms)
+        self._ai_monitoring_alarm(stage, topic)
+
+    def _ai_monitoring_alarm(self, stage: Stage, topic: sns.ITopic) -> None:
+        """MEDIUM: the weekly AI monitoring run (scripts/ai_monitoring.py) found a feature outside
+        its band, or table search recall@5 below 0.90. The run puts the number of breaches."""
+        alarm = cloudwatch.Alarm(
+            self,
+            "AiMonitoring",
+            alarm_name=stage.resource("medium-ai-monitoring"),
+            alarm_description=(
+                "[MEDIUM] AI monitoring: a feature drifted outside its band or table search "
+                f"recall@5 is below 0.90. See {stage.features_database}.ai_monitoring."
+            ),
+            metric=cloudwatch.Metric(
+                namespace=AI_NAMESPACE, metric_name=AI_METRIC, statistic="Maximum",
+                period=Duration.days(1),
+            ),
+            threshold=0,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+            evaluation_periods=1,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        alarm.add_alarm_action(cw_actions.SnsAction(topic))
+        tag_component(alarm, "monitoring")
 
     def _dq_alarm(
         self, stage: Stage, id: str, level: str, description: str,

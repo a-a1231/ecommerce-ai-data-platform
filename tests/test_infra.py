@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -957,6 +958,19 @@ def test_no_email_address_is_in_the_templates(templates):
     text = json.dumps(templates)
     assert "AWS::SNS::Subscription" not in text
 
+def test_beta_has_the_ai_monitoring_alarm(templates):
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import ai_monitoring
+
+    props = alarm_props(templates, BETA, "medium-ai-monitoring")
+    assert (props["Namespace"], props["MetricName"]) == (
+        ai_monitoring.NAMESPACE, ai_monitoring.METRIC)
+    assert (props["Threshold"], props["Period"]) == (0, 86400)
+    assert props["ComparisonOperator"] == "GreaterThanThreshold"
+    assert props["TreatMissingData"] == "notBreaching"
+    assert "Alerts" in props["AlarmActions"][0]["Ref"]
+
+
 
 @pytest.mark.parametrize("level", ["critical", "warning"])
 def test_beta_has_one_alarm_per_dq_level(templates, level):
@@ -1027,8 +1041,9 @@ def test_alarms_stay_within_the_ten_the_account_keeps_to(templates):
         if res["Type"] == "AWS::CloudWatch::Alarm"
     ]
     # beta: dq critical, dq warning, freshness, lambda, dms, job DPU ratio, mobile checkout to
-    # order; gamma: lambda; prod: freshness
-    assert len(alarms) == 9
+    # order, AI monitoring; gamma: lambda; prod: freshness. Prod is deployed only by hand, so the
+    # account holds 9 until then.
+    assert len(alarms) == 10
     assert len(alarms) <= 10
     dashboards = sum(
         res["Type"] == "AWS::CloudWatch::Dashboard"
@@ -1461,13 +1476,13 @@ def test_the_job_metrics_role_reads_only_the_tracked_runs_and_writes_one_namespa
     assert put == JOBS_METRIC_STATEMENT
 
 
-def test_after_this_change_the_account_uses_9_of_10_alarms(templates):
+def test_the_stacks_use_all_10_free_alarms(templates):
     alarms = [r for t in templates.values() for r in t["Resources"].values()
               if r["Type"] == "AWS::CloudWatch::Alarm"]
-    assert len(alarms) == 9  # room for 1 more (Day 12: the funnel alarm took one)
+    assert len(alarms) == 10  # none left: the next alarm costs money or replaces one
     # Custom metrics: the 7 data quality ones live in beta today (6 layer/level pairs and the
-    # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`), the job one and
-    # the funnel one = 9 of the 10 the free tier holds.
+    # freshness one, `aws cloudwatch list-metrics --namespace EDP/DataQuality`), the job one, the
+    # funnel one and the AI monitoring one = 10 of the 10 the free tier holds.
 
 
 # ---------- P5 Task 5: Flex for the nightly jobs, perf jobs stay STANDARD ----------
