@@ -3,7 +3,9 @@
 Patterns come from the "How to recognise it" column of docs/failure-types.md. Transient = the same
 run could succeed later; permanent = a person must change something. Anything unrecognised is
 permanent: alert at once, never retry what we do not understand. Permanent patterns are checked
-first, so a message that matches both is never retried.
+first, so a message that matches both is never retried. One exception comes before them: Spark
+reports a denied S3 read as PATH_NOT_FOUND inside an AnalysisException, so for that message the
+path is listed; if it exists, the failure is access_denied, not a schema change.
 
 Entry points (event["action"]):
   classify   {error, cause, tries}                    -> {class, reason, kind, wait_seconds, ...}
@@ -19,6 +21,7 @@ import json
 import os
 import random
 import re
+from urllib.parse import unquote
 
 REGION = os.environ.get("AWS_REGION", "us-east-1")
 RUNBOOK = "https://github.com/a-a1231/ecommerce-ai-data-platform/blob/main/docs/runbooks.md"
@@ -46,6 +49,7 @@ TRANSIENT = [
     ("lost_capacity", r"ExecutorLostFailure|executor.{0,20}lost|container released|"
                       r"Container killed|lost node|execution_timeout"),
 ]
+PATH_NOT_FOUND = r"PATH_NOT_FOUND|Path does not exist"
 TRANSIENT_STATES = {"TIMEOUT": "timeout", "STOPPED": "stopped"}  # Glue run states
 
 
@@ -69,8 +73,33 @@ def parse_failure(error: str = "", cause: str = "") -> tuple[str, str, str, str]
     return state, message, run_id, f"{error} {message}".strip()
 
 
-def classify(state: str, message: str, tries: int = 0) -> dict:
+def path_exists(message: str, client=None) -> bool | None:
+    """Is there an object at (or under) the first s3 path in the message? None: cannot tell."""
+    found = re.search(r"s3[an]?://([^/\s]+)/(\S+)", message)
+    if not found:
+        return None
+    bucket, key = found.group(1), unquote(found.group(2).rstrip(".,;:'\")]"))
+    try:
+        if client is None:
+            import boto3
+
+            client = boto3.client("s3", region_name=REGION)
+        return client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)["KeyCount"] > 0
+    except Exception as err:
+        print(f"could not list s3://{bucket}/{key}: {type(err).__name__}")
+        return None
+
+
+def classify(state: str, message: str, tries: int = 0, s3=None) -> dict:
     """Glue run (state, ErrorMessage text) -> class and the wait before a rerun."""
+    if re.search(PATH_NOT_FOUND, message, re.I):
+        exists = path_exists(message, s3)
+        if exists:
+            return _answer("permanent", "access_denied",
+                           "PATH_NOT_FOUND, but the path exists: check the role's permissions",
+                           tries)
+        why = "the path does not exist" if exists is False else "could not check the path"
+        return _answer("permanent", "unknown", f"PATH_NOT_FOUND and {why}", tries)
     for kind, pattern in PERMANENT:
         if re.search(pattern, message, re.I):
             return _answer("permanent", kind, f"matches {kind}", tries)

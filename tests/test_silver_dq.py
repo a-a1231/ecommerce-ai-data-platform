@@ -177,22 +177,40 @@ def test_metrics_of_earlier_runs_are_kept(silver, deequ, tmp_path):  # noqa: F81
     assert {entry["resultKey"]["dataSetDate"] for entry in saved} == {RUN_MS, RUN_MS + 1}
 
 
-def test_one_negative_amount_in_200_is_flagged_and_under_the_limit(silver, deequ, tmp_path):  # noqa: F811
+def test_one_negative_amount_in_200_stops_the_merge(silver, deequ, tmp_path):  # noqa: F811
     batch = orders(silver, deequ, **{"3": {"total_amount": -5.0}})
     assert batch.where("NOT _is_valid").count() == 1
     run = Run(tmp_path, batch, config(silver, "orders"))
-    assert run.error is None and run.merged
-    assert run.failed() == {}  # 0.5% invalid; the strict rules look at valid rows only
+    assert not run.merged  # 0.5% invalid is under the share limit; rule 3 stops it anyway
+    assert run.failed() == {'IsNonNegative "total_amount"': "critical"}
+
+
+def test_the_drill_file_fails_rule_3_and_names_the_negative_rows(silver, deequ, tmp_path):  # noqa: F811
+    """Day 14 drill, break 1: 10 status Z and 10 negative totals in one day's orders."""
+    bad = {str(i): {"ord_sts_cd": "Z"} for i in range(10)}
+    bad |= {str(i): {"total_amount": -12.5} for i in range(10, 20)}
+    batch = orders(silver, deequ, n=2000, **bad)
+    got = offenders(silver, tmp_path, batch, config(silver, "orders"))
+    assert rows_of(got, 'IsNonNegative "total_amount"') == sorted(
+        (str(i), "negative total_amount") for i in range(10, 20)
+    )
+    assert 'IsComplete "status" (status)' in {r["rule"] for r in got}
+
+
+def test_a_deleted_row_with_a_negative_amount_does_not_fail_rule_3(silver, deequ, tmp_path):  # noqa: F811
+    batch = orders(silver, deequ, **{"3": {"total_amount": -5.0, "_op": "D"}})
+    run = Run(tmp_path, batch, config(silver, "orders"))
+    assert run.merged and run.failed() == {}
 
 
 def test_between_one_and_five_percent_invalid_is_a_warning(silver, deequ, tmp_path):  # noqa: F811
-    bad = {str(i): {"total_amount": -1.0} for i in range(3)}
+    bad = {str(i): {"is_test": "maybe"} for i in range(3)}
     run = Run(tmp_path, orders(silver, deequ, n=100, **bad), config(silver, "orders"))
     assert run.merged and run.failed() == {"Invalid share <= 1%": "warning"}
 
 
 def test_ten_bad_rows_in_100_stop_the_merge(silver, deequ, tmp_path):  # noqa: F811
-    bad = {str(i): {"total_amount": -1.0} for i in range(10)}
+    bad = {str(i): {"is_test": "maybe"} for i in range(10)}
     run = Run(tmp_path, orders(silver, deequ, n=100, **bad), config(silver, "orders"))
     assert not run.merged
     assert "batch not merged" in run.error and "Invalid share <= 5%" in run.error
@@ -484,13 +502,13 @@ def test_required_status_and_allowed_value_offenders_are_named(silver, deequ, tm
 
 
 def test_the_critical_share_names_the_invalid_rows(silver, deequ, tmp_path):  # noqa: F811
-    bad = {str(i): {"total_amount": -1.0} for i in range(10)}
+    bad = {str(i): {"is_test": "maybe"} for i in range(10)}
     got = offenders(silver, tmp_path, orders(silver, deequ, n=100, **bad),
                     config(silver, "orders"))
     # the 1% rule is only a warning, so it quarantines nothing
     assert {r["rule"] for r in got} == {"Invalid share <= 5%"}
     assert rows_of(got, "Invalid share <= 5%") == sorted(
-        (str(i), "negative total_amount") for i in range(10)
+        (str(i), "is_test is not true or false: maybe") for i in range(10)
     )
     assert all(r["_change_ts"] is not None for r in got)
 

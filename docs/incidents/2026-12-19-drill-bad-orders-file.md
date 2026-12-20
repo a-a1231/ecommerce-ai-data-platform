@@ -42,7 +42,7 @@ Delete rows through the same landing path; Silver keeps the latest version per k
 - Quarantine named the 10 keys and the reason.
 
 ## What went badly
-- **Rule 3 (money ≥ 0) cannot fire.** A negative amount sets `_is_valid = false` and `IsNonNegative` checks only valid rows. The 10 negative totals were not named anywhere; without the status problem they would have been merged.
+- **Rule 3 (money ≥ 0) cannot fire.** A negative amount sets `_is_valid = false` and `IsNonNegative` checks only valid rows. The 10 negative totals were not named anywhere; without the status problem they would have been merged. (Fixed the same day: rule 3 now checks every row that will be written.)
 - Bronze took the file: it does not check values (by design).
 - Recovery took 44 minutes from the fix to Gold: the laptop's Airflow runs one task at a time.
 - Nothing starts `silver_gold` after a single source is re-run.
@@ -54,7 +54,7 @@ Delete rows through the same landing path; Silver keeps the latest version per k
 | `ord_sts_cd` renamed to `status` | Bronze refused and quarantined the file; fixed by replacing it |
 | Glue role denied `s3:GetObject` on orders landing | no retry, alert at once, but classified `schema_change` (`PATH_NOT_FOUND`); restored and re-run |
 
-## Follow-ups (not done)
+## Follow-ups (1 and 3 done the same day; the others are not)
 1. Run `IsNonNegative` on the written rows, like rules 5 and 8, with a test that a negative amount stops the batch.
 2. Confirm that the alert mail arrives; if not, fix the subscription.
 3. Classify `PATH_NOT_FOUND` on an existing landing file as a possible permission problem.

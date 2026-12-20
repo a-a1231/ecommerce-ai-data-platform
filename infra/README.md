@@ -75,7 +75,7 @@ Run `cdk diff <stack>` before steps 2 to 4 and check that only the changes liste
 ### What step 4 will change on the imported resources
 - Tags: `component` is added to both roles, the Glue job and the 4 mappings (they have none today). The Glue database cannot be tagged by CloudFormation, so it keeps its existing tags.
 - The Lambda code is replaced by the CDK asset of `lambdas/` (same source).
-- The upload overwrites `_jobs/glue/bronze_load.py` and the 9 files in `_jobs/config/sources/` with the repo's versions. Merge the code you want live first. Nothing else under those prefixes is deleted (`prune=False`).
+- The upload overwrites `_jobs/glue/bronze_load.py` and the 10 files in `_jobs/config/sources/` with the repo's versions. Merge the code you want live first. Nothing else under those prefixes is deleted (`prune=False`).
 
 ## Follow-up: two broad managed policies
 To match beta for the import, the roles keep the managed policies they have today. Both are broader than least privilege:

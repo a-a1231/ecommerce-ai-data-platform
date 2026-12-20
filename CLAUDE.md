@@ -69,7 +69,7 @@ Naming (`<stage>` is `beta`, `gamma` or `prod`):
 Behaviors that are easy to get wrong:
 - **Bronze** appends only files not yet loaded; each batch ID is recorded in `edp_<stage>_audit.batches`, so reruns load nothing twice.
 - **Silver** takes the latest version per key by change time, then MERGE (insert, update, delete); the last 30 days are reprocessed.
-- **Gold** overwrites only affected date partitions (last 30 days); facts must stay one row per grain (`fact_orders` per order, `fact_returns` per returned item, `fact_payments` per payment).
+- **Gold** is rebuilt in full by dbt on every run (into the idle colour, then the views switch); facts must stay one row per grain (`fact_orders` per order, `fact_returns` per returned item, `fact_payments` per payment).
 - PII (name, email, phone, address) exists only in Silver `customers` and Gold `dim_customer`; Text-to-SQL sees masked views only.
 - Business metric definitions are fixed in `docs/design.md` section 1; use them exactly.
 

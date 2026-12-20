@@ -49,7 +49,7 @@ AI layer on Gold and the catalog: **Nova** enrichment → Glue Data Catalog; **T
 - **Landing:** each DMS row carries the operation (I/U/D) and change time; old landing files expire by lifecycle rule.
 - **Bronze:** append only files not loaded yet; each batch ID is recorded in `edp_<stage>_audit.batches`, so a rerun loads nothing twice.
 - **Silver:** latest version per key by change time, then MERGE (insert, update, delete); the last 30 days are reprocessed because refunds and returns change past days.
-- **Gold:** overwrite only the affected date partitions (last 30 days); facts keep one row per grain, checked every run.
+- **Gold:** dbt rebuilds Gold in full on every run (into the idle colour, then the views switch); facts keep one row per grain, checked every run.
 - Iceberg commits are all-or-nothing, so a failed write leaves the previous snapshot intact.
 
 ## 6. Data quality

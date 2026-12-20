@@ -45,6 +45,16 @@ def add_glue_run(scope: Construct, stage: Stage, topic: sns.ITopic):
                         actions=["glue:GetJobRun", "glue:GetJobRuns"], resources=[job_arns]
                     ),
                     iam.PolicyStatement(actions=["sns:Publish"], resources=[topic.topic_arn]),
+                    # to tell a denied read (PATH_NOT_FOUND on a path that exists) from a
+                    # missing one; names only, no object is read
+                    iam.PolicyStatement(
+                        actions=["s3:ListBucket"],
+                        resources=[
+                            f"arn:aws:s3:::{bucket}"
+                            for bucket in (stage.landing_bucket, stage.bronze_bucket,
+                                           stage.silver_bucket, stage.gold_bucket)
+                        ],
+                    ),
                 ]
             )
         },
