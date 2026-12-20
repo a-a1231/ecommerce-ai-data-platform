@@ -35,8 +35,9 @@ SILVER_GOLD = "silver_gold"  # not built from a config file
 BACKFILL = "backfill_silver"  # nor this one
 MAINTENANCE = "iceberg_maintenance"  # nor this one
 REFRESH = "metadata_refresh"  # nor this one
-for dag_id in sorted(
-        set(bag.dag_ids) - set(expected) - {SILVER_GOLD, BACKFILL, MAINTENANCE, REFRESH}):
+MONITORING = "ai_monitoring"  # weekly feature drift and search quality
+NO_CONFIG = {SILVER_GOLD, BACKFILL, MAINTENANCE, REFRESH, MONITORING}
+for dag_id in sorted(set(bag.dag_ids) - set(expected) - NO_CONFIG):
     problems.append(f"DAG {dag_id} has no config file")
 
 stage = os.environ.get("EDP_STAGE", "beta")

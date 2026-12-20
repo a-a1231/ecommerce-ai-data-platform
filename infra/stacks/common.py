@@ -20,6 +20,8 @@ EXEC_STANDARD = "STANDARD"
 SILVER_CONCURRENT_RUNS = 4  # silver_gold runs the Silver loads 4 at a time (pool glue_silver)
 JOBS_NAMESPACE = "EDP/Jobs"  # lambdas/job_metrics.py
 JOBS_METRIC = "JobDpuRatio"
+AI_NAMESPACE = "EDP/AI"  # scripts/ai_monitoring.py
+AI_METRIC = "MonitoringBreaches"
 
 
 def put_dq_metric_statement() -> iam.PolicyStatement:

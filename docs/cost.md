@@ -34,6 +34,7 @@ One measured chain of 9 Flex Glue runs cost $0.1891 against $0.2869 at the Stand
 | Text-to-SQL, one question | seconds | Nova Pro + Athena | $0.003 to $0.006 | by use | [D13] |
 | Text-to-SQL full answer key (95 questions) | about 10 min | 99 answered calls, 645k in / 7k out tokens | $0.54 Nova + under $0.01 Athena | by hand | [D13] |
 | **CI eval gate, per PR that changes the agent** | 8 to 10 min | 103 to 105 calls | **$0.63 to $0.65** | 10 such PRs = about $6.4 | [D13] |
+| AI monitoring, weekly (Athena, 41 Titan embeddings) | under 1 min | Airflow task + Athena | under $0.01 | $0.02 | **estimate**, `docs/monitoring.md` |
 | Performance run on the 20M-order copy | 209 s | G.1X x 2 Standard | $0.051 | one-off (seven tuning runs $0.27) | [P5] |
 | Search evaluation, 41 questions (Titan) | about 7 s of model calls | | under $0.01 | weekly $0.02 | **estimate** |
 

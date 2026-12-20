@@ -43,7 +43,7 @@ flowchart LR
     ORC["Airflow schedules;<br/>Step Functions retries"]
     DQ["DQ: Glue DQ + Python (Bronze),<br/>Deequ (Silver), dbt tests (Gold)"]
     CI["GitHub Actions: tests, CDK synth,<br/>eval gate; OIDC deploys"]
-    MON["CloudWatch alarms + EventBridge<br/>-> SNS email"]
+    MON["CloudWatch alarms + EventBridge<br/>-> SNS email; weekly drift +<br/>search recall check"]
     SEC["IAM roles per job, hashed ids,<br/>PII only in Silver customers"]
     COST["Flex workers, short-lived resources,<br/>workload cost tag"]
   end
