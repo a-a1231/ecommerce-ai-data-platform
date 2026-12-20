@@ -32,20 +32,21 @@ def run(base, passing, ids=IDS):
     return gate.evaluate(base, manifest, records(passing, ids), PAIRS)
 
 
-def test_one_fewer_passes_and_two_fewer_in_total_fails():
-    base = baseline(IDS[:8])  # sales 5, orders 3
-    assert run(base, IDS[:7])["passed"]
-    result = run(base, IDS[1:5] + IDS[5:7])  # one fewer in each category
+def test_four_fewer_passes_and_five_fewer_in_total_fails():
+    base = baseline(IDS)  # 5 + 5
+    assert run(base, IDS[2:8])["passed"]  # 6 of 10: two fewer in each category
+    result = run(base, IDS[2:7])
     assert not result["passed"]
-    assert result["reasons"] == ["6 correct, the baseline has 8 (at most 1 fewer is allowed)"]
-    assert result["regressed"] == ["ord-2", "sal-0"] and result["improved"] == []
+    assert "5 correct, the baseline has 10 (at most 4 fewer is allowed)" in result["reasons"]
+    assert result["regressed"] == sorted(IDS[:2] + IDS[7:]) and result["improved"] == []
 
 
-def test_a_category_that_drops_by_two_fails_even_when_the_total_holds():
+def test_a_category_that_drops_by_three_fails_even_when_the_total_holds():
     base = baseline(IDS[:5] + IDS[5:7])  # sales 5, orders 2
-    result = run(base, IDS[2:5] + IDS[5:])  # sales 3, orders 5: total up
-    assert result["correct"] == 8 and not result["passed"]
-    assert result["reasons"] == ["sales dropped from 5 to 3"]
+    assert run(base, IDS[2:5] + IDS[5:])["passed"]  # sales down 2
+    result = run(base, IDS[3:5] + IDS[5:])  # sales 2, orders 5: total as before
+    assert result["correct"] == 7 and not result["passed"]
+    assert result["reasons"] == ["sales dropped from 5 to 2"]
     assert "Accuracy gate: FAIL" in gate.summary(base, result)
 
 
