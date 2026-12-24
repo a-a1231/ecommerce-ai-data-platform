@@ -94,9 +94,9 @@ erDiagram
 - `unknown` members (customer and product) keep fact keys non-null.
 - State on 19 Dec 2026: 8,130 rows, all current. No customer has changed since the first snapshot, so the history mechanism exists but holds no closed version yet.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** about 11,000 orders and 8,129 customers; full rebuild of all Gold in minutes; one SCD2 dimension.
-> 2. **At Amazon (illustrative):** billions of order lines over years; many slowly changing dimensions; a modelled serving layer in Redshift.
+> **At production scale**
+> 1. **This build:** about 11,000 orders and 8,129 customers; full rebuild of all Gold in minutes; one SCD2 dimension.
+> 2. **At 100× volume or with a team:** billions of order lines over years; many slowly changing dimensions; a modelled serving layer in Redshift.
 > 3. **Downstream:** incremental models keyed by date partition, late-arriving dimension handling, `product_key` versions, backfills as planned jobs.
 > 4. **Earlier decisions that would change:** full rebuild (decision 6A); current-only `dim_product` (a price or category change rewrites history today); md5 string keys (integer or hash-distributed keys).
 
@@ -231,8 +231,8 @@ Result (1.2 s, 68 KB scanned), percent of the cohort ordering again N days later
 
 Reading: retention sits near 20% on most days and near 10% on one calendar day (10-05) across cohorts, so that day is different, not the cohorts (924 counted orders that day, against about 1,900 on the days around it). The data is synthetic, so no business conclusion follows.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** daily cohorts over 7 days; a few hundred KB scanned.
-> 2. **At Amazon (illustrative):** weekly or monthly cohorts over years.
+> **At production scale**
+> 1. **This build:** daily cohorts over 7 days; a few hundred KB scanned.
+> 2. **At 100× volume or with a team:** weekly or monthly cohorts over years.
 > 3. **Downstream:** the query would be a materialized or incremental model, partition-pruned, not an ad hoc scan.
 > 4. **Earlier decisions that would change:** computing cohorts on demand from `fact_orders`.

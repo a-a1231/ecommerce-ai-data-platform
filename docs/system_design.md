@@ -1,6 +1,6 @@
 # System design
 
-The whole platform on one page, then the walk-through in the order I would say it, then what changes at 10 times the volume. Details: `docs/design.md`; decisions: `docs/decisions/`; scale differences: `docs/here_vs_amazon.md`.
+The whole platform on one page, then the walk-through in the order I would say it, then what changes at 10 times the volume. Details: `docs/design.md`; decisions: `docs/decisions/`; what changes at scale: the "At production scale" blocks below.
 
 ## Diagram
 
@@ -61,9 +61,9 @@ flowchart LR
 8. **Streaming.** The funnel needs minutes, not next morning: Kafka, Flink (2-minute watermark, dedupe by event id), DynamoDB and an alarm on mobile checkout-to-order. The batch number stays the official daily figure (the parallel run missed the 0.5% bar: `docs/numbers/p5-parallel-run.md`).
 9. **Operations.** Three stages by naming and tags, beta from the laptop, gamma and prod only through GitHub Actions with OIDC. Stop or delete anything billed by the hour.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** synthetic data, 7 order days (30 Sep to 6 Oct 2026), 11,045 orders, 26,213 order lines, 8,129 customers; one engineer; Airflow in Docker; Kafka and Flink on the laptop.
-> 2. **At Amazon (illustrative, to be confirmed):** years of history and multi-TB tables; EMR instead of Glue, Redshift next to the lake for serving, MWAA, Kinesis or MSK with Managed Flink, one AWS account per stage, a team with on-call.
+> **At production scale**
+> 1. **This build:** synthetic data, 7 order days (30 Sep to 6 Oct 2026), 11,045 orders, 26,213 order lines, 8,129 customers; one engineer; Airflow in Docker; Kafka and Flink on the laptop.
+> 2. **At 100× volume or with a team:** years of history and multi-TB tables; EMR instead of Glue, Redshift next to the lake for serving, MWAA, Kinesis or MSK with Managed Flink, one AWS account per stage, a team with on-call.
 > 3. **Downstream:** nightly compute is planned in cluster-hours, not single 2-DPU runs; layout and compaction decide runtime; alerts go to a pager with severities; accuracy claims need hundreds of labelled pairs.
 > 4. **Earlier decisions that would change:** full Gold rebuild each night (incremental by partition instead), one account with stage prefixes (ADR 0001), a search domain created on demand (persistent cluster), Gold as the only serving store (a warehouse for heavy dashboards, ADR 0006).
 
@@ -85,8 +85,8 @@ About 20,000 orders a day instead of 2,000. Figures below are estimates from thi
 | Cost | Glue cost grows far less than 10 times; Athena and streaming grow about with bytes and events | Estimate: a night is about $0.41 of Glue today (`docs/cost.md`) and start-up time dominates it |
 | Unchanged | Medallion flow, idempotent batch log, MERGE by key, fail-closed Gold, review-before-publish | These do not depend on size |
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** the 10 times case is reasoning from a 20-million-order copy and a 2,000-order day; it was not run end to end.
-> 2. **At Amazon (illustrative):** 10 times of an already multi-TB estate: capacity planning, autoscaling EMR with Spot, Redshift workload management.
+> **At production scale**
+> 1. **This build:** the 10 times case is reasoning from a 20-million-order copy and a 2,000-order day; it was not run end to end.
+> 2. **At 100× volume or with a team:** 10 times of an already multi-TB estate: capacity planning, autoscaling EMR with Spot, Redshift workload management.
 > 3. **Downstream:** a load test on production-shaped data before the change, and a budget line for it.
 > 4. **Earlier decisions that would change:** Flex execution for the nightly loads (queue time could break the 7:30 deadline, so Standard for the critical path), fixed-count DQ thresholds, one nightly batch instead of micro-batches.

@@ -43,8 +43,8 @@ Feature drift, 6 Oct against 1 Oct (the statistics that breached):
 
 Reading: the drift is real but expected. The features are cumulative over a history that started on 30 September, so counts, recency and coverage grow every day. Until there are more than 30 days (90 for the 90-day features), this alarm will fire for that reason.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** 5 features, two days compared, 41 questions, one alarm, run by hand or weekly on a laptop.
-> 2. **At Amazon (illustrative):** hundreds of features and models, monitored continuously, with baselines from months of history and seasonality.
+> **At production scale**
+> 1. **This build:** 5 features, two days compared, 41 questions, one alarm, run by hand or weekly on a laptop.
+> 2. **At 100× volume or with a team:** hundreds of features and models, monitored continuously, with baselines from months of history and seasonality.
 > 3. **Downstream:** alerts must be grouped and ranked by model impact; baselines and bands need an owner; search quality is measured on real user questions.
 > 4. **Earlier decisions that would change:** a fixed 25% band, one alarm for every kind of breach, a search cluster that exists only during a check.

@@ -1,6 +1,8 @@
 # ecommerce-ai-data-platform
 
-An AI-ready data platform for an e-commerce business on AWS: changes from the order, payment and catalog databases and from DynamoDB land in an Apache Iceberg medallion lakehouse (Bronze, Silver, Gold), are checked at every layer, and are served to analytics, ML features, a real-time funnel and LLM applications (a RAG metadata search and a Text-to-SQL agent). It has 11 pieces (below), runs on one AWS Free plan account with synthetic data, and was built by one engineer with AI.
+An end-to-end AI data platform I designed and built on AWS (free tier), with CI/CD, IaC, data quality, a lakehouse, streaming, feature stores and a text-to-SQL agent with an evaluation gate.
+
+In more detail: changes from the order, payment and catalog databases and from DynamoDB land in an Apache Iceberg medallion lakehouse (Bronze, Silver, Gold), are checked at every layer, and are served to analytics, ML features, a real-time funnel and LLM applications (a RAG metadata search and a Text-to-SQL agent). It has 11 pieces (below), runs on one AWS Free plan account with synthetic data, and was built by one engineer with AI assistance.
 
 ## Architecture
 
@@ -140,9 +142,9 @@ flowchart LR
 - Akshay made every design decision, through decision cards (a question, the options, the choice).
 - Guardrails: [hooks](.claude/hooks/) block pushes to `main`, gamma and prod deploys and other never-do commands; code is deployed only by pull request and pipeline; CI checks every pull request, including an accuracy gate for the Text-to-SQL agent; a read-only [review agent](.claude/agents/) reviews changes.
 
-## Here vs Amazon
+## What would change at production scale
 
-This rebuilds a production data platform at small scale with stand-ins; every difference is listed in [docs/here_vs_amazon.md](docs/here_vs_amazon.md).
+This build is small on purpose (free tier, synthetic data, one engineer). What would change at 100 times the volume or with a team (EMR or Redshift next to the lake, one account per stage, on-call paging, incremental Gold) is in [docs/system_design.md](docs/system_design.md); each design page and decision record ends with an "At production scale" block.
 
 ## Run the tests
 

@@ -325,7 +325,7 @@ Two things to know before any re-run:
 - **Tested:** routine (PR #93).
 
 ### 9.2 Accuracy gate (`eval-gate`) fails
-- **Means:** the PR scores below the baseline by more than the margins in `eval/gate.py`, or did not score every pair.
+- **Means:** the PR scores below the baseline by more than the margins in `eval/gate.py` (baseline minus 4 correct pairs, or a drop of 3 in one category), or did not score every pair.
 - **Check:** the job summary (regressed ids). Nova varies between runs: see [text_to_sql.md](text_to_sql.md).
 - **Fix:** fix the change; move the baseline only with `eval/gate.py --write-baseline`.
 - **Tested:** bad change failed, harmless passed (19 Dec, PRs #104, #105).

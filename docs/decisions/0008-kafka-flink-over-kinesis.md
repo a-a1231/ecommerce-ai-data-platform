@@ -19,11 +19,11 @@ Kafka and Flink SQL in Docker on the laptop. Output goes to a topic, a small for
 - Harder: it runs only while the laptop does; one broker, no replication; the forwarder is an extra moving part that a native trigger would replace.
 - Measured: no loss and no double count across a savepoint restart and a killed TaskManager; the stream and batch daily numbers differed by more than 0.5% with 5% very late events, so the batch number stays official (`docs/funnel.md` section 13).
 
-## At a company I'd
+## At production scale I'd
 Kinesis (or MSK where Kafka is already the standard), Managed Flink, a native Lambda or Firehose sink, multi-AZ, with lag and checkpoint alarms.
 
-> **🏢 Here vs Amazon scale**
-> 1. **Here:** about 500 events in a test run, 3 partitions, one TaskManager.
-> 2. **At Amazon (illustrative):** thousands of events a second, many shards, peaks on sale days.
+> **At production scale**
+> 1. **This build:** about 500 events in a test run, 3 partitions, one TaskManager.
+> 2. **At 100× volume or with a team:** thousands of events a second, many shards, peaks on sale days.
 > 3. **Downstream:** shard and parallelism planning, RocksDB state, autoscaling, backpressure alarms, cost by the hour all month.
 > 4. **Earlier decisions that would change:** HashMap state backend; a 2-minute watermark chosen on synthetic lateness; a forwarder process; no schema registry.
